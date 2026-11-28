@@ -46,6 +46,16 @@ medium finding was left open.
   text) and records tool-configuration hashes and a digest in run.json, for
   `verify-fix`.
 
+### Security
+
+- Under `--untrusted`, an `--ignore-file` or `--baseline` inside the scanned
+  directory was accepted as an operator file when it sat below a directory
+  whose name starts with `..` (for example `<root>/..ci/`): the containment
+  check treated any relative path starting with `..` as outside. Fixed in
+  every place that used the check (scan, git, verify-fix, skill scan). The
+  GitHub Action reads its ignore file from the base commit into a temporary
+  directory and was not affected.
+
 ## [0.4.0] - 2026-11-28
 
 Vetting agent skills before install, stricter agent triage, pull-request

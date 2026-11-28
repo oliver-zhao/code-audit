@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, describe, expect, it } from "vitest";
@@ -9,6 +10,7 @@ import {
   runGitleaks,
   runOsvScanner,
   runTool,
+  runTrivy,
   runTrufflehog,
   trufflehogExcludePatterns,
   TRUFFLEHOG_HISTORY_ENGINE,
@@ -50,6 +52,8 @@ const osvScanner = findExecutable("osv-scanner", pathEnv);
 const gitleaks = findExecutable("gitleaks", pathEnv);
 const trufflehog = findExecutable("trufflehog", pathEnv);
 const hasAll = Boolean(opengrep && osvScanner && gitleaks);
+// Optional engine: not part of `hasAll`.
+const trivy = findExecutable("trivy", pathEnv);
 
 interface RawOpengrep {
   results: Array<{
@@ -456,8 +460,9 @@ describe.skipIf(!gitleaks)("real gitleaks: verify-fix", () => {
 
 describe.skipIf(!opengrep)("real opengrep: verify-fix", () => {
   it("re-runs only the finding's rule over the project", async () => {
-    const root = path.join(temp, "verify-opengrep");
-    fs.mkdirSync(root, { recursive: true });
+    // Outside the repository: Opengrep honours the enclosing repository's
+    // .gitignore, which ignores the .tmp-test-* directories.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-verify-opengrep-"));
     fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return eval(user_input)\n");
     const result = await scanProject({ root, offline: true, engines: ["opengrep"], noBaseline: true, pathEnv });
     const finding = result.findings.find((candidate) => candidate.ruleId === "py-opengrep-eval");
@@ -596,4 +601,47 @@ describe.skipIf(!trufflehog)("real trufflehog", () => {
     expect(engine?.detail).toContain("refs/pull/*");
     expect(base).toMatch(/^[0-9a-f]{40}$/);
   }, 300_000);
+});
+
+describe.skipIf(!trivy)("real trivy: misconfigurations and licenses", () => {
+  /** The IaC fixtures and a lockfile, copied so that only they are scanned. */
+  function project(name: string): string {
+    const root = path.join(temp, name);
+    fs.cpSync(path.join(VULNERABLE, "iac"), path.join(root, "iac"), { recursive: true });
+    fs.cpSync(path.join(VULNERABLE, "sca"), path.join(root, "sca"), { recursive: true });
+    return fs.realpathSync(root);
+  }
+
+  it("runs offline and untrusted with the documented flags", async () => {
+    const root = project("trivy-run");
+    const version = spawnSync(trivy as string, ["--version"], { encoding: "utf8" }).stdout.split("\n")[0];
+    const result = await runTrivy({ root, toolPath: trivy as string, version, offline: true, untrusted: true, timeoutMs: 300_000 });
+    expect(result.warnings.filter((warning) => warning.startsWith("trivy exited"))).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.findings.length).toBeGreaterThan(0);
+    for (const finding of result.findings) {
+      expect(finding.ruleId.startsWith("trivy:")).toBe(true);
+      expect(finding.provenance.engine).toBe("trivy");
+      expect(fs.existsSync(path.join(root, finding.file))).toBe(true);
+    }
+    expect(result.findings.some((finding) => finding.ruleId === "trivy:KSV-0017")).toBe(true);
+    // Terraform is left to the built-in rules without network.
+    expect(result.findings.some((finding) => finding.file.endsWith(".tf"))).toBe(false);
+  }, 330_000);
+
+  it("merges Trivy results into the built-in IaC findings in a scan", async () => {
+    const root = project("trivy-scan");
+    const result = await scanProject({
+      root,
+      out: path.join(temp, "trivy-scan-out"),
+      offline: true,
+      formats: ["json"],
+      engines: ["builtin", "trivy"],
+      pathEnv,
+    });
+    const engine = result.coverage.engines.find((entry) => entry.name === "trivy");
+    expect(engine?.status).toBe("ok");
+    const privileged = result.findings.filter((finding) => finding.ruleId === "k8s-privileged-container");
+    expect(privileged.some((finding) => finding.provenance.engines?.includes("trivy"))).toBe(true);
+  }, 330_000);
 });

@@ -52,6 +52,7 @@ rules:
         pattern: '(?<head>(?:^\s*|[{,]\s*)privileged\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
     residue: ['privileged']
+    residueSafe: ['\bprivileged[\"'']?\s*[:=]\s*[\"'']?(?:false|no|off|0)\b']
   - id: k8s-host-network
     title: Kubernetes pod uses hostNetwork, hostPID or hostIPC
     title_zh: Kubernetes Pod 使用 hostNetwork、hostPID 或 hostIPC
@@ -79,6 +80,7 @@ rules:
         pattern: '(?<head>(?:^\s*|[{,]\s*)host(?:Network|PID|IPC)\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
     residue: ['hostNetwork', 'hostPID', 'hostIPC']
+    residueSafe: ['\bhost(?:Network|PID|IPC)[\"'']?\s*[:=]\s*[\"'']?(?:false|no|off|0)\b']
   - id: k8s-allow-privilege-escalation
     title: Kubernetes container allows privilege escalation
     title_zh: Kubernetes 容器允许权限提升
@@ -106,6 +108,7 @@ rules:
         pattern: '(?<head>(?:^\s*|[{,]\s*)allowPrivilegeEscalation\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
     residue: ['allowPrivilegeEscalation']
+    residueSafe: ['\ballowPrivilegeEscalation[\"'']?\s*[:=]\s*[\"'']?(?:false|no|off|0)\b']
   - id: k8s-run-as-root
     title: Kubernetes container runs as root
     title_zh: Kubernetes 容器以 root 运行
@@ -270,6 +273,7 @@ rules:
         pattern: '(?<head>(?:^\s*|[{,]\s*)readOnlyRootFilesystem\s*:\s*[\"\x27]?)false\b'
         with: '$<head>true'
     residue: ['readOnlyRootFilesystem']
+    residueSafe: ['\breadOnlyRootFilesystem[\"'']?\s*[:=]\s*[\"'']?(?:true|yes|on|1)\b']
   - id: k8s-seccomp-unconfined
     title: Kubernetes disables seccomp or AppArmor
     title_zh: Kubernetes 关闭了 seccomp 或 AppArmor
@@ -347,6 +351,7 @@ rules:
         pattern: '(?<head>(?:^\s*|[{,]\s*)automountServiceAccountToken\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
     residue: ['automountServiceAccountToken']
+    residueSafe: ['\bautomountServiceAccountToken[\"'']?\s*[:=]\s*[\"'']?(?:false|no|off|0)\b']
   - id: k8s-image-latest-tag
     title: Kubernetes image uses latest tag or no tag
     title_zh: Kubernetes 镜像使用 latest 标签或未指定标签

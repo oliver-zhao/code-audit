@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { minimalEnv } from "./run.js";
 
 /** External tools that code-audit can discover on PATH. */
 export const EXTERNAL_TOOL_NAMES = [
@@ -8,6 +10,7 @@ export const EXTERNAL_TOOL_NAMES = [
   "semgrep",
   "osv-scanner",
   "gitleaks",
+  "trivy",
   "trufflehog",
 ] as const;
 
@@ -92,17 +95,34 @@ export function probeVersion(
       resolve(value);
     };
 
+    // Trivy reads trivy.yaml from its working directory even for
+    // `--version`: it is probed in an empty private directory with the
+    // minimal environment, so neither the audited repository nor the
+    // caller's TRIVY_* variables can make the probe fail.
+    let privateDir: string | undefined;
     let child: ReturnType<typeof spawn>;
     try {
+      if (name === "trivy") privateDir = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-trivy-"));
       child = spawn(toolPath, versionArguments(name), {
         shell: false,
         windowsHide: true,
         timeout: timeoutMs,
+        ...(privateDir
+          ? {
+              cwd: privateDir,
+              env: minimalEnv({ TRIVY_DISABLE_TELEMETRY: "true", TRIVY_SKIP_VERSION_CHECK: "true" }),
+            }
+          : {}),
       });
     } catch {
+      if (privateDir) fs.rmSync(privateDir, { recursive: true, force: true });
       finish(undefined);
       return;
     }
+    const removePrivateDir = (): void => {
+      if (privateDir) fs.rmSync(privateDir, { recursive: true, force: true });
+      privateDir = undefined;
+    };
 
     const append = (
       chunk: Buffer,
@@ -129,8 +149,12 @@ export function probeVersion(
       stderrBytes = result.bytes;
     });
 
-    child.on("error", () => finish(undefined));
+    child.on("error", () => {
+      removePrivateDir();
+      finish(undefined);
+    });
     child.on("close", () => {
+      removePrivateDir();
       const text = (stdout || stderr).trim();
       if (!text) {
         finish(undefined);
@@ -169,6 +193,7 @@ export interface DiscoveredTools {
   semgrep?: ToolInfo;
   "osv-scanner"?: ToolInfo;
   gitleaks?: ToolInfo;
+  trivy?: ToolInfo;
   trufflehog?: ToolInfo;
 }
 

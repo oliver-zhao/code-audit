@@ -30,6 +30,7 @@ rules:
         pattern: '(?<!\w)(?<name>verify|verify_ssl|ssl_verify|verify_tls|verify_certs?)(?<eq>\s*=\s*)False\b'
         with: '$<name>$<eq>True'
     residue: ['verify', 'verify_ssl', 'ssl_verify', 'verify_tls', 'verify_certs']
+    residueSafe: ['\b(?:verify|verify_ssl|ssl_verify|verify_tls|verify_certs?)\s*=\s*(?:True\b|[\"''][^\"''\n]{1,300}[\"'']|certifi\.where\(\))']
   - id: py-ssl-unverified
     title: Python SSL context without certificate verification
     title_zh: Python SSL 上下文不校验证书
@@ -95,6 +96,7 @@ rules:
         pattern: '\b(?<head>check_hostname\s*=\s*)False\b'
         with: '$<head>True'
     residue: ['check_hostname']
+    residueSafe: ['\bcheck_hostname\s*=\s*True\b']
   - id: py-paramiko-auto-add
     title: Paramiko accepts unknown SSH host keys
     title_zh: Paramiko 接受未知 SSH 主机密钥
@@ -211,6 +213,7 @@ rules:
         pattern: '\bhashlib\.(?:md5|sha1)(?=\s*\()'
         with: 'hashlib.sha256'
     residue: ['md5', 'sha1']
+    residueSafe: ['\busedforsecurity\s*=\s*False\b']
   - id: py-weak-random
     title: Python random module used for a secret value
     title_zh: Python 使用 random 模块生成机密值
@@ -235,6 +238,7 @@ rules:
         pattern: '\brandom\.(?<fn>random|randint|choice|choices|randrange|getrandbits|sample|randbytes)(?=\s*\()'
         with: 'random.SystemRandom().$<fn>'
     residue: ['random', 'randint', 'choice', 'choices', 'randrange', 'getrandbits', 'sample', 'randbytes']
+    residueSafe: ['\b(?:random\.)?SystemRandom\s*\(\s*\)\.\w{1,20}\s*\(']
 
   # ---- JWT ----
   - id: py-jwt-verify-false
@@ -255,6 +259,7 @@ rules:
       description: 'Verify the signature: remove verify=False and pass the verification key and the list of algorithms the tokens are signed with (algorithms=[...]); never decode without both.'
       description_zh: '校验签名：去掉 verify=False，并传入验证密钥和令牌实际使用的算法列表（algorithms=[...]）；两者缺一不可。'
     residue: ['verify', 'verify_signature']
+    residueSafe: ['\balgorithms\s*=\s*\[[^\]\n]{1,200}\]']
   - id: py-jwt-options
     title: JWT signature verification disabled through options
     title_zh: 通过 options 禁用 JWT 签名校验
@@ -269,6 +274,7 @@ rules:
     remediation: Keep verify_signature enabled and pin the algorithm.
     remediation_zh: 保持 verify_signature 启用并固定算法。
     residue: ['verify_signature', 'options']
+    residueSafe: ['[\"'']verify_signature[\"'']\s*:\s*True\b']
   - id: py-jwt-alg-none
     title: JWT handled with the none algorithm
     title_zh: JWT 使用 none 算法
@@ -283,6 +289,7 @@ rules:
     remediation: Allow only a fixed asymmetric or HMAC algorithm.
     remediation_zh: 仅允许固定的非对称或 HMAC 算法。
     residue: ['none', 'algorithms']
+    residueSafe: ['\balgorithms\s*=\s*\[\s*[\"''](?:RS|ES|PS|HS|EdDS)[A-Z0-9]{0,6}[\"'']']
 
   # ---- XML ----
   - id: py-xml-external-entities
@@ -307,6 +314,7 @@ rules:
         pattern: '(?<head>(?:\b(?:resolve_entities|load_dtd)\s*=|\bfeature_external_[gp]es\s*,)\s*)(?:True|1)\b'
         with: '$<head>False'
     residue: ['resolve_entities', 'load_dtd', 'no_network', 'feature_external_ges', 'feature_external_pes']
+    residueSafe: ['\b(?:resolve_entities|load_dtd)\s*=\s*False\b', '\bno_network\s*=\s*True\b']
   - id: py-lxml-parser-default
     title: lxml parser without explicit entity protection
     title_zh: lxml 解析器未显式防护实体
@@ -332,6 +340,7 @@ rules:
         pattern: '\bXMLParser\s*\((?![^)\n]{0,300}\bresolve_entities\b)'
         with: 'XMLParser(resolve_entities=False, '
     residue: ['XMLParser']
+    residueSafe: ['\bXMLParser\s*\([^)\n]{0,300}\bresolve_entities\s*=\s*False\b']
   - id: py-xml-stdlib-parse
     title: Standard library XML parser on possibly untrusted input
     title_zh: 标准库 XML 解析器处理可能不可信的输入

@@ -47,6 +47,7 @@ import {
   summaryCountFields,
   triageCoverage,
   type FindingSummary,
+  type ImportSummary,
   type TriageKindCount,
   type ReportContext,
   type RunPolicy,
@@ -3203,6 +3204,8 @@ export interface RunSummaryFields {
   /** The thresholds and switches the run was scanned with. */
   policy: RunPolicy;
   summary: FindingSummary;
+  /** What imported SARIF files contributed, when the run imported any. */
+  imports?: ImportSummary;
 }
 
 /** The count fields shared by `status` and `report --format summary`. */
@@ -3216,6 +3219,7 @@ export function runSummaryFields(run: LoadedRun): RunSummaryFields {
     records: { findings: run.findings.length, hotspots: run.hotspots.length },
     policy: runPolicy(run.run),
     summary: counts.summary,
+    ...(counts.summary.imports ? { imports: counts.summary.imports } : {}),
   };
 }
 
@@ -3490,6 +3494,28 @@ function writeLatestOnly(run: LoadedRun, files: ReadonlyMap<string, string>): st
     written.push(writeText(latestDir, name, text));
   }
   return written;
+}
+
+/**
+ * The records the scan itself wrote, out of the merged view of a loaded run:
+ * without agent-added findings and findings added by `import --into`, with a
+ * promoted hotspot counted as the hotspot it was. A merged import keeps the
+ * stored record's fingerprint, rule, file and evidence (the fields
+ * `recordsDigest` covers).
+ */
+export function scanRecordsOf(run: LoadedRun): Finding[] {
+  let imported: Set<string>;
+  try {
+    const document = readRunFile(run.runDir, "imported-findings.json", ImportedFindingsSchema);
+    imported = new Set((document?.findings ?? []).map((finding) => finding.fingerprint));
+  } catch {
+    imported = new Set();
+  }
+  return [...run.findings, ...run.hotspots].filter(
+    (record) =>
+      !imported.has(record.fingerprint) &&
+      (record.provenance.engine !== "agent" || record.source === "hotspot promotion"),
+  );
 }
 
 /** The rule set commands after the scan use for this run (see `runRuleSet`). */

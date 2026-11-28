@@ -8,6 +8,7 @@
  * A hash is the first 12 hex digits of SHA-256(salt + line), with a random
  * salt per run, so equal lines of two runs do not have equal hashes.
  */
+import { repositoryVexFiles } from "./vex.js";
 import crypto from "node:crypto";
 import { z } from "zod";
 import path from "node:path";
@@ -260,8 +261,12 @@ export const TOOL_CONFIG_FILES = [
   ".gitleaksignore",
   ".semgrepignore",
   "osv-scanner.toml",
+  "trivy.yaml",
+  ".trivyignore",
+  ".trivyignore.yaml",
   ".code-audit-ignore",
   ".code-audit-baseline.json",
+  "vex.json",
 ] as const;
 
 /**
@@ -271,7 +276,10 @@ export const TOOL_CONFIG_FILES = [
  */
 export function toolConfigHashes(root: string, extra: readonly string[] = []): Record<string, string | null> {
   const result: Record<string, string | null> = {};
-  for (const name of [...TOOL_CONFIG_FILES, ...extra]) {
+  // `.vex/*.json` of the repository: a VEX file added or removed after the
+  // scan changes which dependency findings are suppressed.
+  const vexFiles = repositoryVexFiles(root).filter((name) => name !== "vex.json");
+  for (const name of [...TOOL_CONFIG_FILES, ...vexFiles, ...extra]) {
     const abs = path.isAbsolute(name) ? name : path.join(root, name);
     try {
       const buffer = readFileNoFollow(abs, 64 * 1024 * 1024);
@@ -284,23 +292,21 @@ export function toolConfigHashes(root: string, extra: readonly string[] = []): R
 }
 
 /**
- * A digest of what the scan reported: fingerprint, rule, location, evidence
- * and engine of every record, so `verify-fix` can tell that findings.json was
- * edited. Verdicts, agent-added findings and promotions do not change it.
+ * A digest of what the scan itself reported: fingerprint, rule, file,
+ * evidence and the dependency fields of every record the scan wrote. The
+ * caller passes exactly that subset (see `scanRecordsOf` in runstore.ts):
+ * verdicts, agent-added findings, hotspot promotions and `import --into`
+ * do not change it. Fields a merge or a promotion may rewrite (engine,
+ * severity, confidence, kind, lines) are not part of it.
  */
 export function recordsDigest(records: readonly Finding[]): string {
   const rows = records
-    .filter((record) => record.provenance.engine !== "agent" || record.source === "hotspot promotion")
     .map((record) =>
       JSON.stringify([
         record.fingerprint,
         record.ruleId,
         record.file,
-        record.startLine,
-        record.endLine,
         record.evidence,
-        record.category,
-        record.provenance.engine === "agent" ? "" : record.provenance.engine,
         record.package ?? "",
         record.installedVersion ?? "",
         record.advisoryId ?? "",

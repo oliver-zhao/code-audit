@@ -55,6 +55,7 @@ import {
   type Severity,
   type VerdictRole,
   type VerdictStatus,
+  redactText,
 } from "@code-audit/core";
 
 export const MCP_SERVER_NAME = "code-audit";
@@ -480,7 +481,16 @@ function compactFinding(finding: {
   review?: { independentlyReviewed?: boolean; independentStatus?: string; missing?: string };
   fix?: { description: string; replacements?: Array<{ line: number; startColumn: number; endColumn: number; deleted: string; inserted: string }> };
   fixVerification?: { result: string; reason?: string; checkedAt: string };
+  provenance?: { engine: string; engines?: string[] };
+  suppression?: { source: string; reason: string };
+  vex?: { origin?: string; status?: string; justification?: string; file?: string };
 }, blind = false): Record<string, unknown> {
+  // Every engine that reported the finding, when more than one did or an
+  // imported SARIF file did (engine names are id tokens: import:<tool>).
+  const engines = finding.provenance
+    ? [...new Set([finding.provenance.engine, ...(finding.provenance.engines ?? [])])]
+    : [];
+  const importedFrom = engines.filter((engine) => engine.startsWith("import:")).map((engine) => engine.slice(7));
   // Blind: what the scan said, nothing a reviewer decided (status, the
   // confidence a verdict set, review fields), for an independent reviewer.
   const scanStatus = finding.status === "suppressed" ? "suppressed" : "candidate";
@@ -492,6 +502,8 @@ function compactFinding(finding: {
     status: blind ? scanStatus : finding.status,
     title: finding.title,
     rule_id: finding.ruleId,
+    ...(engines.length > 1 || importedFrom.length > 0 ? { engines } : {}),
+    ...(importedFrom.length > 0 ? { imported_from: importedFrom } : {}),
     file: finding.file,
     start_line: finding.startLine,
     end_line: finding.endLine,
@@ -539,6 +551,27 @@ function compactFinding(finding: {
           },
         }
       : {}),
+    // Why a suppressed finding is suppressed: the mechanism, whether the
+    // audited repository supplied it, and the stated reason (repository
+    // text, so wrapped and redacted).
+    ...(finding.status === "suppressed" && finding.suppression
+      ? {
+          suppression: {
+            source: finding.suppression.source,
+            origin:
+              finding.suppression.source === "vex"
+                ? finding.vex?.origin === "operator"
+                  ? "operator"
+                  : "repository"
+                : finding.suppression.source === "sarif"
+                  ? "imported"
+                  : finding.suppression.source === "inline"
+                    ? "repository"
+                    : "unknown",
+            justification: wrapContent(redactText(finding.suppression.reason).slice(0, 300)),
+          },
+        }
+      : {}),
     ...(!blind && finding.fixVerification
       ? {
           fix_verification: {
@@ -567,6 +600,7 @@ const ESSENTIAL_SUMMARY_KEYS = [
   "unreviewed",
   "falsePositive",
   "dismissedWarning",
+  "imports",
 ];
 
 /**
@@ -686,6 +720,25 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
       imports.push(resolved);
     }
   }
+  // `vex`: VEX documents (OpenVEX / CycloneDX). Like the baseline, every
+  // path must resolve inside the audit root, so a model cannot make the
+  // server read an arbitrary file. A file inside the root is a file of the
+  // audited repository: not applied with `untrusted`.
+  const vex: string[] = [];
+  if (args.vex !== undefined) {
+    if (!Array.isArray(args.vex)) throw new ToolError("vex must be an array of paths", "INVALID_ARGUMENT");
+    if (args.vex.length > 64) throw new ToolError("at most 64 VEX files", "INVALID_ARGUMENT");
+    for (const item of args.vex) {
+      if (typeof item !== "string" || !item.trim()) {
+        throw new ToolError("vex entries must be non-empty paths", "INVALID_ARGUMENT");
+      }
+      vex.push(resolveInside(validated.root, item));
+    }
+  }
+  const vexMaxAgeDays =
+    typeof args.vexMaxAgeDays === "number" && Number.isInteger(args.vexMaxAgeDays) && args.vexMaxAgeDays >= 0
+      ? args.vexMaxAgeDays
+      : undefined;
   // `history`: true or a revision range, validated before the run starts
   // (the same check as `--history=<range>`).
   const { parseHistoryOption } = await import("@code-audit/core");
@@ -769,6 +822,9 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     ...(history !== undefined ? { history } : {}),
     // Read again inside the root when the scan opens them (no swap to a link).
     ...(imports.length > 0 ? { imports, importsInsideRoot: true } : {}),
+    ...(vex.length > 0 ? { vex, vexInsideRoot: true } : {}),
+    ...(args.noRepoVex === true ? { noRepoVex: true } : {}),
+    ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
   })
     .then((result) => {
       trackedRuns.set(runId, {
@@ -1254,7 +1310,7 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .array(z.enum(ALL_ENGINES as [string, ...string[]]))
           .optional()
           .describe(
-            "Engines to run: builtin, opengrep, semgrep, osv-scanner, gitleaks, trufflehog. Defaults to every engine whose tool is installed. TruffleHog never verifies secrets over MCP (--no-verification).",
+            "Engines to run: builtin, opengrep, semgrep, osv-scanner, gitleaks, trivy, trufflehog. Defaults to every engine whose tool is installed. TruffleHog never verifies secrets over MCP (--no-verification).",
           ),
         lang: z
           .enum(["en", "zh"])
@@ -1304,6 +1360,23 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .boolean()
           .optional()
           .describe("Do not apply the .code-audit-ignore file of the audited repository."),
+        vex: z
+          .array(z.string())
+          .max(64)
+          .optional()
+          .describe(
+            "VEX documents (OpenVEX v0.2.0 or CycloneDX VEX JSON) to apply to dependency findings; each path must be inside the root. A not_affected statement (with a justification or impact statement) suppresses the matching advisory: it stays listed under suppressed findings and does not count. vex.json and .vex/*.json of the root are read anyway unless noRepoVex or untrusted is set.",
+          ),
+        noRepoVex: z
+          .boolean()
+          .optional()
+          .describe("Do not read vex.json and .vex/*.json of the audited repository."),
+        vexMaxAgeDays: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Warn about VEX statements older than this many days (default 365; 0: never)."),
         untrusted: z
           .boolean()
           .optional()
@@ -1836,6 +1909,7 @@ async function verifyFixTool(base: ServerBase, args: Record<string, unknown>): P
     run_id: result.runId,
     summary: result.summary,
     passed: result.passed,
+    ...(result.hint ? { hint: result.hint } : {}),
     recorded: result.recorded,
     untrusted_content: true,
     note: TRUSTED_NOTE,
@@ -1853,7 +1927,18 @@ async function verifyFixTool(base: ServerBase, args: Record<string, unknown>): P
       passed: check.passed,
       detail: wrapContent(redactLine(check.detail)),
       ...(check.residue?.length
-        ? { residue: wrapContent(check.residue.map((item) => `${item.kind} ${item.token} line ${item.line}`).join("; ")) }
+        ? {
+            // The same structured list as the CLI. A token can be text matched
+            // in the repository (an alias), so only identifier characters
+            // are kept: nothing in it can read as an instruction or markup.
+            residue: check.residue.slice(0, 50).map((item) => ({
+              kind: String(item.kind).slice(0, 40),
+              token: String(item.token).replace(/[^A-Za-z0-9_.:()=\[\]-]/g, "_").slice(0, 80),
+              line: item.line,
+              // A residue in another changed file names it (path characters only).
+              ...(item.file ? { file: String(item.file).replace(/[^A-Za-z0-9_./@+-]/g, "_").slice(0, 200) } : {}),
+            })),
+          }
         : {}),
       ...(check.newFingerprint ? { new_fingerprint: check.newFingerprint } : {}),
     })),

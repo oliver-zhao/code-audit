@@ -1,0 +1,43 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://example.invalid/vex/demo-app-2026-001",
+  "author": "Demo App Security Team",
+  "role": "Document Creator",
+  "timestamp": "2026-11-01T10:00:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": { "name": "CVE-2021-23337" },
+      "products": [
+        {
+          "@id": "pkg:github/example/demo-app",
+          "subcomponents": [{ "@id": "pkg:npm/lodash@4.17.20" }]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The template function of lodash is never called by demo-app."
+    },
+    {
+      "vulnerability": { "name": "GHSA-xvch-5gv4-984h", "aliases": ["CVE-2021-44906"] },
+      "products": [{ "@id": "pkg:npm/minimist" }],
+      "status": "under_investigation"
+    },
+    {
+      "vulnerability": { "name": "CVE-2017-20162" },
+      "products": [{ "identifiers": { "purl": "pkg:npm/ms@2.0.0" } }],
+      "status": "fixed",
+      "status_notes": "Patched build of ms 2.0.0 carried in our registry."
+    },
+    {
+      "vulnerability": { "name": "CVE-2022-24999" },
+      "products": [{ "@id": "pkg:npm/qs@6.10.3" }],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": { "name": "CVE-2022-25883" },
+      "products": [{ "@id": "pkg:npm/semver@5.7.1" }],
+      "status": "not_affected"
+    }
+  ]
+}

@@ -78,6 +78,30 @@ export interface CoverageReport {
    * such a package must not say it was fully scanned. See inventory.ts.
    */
   binaryListIncomplete?: string[];
+  /**
+   * Present when VEX documents were given or found: the files read, how many
+   * statements were valid, and what they did to the dependency findings.
+   */
+  vex?: {
+    files: Array<{
+      file: string;
+      origin: "repository" | "operator";
+      format?: "openvex" | "cyclonedx";
+      statements: number;
+      invalid: number;
+      stale: number;
+      error?: string;
+    }>;
+    statements: number;
+    /** Findings suppressed by a not_affected (or matching fixed) statement. */
+    suppressed: number;
+    /** Findings with any VEX statement applied. */
+    annotated: number;
+    underInvestigation: number;
+    maxAgeDays: number;
+    /** False with --untrusted or --no-repo-vex. */
+    repositoryFilesRead: boolean;
+  };
   /** Present when --since limited the report to changed files. */
   scope?: {
     since: string | null;

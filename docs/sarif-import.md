@@ -185,6 +185,19 @@ rule ids in `provenance.rules`.
   used a baseline, `baselineState`. What was added is kept in
   `imported-findings.json` of the run.
 
+## Where the import shows
+
+- A merged finding lists every engine: `Engines: builtin-rules + import:codeql`
+  in report.md, `properties.engines` in results.sarif, `engines` and
+  `imported_from` on `audit_findings` items, `provenance.engines` in
+  findings.json.
+- `audit_status`, `audit_report` (summary), `code-audit status` and the scan
+  summary count the import: `Imported SARIF: N result(s) in M finding(s): X
+  merged into code-audit findings, Y standalone` (`imports` in JSON).
+- The SARIF files named with `--import` / `import` (or `import` of
+  `audit_start`) are input, not source: the scan skips exactly those files,
+  by path ("imported SARIF file" in the skipped files of coverage.json).
+
 ## Untrusted text
 
 Everything in a SARIF file is data. Messages, help texts and suppression

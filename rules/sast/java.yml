@@ -78,6 +78,7 @@ rules:
     remediation: Keep the SQL text constant and bind the value (PreparedStatement with ?, named parameters in JdbcTemplate or setParameter in JPA).
     remediation_zh: 保持 SQL 文本为常量并绑定参数（PreparedStatement 的 ?、JdbcTemplate 命名参数或 JPA 的 setParameter）。
     residue: ['executeQuery', 'executeUpdate', 'execute', 'createStatement', 'prepareStatement', 'createQuery', 'createNativeQuery']
+    residueSafe: ['\bprepareStatement\s*\(\s*\"[^\"\n]{0,500}\"\s*\)', '\bsetParameter\s*\(']
   - id: java-sql-injection
     title: Java SQL statement built with string concatenation
     title_zh: Java SQL 语句通过字符串拼接构造
@@ -263,6 +264,7 @@ rules:
     remediation: Never evaluate request data as an expression. Pass it as a variable into a constant expression, or use SimpleEvaluationContext for SpEL.
     remediation_zh: 不要把请求数据当作表达式求值。应将其作为变量传入常量表达式；SpEL 使用 SimpleEvaluationContext。
     residue: ['parseExpression', 'SpelExpressionParser', 'getValue', 'ScriptEngine', 'eval']
+    residueSafe: ['\bSimpleEvaluationContext\b']
   - id: java-expression-eval-api
     title: Java evaluates a non-constant expression, template or script
     title_zh: Java 对非常量表达式、模板或脚本求值
@@ -298,6 +300,7 @@ rules:
     remediation: Accept JSON with a fixed target type instead. If native serialization is unavoidable, set an ObjectInputFilter allowlist.
     remediation_zh: 改为接收绑定固定目标类型的 JSON。若必须使用原生序列化，设置 ObjectInputFilter 白名单。
     residue: ['ObjectInputStream', 'XMLDecoder', 'readObject']
+    residueSafe: ['\bObjectInputFilter\b', '\bsetObjectInputFilter\s*\(']
   - id: java-insecure-deserialization
     title: Java ObjectInputStream deserialization
     title_zh: Java ObjectInputStream 反序列化
@@ -415,6 +418,7 @@ rules:
     remediation: Keep autoType off (enable safeMode in Fastjson 1.2.68+, or use Fastjson2 / Jackson with fixed types).
     remediation_zh: 保持 autoType 关闭（Fastjson 1.2.68+ 开启 safeMode，或改用 Fastjson2 / Jackson 并绑定固定类型）。
     residue: ['setAutoTypeSupport', 'SupportAutoType']
+    residueSafe: ['\bsetAutoTypeSupport\s*\(\s*false\s*\)', '\bsetSafeMode\s*\(\s*true\s*\)']
 
   # ---------------------------------------------------------------- XXE ----
   - id: java-xxe-request
@@ -779,6 +783,7 @@ rules:
       description: 'Use AES/GCM/NoPadding with a fresh random 12-byte IV per message (GCMParameterSpec).'
       description_zh: '改用 AES/GCM/NoPadding，每条消息使用新的随机 12 字节 IV（GCMParameterSpec）。'
     residue: ['ECB', 'Cipher.getInstance']
+    residueSafe: ['\bCipher\.getInstance\s*\(\s*\"AES/GCM/NoPadding\"\s*\)']
   - id: java-rsa-no-oaep
     title: Java RSA encryption with PKCS#1 v1.5 padding
     title_zh: Java RSA 加密使用 PKCS#1 v1.5 填充
@@ -1012,6 +1017,7 @@ rules:
         pattern: '(?<head>\bSSLContext\.getInstance\s*\(\s*)\"(?:SSLv2|SSLv3|TLSv1|TLSv1\.1)\"'
         with: '$<head>"TLSv1.3"'
     residue: ['SSLv2', 'SSLv3', 'TLSv1', 'TLSv1.1', 'SSLv2Hello']
+    residueSafe: ['\"TLSv1\.[23]\"']
   - id: java-sslcontext-generic-ssl
     title: Java SSLContext requested as "SSL"
     title_zh: Java 以 "SSL" 获取 SSLContext
@@ -1036,6 +1042,7 @@ rules:
         pattern: '(?<head>\bSSLContext\.getInstance\s*\(\s*)\"SSL\"'
         with: '$<head>"TLSv1.3"'
     residue: ['SSL']
+    residueSafe: ['\bSSLContext\.getInstance\s*\(\s*\"TLSv1\.[23]\"\s*\)']
 
   # ---------------------------------------------------- Spring Security ----
   - id: java-spring-csrf-disabled-form-login
@@ -1261,6 +1268,7 @@ rules:
         pattern: '(?<head>\.(?:setHttpOnly|setSecure|httpOnly|secure)\s*\(\s*)false(?=\s*\))'
         with: '$<head>true'
     residue: ['setHttpOnly', 'setSecure', 'httpOnly', 'secure']
+    residueSafe: ['\.(?:setHttpOnly|setSecure|httpOnly|secure)\s*\(\s*true\s*\)']
 
   # ------------------------------------------------- JNDI / reflection ----
   - id: java-jndi-injection

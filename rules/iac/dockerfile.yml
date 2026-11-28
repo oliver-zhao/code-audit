@@ -103,6 +103,7 @@ rules:
       description: 'Pin the base image to a version tag and, for reproducible builds, its digest (image:1.2.3@sha256:...).'
       description_zh: '把基础镜像固定到版本标签，需要可复现构建时再固定摘要（image:1.2.3@sha256:...）。'
     residue: [':latest', 'latest']
+    residueSafe: ['\bFROM\s+\S{1,300}@sha256:[0-9a-f]{64}']
   - id: dockerfile-untagged-base-image
     title: Dockerfile base image has no tag or digest
     title_zh: Dockerfile 基础镜像未指定标签或 digest
@@ -138,6 +139,7 @@ rules:
       description: 'Download with curl or wget in a RUN step and verify a checksum (or use ADD --checksum=sha256:...).'
       description_zh: '在 RUN 步骤中用 curl 或 wget 下载并校验哈希（或使用 ADD --checksum=sha256:...）。'
     residue: ['ADD']
+    residueSafe: ['^\s*ADD\s+--checksum=']
   - id: dockerfile-secret-env
     title: Dockerfile ENV or ARG holds a literal secret
     title_zh: Dockerfile 的 ENV 或 ARG 包含明文密钥

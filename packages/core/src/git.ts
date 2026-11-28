@@ -166,7 +166,7 @@ export function isOwnOutputFile(
   if (normalized.startsWith(".audit/") || normalized.startsWith(".code-audit/")) return true;
   if (!options.untracked || !options.outputDir) return false;
   const outRel = path.relative(root, options.outputDir).split(path.sep).join("/");
-  if (!outRel || outRel.startsWith("..") || path.isAbsolute(outRel)) return false;
+  if (!outRel || (outRel === ".." || outRel.startsWith("../") || outRel.startsWith("..\\")) || path.isAbsolute(outRel)) return false;
   if (!normalized.startsWith(`${outRel}/`)) return false;
   const rest = normalized.slice(outRel.length + 1).split("/");
   if (rest.length !== 2) return false;

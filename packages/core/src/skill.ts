@@ -1628,7 +1628,7 @@ async function scanResolved(options: SkillScanOptions, target: ResolvedTarget): 
   const fileIncomplete: Array<{ path: string; reason: string }> = [...contentNotAnalysed, ...textState.notAnalysed];
   const ownRunRel = (() => {
     const rel = path.relative(root, scan.runDir);
-    return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.split(path.sep).join("/") : undefined;
+    return rel && !(rel === ".." || rel.startsWith("../") || rel.startsWith("..\\")) && !path.isAbsolute(rel) ? rel.split(path.sep).join("/") : undefined;
   })();
   const localDirectoryTarget = target.kind === "directory" || target.kind === "skill-file";
   let rootGitNote: string | undefined;

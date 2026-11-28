@@ -106,6 +106,7 @@ rules:
       - CWE-89
       - OWASP A03:2021
     residue: ['query', 'raw', 'execute', 'SELECT', 'INSERT', 'UPDATE', 'DELETE']
+    residueSafe: ['\b(?:query|execute)\s*\(\s*([\"''`])[^\"''`$\n]{0,500}\1\s*,\s*\[']
   - id: js-sql-string-build
     title: "SQL text built with a runtime value"
     title_zh: "用运行时值拼接 SQL 文本"
@@ -157,6 +158,7 @@ rules:
       - CWE-89
       - OWASP A03:2021
     residue: ['query', 'raw', 'execute', 'SELECT', 'INSERT', 'UPDATE', 'DELETE']
+    residueSafe: ['\b(?:query|execute)\s*\(\s*([\"''`])[^\"''`$\n]{0,500}\1\s*,\s*\[']
   - id: js-sql-builder-interpolation
     title: "Query-builder raw SQL fragment with interpolated values"
     title_zh: "查询构造器原始 SQL 片段插值"
@@ -302,6 +304,7 @@ rules:
       - CWE-78
       - OWASP A03:2021
     residue: ['exec', 'execSync', 'spawn', 'shell']
+    residueSafe: ['\b(?:execFile|spawn)\s*\(\s*[\"''][\w./-]{1,200}[\"'']\s*,\s*\[(?![^\n]{0,300}\bshell\s*:\s*true)']
   - id: js-command-injection-request
     title: "Request data in a child_process shell command"
     title_zh: "请求数据进入 child_process shell 命令"
@@ -326,6 +329,7 @@ rules:
       - CWE-78
       - OWASP A03:2021
     residue: ['exec', 'execSync', 'spawn', 'execFile']
+    residueSafe: ['\b(?:execFile|spawn)\s*\(\s*[\"''][\w./-]{1,200}[\"'']\s*,\s*\[(?![^\n]{0,300}\bshell\s*:\s*true)']
   - id: js-spawn-shell
     title: "spawn / execFile with shell: true and a runtime command"
     title_zh: "spawn/execFile 使用 shell: true 且命令为运行时值"
@@ -520,6 +524,7 @@ rules:
       - CWE-94
       - OWASP A03:2021
     residue: ['require', 'import']
+    residueSafe: ['\brequire\s*\(\s*[\"''][^\"''\n]{1,300}[\"'']\s*\)', '^\s*import\s[^\n]{0,300}\bfrom\s+[\"'']']
   - id: js-insecure-deserialization
     title: "Node.js unsafe deserialization"
     title_zh: "Node.js 不安全反序列化"
@@ -597,6 +602,7 @@ rules:
         pattern: '\b(?:DEFAULT_FULL_SCHEMA|FULL_SCHEMA)\b'
         with: 'CORE_SCHEMA'
     residue: ['unsafeLoad', 'unsafeLoadAll', 'DEFAULT_FULL_SCHEMA', 'FULL_SCHEMA', 'js-yaml-js-types']
+    residueSafe: ['\bschema\s*:\s*(?:[\w$]{1,20}\.)?(?:CORE_SCHEMA|JSON_SCHEMA|FAILSAFE_SCHEMA|DEFAULT_SCHEMA)\b']
   - id: js-yaml-load
     title: "js-yaml load of possibly untrusted YAML"
     title_zh: "js-yaml 加载可能不可信的 YAML"
@@ -1153,6 +1159,7 @@ rules:
       - CWE-347
       - OWASP A02:2021
     residue: ['none', 'algorithms', 'algorithm']
+    residueSafe: ['\balgorithms\s*:\s*\[\s*[\"''](?:RS|ES|PS|HS)(?:256|384|512)[\"'']']
   - id: js-jwt-verify-no-algorithms
     title: "jwt.verify without an algorithms list"
     title_zh: "jwt.verify 未指定 algorithms"
@@ -1252,6 +1259,7 @@ rules:
         pattern: '\b(?<head>ignoreExpiration\s*:\s*)true\b'
         with: '$<head>false'
     residue: ['ignoreExpiration']
+    residueSafe: ['\bignoreExpiration\s*:\s*false\b']
   - id: js-tls-disabled
     title: "Node.js TLS certificate validation disabled"
     title_zh: "Node.js 关闭 TLS 证书校验"
@@ -1280,6 +1288,7 @@ rules:
         pattern: '\b(?<name>rejectUnauthorized|strictSSL)(?<sep>\s*:\s*)false\b'
         with: '$<name>$<sep>true'
     residue: ['rejectUnauthorized', 'strictSSL']
+    residueSafe: ['\b(?:rejectUnauthorized|strictSSL)\s*:\s*true\b']
   - id: js-tls-env-disabled
     title: "NODE_TLS_REJECT_UNAUTHORIZED set to 0"
     title_zh: "NODE_TLS_REJECT_UNAUTHORIZED 被设为 0"
@@ -1309,6 +1318,7 @@ rules:
         pattern: '(?<head>\bNODE_TLS_REJECT_UNAUTHORIZED\b[\"\x27\]]{0,2}\s*[=:]\s*[\"\x27]?)0\b'
         with: '$<head>1'
     residue: ['NODE_TLS_REJECT_UNAUTHORIZED']
+    residueSafe: ['\bNODE_TLS_REJECT_UNAUTHORIZED\b[\"''\]]{0,2}\s*[=:]\s*[\"'']?1\b']
   - id: js-tls-old-protocol
     title: "Obsolete SSL/TLS protocol version"
     title_zh: "使用过时的 SSL/TLS 协议版本"
@@ -1338,6 +1348,7 @@ rules:
         pattern: '\b(?<head>(?:minVersion|maxVersion)\s*:\s*)(?<q>[\"\x27])(?:SSLv3|TLSv1|TLSv1\.1)\k<q>'
         with: '$<head>$<q>TLSv1.2$<q>'
     residue: ['SSLv3', 'TLSv1', 'TLSv1.1', 'TLSv1_method', 'TLSv1_1_method', 'SSLv3_method']
+    residueSafe: ['[\"'']TLSv1\.[23][\"'']']
   - id: js-cors-credentials-any-origin
     title: "CORS reflects any origin together with credentials"
     title_zh: "CORS 允许任意来源并携带凭据"
@@ -1413,6 +1424,7 @@ rules:
         pattern: '\b(?<name>httpOnly|secure)(?<sep>\s*:\s*)false\b'
         with: '$<name>$<sep>true'
     residue: ['httpOnly', 'secure']
+    residueSafe: ['\b(?:httpOnly|secure)\s*:\s*true\b']
   - id: js-cookie-samesite-none
     title: "Cookie with SameSite=None"
     title_zh: "Cookie 设置了 SameSite=None"
@@ -1443,6 +1455,7 @@ rules:
         pattern: '\b(?<head>sameSite\s*:\s*)(?:(?<q>[\"\x27])none\k<q>|false\b)'
         with: '$<head>"lax"'
     residue: ['sameSite']
+    residueSafe: ['\bsameSite\s*:\s*[\"''](?:lax|strict)[\"'']', '\bsameSite\s*:\s*true\b']
   - id: js-session-hardcoded-secret
     title: "Hard-coded session or cookie signing secret"
     title_zh: "硬编码会话或 Cookie 签名密钥"
@@ -1570,6 +1583,7 @@ rules:
         pattern: '\b(?<head>nodeIntegration\s*:\s*)true\b'
         with: '$<head>false'
     residue: ['nodeIntegration']
+    residueSafe: ['\bnodeIntegration\s*:\s*false\b']
   - id: js-electron-node-integration-frames
     title: "Electron Node.js integration in sub-frames or workers"
     title_zh: "Electron 在子框架或 Worker 中启用 Node.js 集成"
@@ -1623,6 +1637,7 @@ rules:
         pattern: '\b(?<head>contextIsolation\s*:\s*)false\b'
         with: '$<head>true'
     residue: ['contextIsolation']
+    residueSafe: ['\bcontextIsolation\s*:\s*true\b']
   - id: js-electron-web-security
     title: "Electron webSecurity disabled or insecure content allowed"
     title_zh: "Electron 关闭 webSecurity 或允许不安全内容"
@@ -1652,6 +1667,7 @@ rules:
         pattern: '\b(?<head>webSecurity\s*:\s*)false\b'
         with: '$<head>true'
     residue: ['webSecurity', 'allowRunningInsecureContent']
+    residueSafe: ['\bwebSecurity\s*:\s*true\b', '\ballowRunningInsecureContent\s*:\s*false\b']
   - id: js-electron-open-external
     title: "shell.openExternal with a runtime URL"
     title_zh: "shell.openExternal 使用运行时 URL"
@@ -1728,3 +1744,4 @@ rules:
         pattern: '\b(?<head>introspection\s*:\s*)true\b'
         with: '$<head>false'
     residue: ['introspection']
+    residueSafe: ['\bintrospection\s*:\s*false\b']
