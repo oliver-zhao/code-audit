@@ -731,7 +731,9 @@ describe("MCP trust boundary", () => {
     const aliased = await call("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id });
     expect(aliased.passed).toBe(false);
     const aliasedCheck = (aliased.checks as Array<Record<string, unknown>>)[0];
-    expect(String(aliasedCheck?.residue)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
+    const residue = aliasedCheck?.residue as Array<{ kind: string; token: string; line: number }>;
+    expect(Array.isArray(residue) && residue.length > 0).toBe(true);
+    for (const item of residue) expect(item.token).toMatch(/^[A-Za-z0-9_.:()=\[\]-]*$/);
     expect(JSON.stringify(after)).not.toContain('"fixed"');
     const report = await call("audit_report", { run_id: run.id, root, format: "md" });
     expect(String(report.text)).toContain("Fix verification");

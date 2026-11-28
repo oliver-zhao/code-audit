@@ -1858,7 +1858,16 @@ async function verifyFixTool(base: ServerBase, args: Record<string, unknown>): P
       passed: check.passed,
       detail: wrapContent(redactLine(check.detail)),
       ...(check.residue?.length
-        ? { residue: wrapContent(check.residue.map((item) => `${item.kind} ${item.token} line ${item.line}`).join("; ")) }
+        ? {
+            // The same structured list as the CLI. A token can be text matched
+            // in the repository (an alias), so only identifier characters
+            // are kept: nothing in it can read as an instruction or markup.
+            residue: check.residue.slice(0, 50).map((item) => ({
+              kind: String(item.kind).slice(0, 40),
+              token: String(item.token).replace(/[^A-Za-z0-9_.:()=\[\]-]/g, "_").slice(0, 80),
+              line: item.line,
+            })),
+          }
         : {}),
       ...(check.newFingerprint ? { new_fingerprint: check.newFingerprint } : {}),
     })),
