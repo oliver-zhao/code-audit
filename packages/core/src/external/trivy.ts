@@ -19,9 +19,10 @@ import type { ExternalRunOutcome } from "./gitleaks.js";
  * report is written to a private temporary directory and read back with
  * size and count limits; every value in it is treated as data.
  *
- * Trivy runs twice, one scanner each, so that a failure of the license
- * scan (for example Trivy refusing to start the jar analyzer without its Java
- * database) never costs the misconfiguration results.
+ * Trivy runs twice in parallel, one scanner each and each with its own time
+ * limit, so that a failure or timeout of the license scan (for example Trivy
+ * refusing to start the jar analyzer without its Java database) never costs
+ * the misconfiguration results, and the other way round.
  *
  * Flags (verified against the Trivy CLI reference, `trivy filesystem`, of
  * v0.50 to v0.76; see docs/engines.md):
@@ -115,6 +116,8 @@ export interface TrivyArgsOptions {
   emptyIgnorePath?: string;
   /** Output of `trivy --version`, to pick flags the release has. */
   version?: string;
+  /** A cache directory of the run's own (`--cache-dir`). */
+  cacheDir?: string;
 }
 
 /** The argument list of a Trivy run; see the comment at the top of the file. */
@@ -160,6 +163,7 @@ export function trivyArgs(options: TrivyArgsOptions): string[] {
     }
     args.push("--config", options.emptyConfigPath, "--ignorefile", options.emptyIgnorePath);
   }
+  if (options.cacheDir) args.push("--cache-dir", options.cacheDir);
   if (atLeast(version, 0, 63)) args.push("--disable-telemetry", "--skip-version-check");
   args.push(options.root);
   return args;
@@ -338,54 +342,139 @@ function attachTrivy(target: Finding, trivy: Finding): Finding {
   };
 }
 
+/** Trivy ranges a built-in hit may fold into without a resource name, at most (lines). */
+export const TRIVY_FOLD_MAX_RANGE = 50;
+
 /**
- * Fold Trivy results into the built-in hits the map pairs them with, after
- * every other merge of the scan: same file, a rule listed for the check, and
- * overlapping lines. A result without a line of its own (about the whole
- * file) never folds. Findings are tried before hotspots, each in order; a hit
- * can take several Trivy results. Inline-suppressed hits take nothing.
- * Results without a partner are returned unchanged in `remaining`: they stay
- * findings of their own (`trivy:<ID>`, CWE-16) and are never merged with
- * anything else.
+ * The Terraform block (`aws_s3_bucket.logs`, `module.bucket`,
+ * `data.aws_iam_policy_document.p`) that contains line `line` of `text`, by
+ * its unindented opening line; undefined outside any block or for another
+ * kind of file.
+ */
+export function terraformResourceAt(text: string, line: number): string | undefined {
+  const lines = text.split(/\r?\n/);
+  if (line < 1 || line > lines.length) return undefined;
+  for (let index = line - 1; index >= 0; index -= 1) {
+    const current = lines[index] as string;
+    const match = /^(resource|data|module)\s+"([^"\s]{1,200})"(?:\s+"([^"\s]{1,200})")?\s*\{/.exec(current);
+    if (match) {
+      if (match[1] === "module") return `module.${match[2]}`;
+      if (!match[3]) return undefined;
+      return match[1] === "data" ? `data.${match[2]}.${match[3]}` : `${match[2]}.${match[3]}`;
+    }
+    // Another top-level block closed or opened above: the line is outside.
+    if (index < line - 1 && /^\}/.test(current)) return undefined;
+  }
+  return undefined;
+}
+
+export interface TrivyFoldOptions {
+  /** The run's `--min-confidence`: a partner below it is not counted, so nothing folds into it. */
+  minConfidence: Confidence;
+  /** The Terraform resource around a line of a file of the root, when it can be told. */
+  resourceAt?: (file: string, line: number) => string | undefined;
+}
+
+const CONFIDENCE_RANK: Record<Confidence, number> = { low: 1, medium: 2, high: 3 };
+
+/**
+ * True when built-in hit `hit` is at the place of Trivy result `trivy`.
+ * When Trivy names the resource (`CauseMetadata.Resource`) and the hit's own
+ * resource can be told, both must be the same resource and the lines must
+ * overlap. Otherwise the hit's line must lie inside Trivy's range, and that
+ * range must cover at most `TRIVY_FOLD_MAX_RANGE` lines (a range over a whole
+ * Pod would cover the containers of others).
+ */
+function samePlace(hit: Finding, trivy: Finding, resourceAt: TrivyFoldOptions["resourceAt"]): boolean {
+  const resource = (trivy.provenance as { resource?: unknown }).resource;
+  if (typeof resource === "string" && resource && resourceAt) {
+    const own = resourceAt(hit.file, hit.startLine);
+    if (own !== undefined) {
+      return own === resource && hit.startLine <= trivy.endLine && trivy.startLine <= hit.endLine;
+    }
+  }
+  return (
+    hit.startLine >= trivy.startLine &&
+    hit.startLine <= trivy.endLine &&
+    trivy.endLine - trivy.startLine + 1 <= TRIVY_FOLD_MAX_RANGE
+  );
+}
+
+/**
+ * Fold Trivy results into the built-in findings the map pairs them with,
+ * after every other merge and after path context: a Trivy result folds into
+ * a hit of a listed rule in the same file, at the same place (`samePlace`),
+ * that is a counted finding: kind `finding`, not suppressed, and with a
+ * confidence at or above `minConfidence`. A result without a line of its own
+ * (`unplaced`) never folds.
+ *
+ * Every other result stays a finding of its own (`trivy:<ID>`) and is never
+ * merged with anything. When it has a partner that does not count (a hotspot,
+ * a low-confidence hit), the partner's rule id is recorded in
+ * `provenance.relatedRule`; it takes the partner's CWE when that partner is a
+ * finding, else it keeps CWE-16. A result that is folded cannot be demoted by
+ * it: only counted findings take results in.
  */
 export function mergeTrivyIntoBuiltin(
   findings: readonly Finding[],
   hotspots: readonly Finding[],
   trivy: readonly Finding[],
-): { findings: Finding[]; hotspots: Finding[]; remaining: Finding[]; merged: number } {
-  const lists = [[...findings], [...hotspots]];
-  const byFile = new Map<string, Array<[number, number]>>();
-  lists.forEach((list, which) =>
-    list.forEach((finding, index) => {
+  options: TrivyFoldOptions,
+): { findings: Finding[]; remaining: Finding[]; merged: number; related: number } {
+  const result = [...findings];
+  const byFile = new Map<string, Array<{ hotspot: boolean; index: number }>>();
+  const index = (list: readonly Finding[], hotspot: boolean): void =>
+    list.forEach((finding, position) => {
       if (finding.status === "suppressed" || finding.provenance.engine === "trivy") return;
+      if (finding.ruleId.startsWith(TRIVY_RULE_PREFIX)) return;
       const entry = byFile.get(finding.file);
-      if (entry) entry.push([which, index]);
-      else byFile.set(finding.file, [[which, index]]);
-    }),
-  );
+      if (entry) entry.push({ hotspot, index: position });
+      else byFile.set(finding.file, [{ hotspot, index: position }]);
+    });
+  index(result, false);
+  index(hotspots, true);
+  const counted = (finding: Finding): boolean =>
+    finding.kind === "finding" && CONFIDENCE_RANK[finding.confidence] >= CONFIDENCE_RANK[options.minConfidence];
   const remaining: Finding[] = [];
   let merged = 0;
+  let related = 0;
   for (const finding of trivy) {
     const partners = isUnplacedTrivyFinding(finding) ? [] : trivyPartnerRules(finding.ruleId);
-    const candidates = partners.length > 0 ? byFile.get(finding.file) : undefined;
-    let target: [number, number] | undefined;
-    for (const [which, index] of candidates ?? []) {
-      const existing = lists[which]?.[index] as Finding;
+    const candidates = partners.length > 0 ? (byFile.get(finding.file) ?? []) : [];
+    let target: number | undefined;
+    let uncountedFinding: Finding | undefined;
+    let uncountedHotspot: Finding | undefined;
+    for (const candidate of candidates) {
+      const existing = (candidate.hotspot ? hotspots[candidate.index] : result[candidate.index]) as Finding;
       if (!partners.includes(existing.ruleId)) continue;
-      if (existing.startLine <= finding.endLine && finding.startLine <= existing.endLine) {
-        target = [which, index];
+      if (!samePlace(existing, finding, options.resourceAt)) continue;
+      if (!candidate.hotspot && counted(existing)) {
+        target = candidate.index;
         break;
       }
+      if (candidate.hotspot || existing.kind === "hotspot") uncountedHotspot ??= existing;
+      else uncountedFinding ??= existing;
     }
-    if (!target) {
+    if (target !== undefined) {
+      result[target] = attachTrivy(result[target] as Finding, finding);
+      merged += 1;
+      continue;
+    }
+    const partner = uncountedFinding ?? uncountedHotspot;
+    if (!partner) {
       remaining.push(finding);
       continue;
     }
-    const list = lists[target[0]] as Finding[];
-    list[target[1]] = attachTrivy(list[target[1]] as Finding, finding);
-    merged += 1;
+    related += 1;
+    const cwe = uncountedFinding?.cwe ?? finding.cwe ?? TRIVY_DEFAULT_CWE;
+    remaining.push({
+      ...finding,
+      cwe,
+      references: [...(finding.references ?? []).filter((reference) => reference !== finding.cwe), cwe],
+      provenance: { ...finding.provenance, relatedRule: partner.ruleId },
+    });
   }
-  return { findings: lists[0] as Finding[], hotspots: lists[1] as Finding[], remaining, merged };
+  return { findings: result, remaining, merged, related };
 }
 
 // ---------------------------------------------------------------------------
@@ -442,6 +531,7 @@ interface TrivyMisconfiguration {
   PrimaryURL?: unknown;
   Status?: unknown;
   CauseMetadata?: {
+    Resource?: unknown;
     StartLine?: unknown;
     EndLine?: unknown;
     Code?: { Lines?: unknown };
@@ -764,6 +854,8 @@ export function parseTrivyReport(
     }
 
     const cwe = TRIVY_DEFAULT_CWE;
+    // The resource Trivy names (`aws_s3_bucket.logs`), for the fold.
+    const resource = fromCause ? cleanText(entry.CauseMetadata?.Resource, 200) : "";
     const title = cleanText(entry.Title, 200) || id;
     const message = redactText(cleanText(entry.Message, 500) || cleanText(entry.Description, 500) || title);
     const reference = trivyReference(entry.PrimaryURL);
@@ -788,6 +880,7 @@ export function parseTrivyReport(
         rule: cleanText(rawId, 64) || id,
         ...(context.version ? { version: context.version } : {}),
         ...(unplaced ? { unplaced: true } : {}),
+        ...(resource ? { resource } : {}),
       },
     });
   }
@@ -1013,8 +1106,17 @@ export async function runTrivy(options: {
     };
   }
 
-  const misconfig = await runTrivyOnce({ ...options, scanner: "misconfig", root: realRoot, untrusted, noNetwork });
-  const license = await runTrivyOnce({ ...options, scanner: "license", root: realRoot, untrusted, noNetwork });
+  // Both runs at once, each with its own time limit, so the scan waits at
+  // most one limit (plus the kill grace) and a run that times out does not
+  // cost the other its results. Trivy before 0.53 keeps its scan cache in
+  // one BoltDB file that a second process cannot open: there the license run
+  // gets a private cache directory.
+  const version = parseTrivyVersion(options.version);
+  const sharedCacheLocks = version !== undefined && !atLeast(version, 0, 53);
+  const [misconfig, license] = await Promise.all([
+    runTrivyOnce({ ...options, scanner: "misconfig", root: realRoot, untrusted, noNetwork }),
+    runTrivyOnce({ ...options, scanner: "license", root: realRoot, untrusted, noNetwork, privateCache: sharedCacheLocks }),
+  ]);
   let findings: Finding[] = [];
   let licenses: ExternalLicenseRecord[] = [];
   let configFiles = 0;
@@ -1058,6 +1160,8 @@ async function runTrivyOnce(options: {
   untrusted: boolean;
   noNetwork: boolean;
   terraform?: boolean;
+  /** Use a cache directory of this run's own (Trivy before 0.53, license run). */
+  privateCache?: boolean;
   timeoutMs?: number;
   maxOutputBytes?: number;
 }): Promise<{ part: TrivyRunPart; document?: unknown }> {
@@ -1087,6 +1191,7 @@ async function runTrivyOnce(options: {
       untrusted: options.untrusted,
       ...(options.terraform ? { terraform: true } : {}),
       ...(options.untrusted ? { emptyConfigPath, emptyIgnorePath } : {}),
+      ...(options.privateCache ? { cacheDir: path.join(workDir, "cache") } : {}),
       ...(options.version ? { version: options.version } : {}),
     });
     const shownArgs = args.map((arg) =>
@@ -1096,7 +1201,9 @@ async function runTrivyOnce(options: {
           ? "<empty-config>"
           : arg === emptyIgnorePath
             ? "<empty-ignorefile>"
-            : arg,
+            : arg === path.join(workDir, "cache")
+              ? "<private-cache>"
+              : arg,
     );
     const result = await runTool(options.toolPath, args, {
       // The repository's trivy.yaml and .trivyignore are read from the

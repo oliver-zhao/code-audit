@@ -44,7 +44,7 @@ are switched off.
 
 ### Two runs
 
-Trivy is run twice, one after the other: once with `--scanners misconfig`,
+Trivy is run twice, at the same time: once with `--scanners misconfig`,
 once with `--scanners license`. A failure of the license run (for example
 Trivy refusing to start its jar analyzer because its Java database was never
 downloaded and `--skip-java-db-update` forbids the download) loses only the
@@ -52,7 +52,11 @@ license records: the engine is `partial` in `coverage.json`, with
 `license scan failed (...)` in its detail and a warning. A failure of the
 misconfiguration run makes the engine `failed` (or `timeout`); the license
 records of a successful license run are still returned. Each run has its own
-time limit (5.5 minutes).
+time limit (5.5 minutes); as they run in parallel, the scan waits for Trivy
+at most one limit plus a short kill grace, and a run that times out does not
+cost the other one its results. Trivy before 0.53 keeps its scan cache in a
+single database file that two processes cannot open at once: there the
+license run gets a private `--cache-dir`.
 
 ### Command line
 
@@ -166,9 +170,11 @@ file the scan does not cover is not used: below a default-excluded directory
 these are scanned and their results kept), below any `.audit/` or `.git/`
 directory, in the run's output directory, or a file recognised as code-audit
 output. The count is in the engine's coverage detail (`N outside the scan
-scope not used`) and in a warning. Results that are kept get the same
-path-context adjustments (test, docs, example, ... paths) as every other
-finding.
+scope not used`) and in a warning. Results that are kept get the same path-context confidence lowering as
+built-in findings (test, docs and example paths one step, vendored and
+generated paths to low, with the same `path-context:<context>` reasons, and
+none with `--untrusted` or `--include-tests`), with one difference: Trivy's
+own `CRITICAL` does not exempt a result from it.
 
 ### Deduplication with the built-in IaC rules
 
@@ -188,17 +194,31 @@ rules that test the same condition, for example:
 | `AWS-0107` open ingress | `tf-sg-open-ssh`, `tf-sg-admin-port-open` (hotspots) |
 | `AWS-0086`, `0087`, `0091`, `0093` S3 public access block | `tf-s3-public-access-block-disabled` |
 
-A Trivy result of a mapped check is recorded on a hit of a listed rule
-(finding or hotspot) in the same file whose lines overlap the result's own
-lines. That hit keeps everything that identifies it: rule id, fingerprint,
-kind, location, evidence, CWE, confidence, status and the merges already
-made, so baselines, ignore entries and verdicts still apply. Only its
-severity can rise to Trivy's; `trivy` is added to `provenance.engines` and
-the Trivy rule id (`trivy:KSV-0017`) to `provenance.rules`. A result without
-a line of its own (`unplaced`) is never recorded this way, and neither is a
-result whose partner was suppressed by an inline comment. Every other result
-is a finding of its own (`trivy:<ID>`, CWE-16) and is never merged with
-anything. Pairs that only partly match are not mapped: KSV-0030 (seccomp
+A Trivy result of a mapped check is recorded on a hit of a listed rule only
+when that hit is a counted finding: kind `finding`, not suppressed, and with
+a confidence (after path context) at or above the run's `--min-confidence`.
+It must also be at the same place:
+
+- when Trivy names the resource (`CauseMetadata.Resource`, for example
+  `aws_kms_key.logs`) and the hit's own Terraform block can be read, both
+  are the same resource and the lines overlap;
+- otherwise the hit's line lies inside Trivy's range and that range covers
+  at most 50 lines (a range over a whole Pod would reach other containers).
+
+The hit keeps everything that identifies it: rule id, fingerprint, kind,
+location, evidence, CWE, confidence, status and the merges already made, so
+baselines, ignore entries and verdicts still apply. Only its severity can
+rise to Trivy's; `trivy` is added to `provenance.engines` and the Trivy rule
+id (`trivy:KSV-0017`) to `provenance.rules`. A result without a line of its
+own (`unplaced`) never folds.
+
+Every other result is a finding of its own (`trivy:<ID>`) and is never
+merged with anything. When it has a partner that does not count (a hotspot,
+a hit below `--min-confidence`, for example in a test path), it stays a full
+finding so that a hotspot or a down-weighted hit cannot take it out of the
+headline and `--fail-on`; the partner's rule id is recorded in
+`provenance.relatedRule`, and the result takes the partner's CWE when the
+partner is a finding (CWE-16 otherwise). Pairs that only partly match are not mapped: KSV-0030 (seccomp
 profile not set) and `k8s-seccomp-unconfined`, KSV-0023 (any hostPath) and
 `k8s-hostpath-mount`, KSV-0050 (manage RBAC resources) and
 `k8s-rbac-escalation-verbs`, AWS-0016 (log validation) and
@@ -235,4 +255,5 @@ directories; what the license model does with them is its decision.
 - `verify-fix` cannot re-run Trivy: a Trivy finding is `inconclusive`
   (`no-engine`); a built-in finding that recorded a Trivy result is checked
   with its built-in rule.
-- With Trivy installed, a default scan runs it twice (up to 5.5 minutes each).
+- With Trivy installed, a default scan runs it twice in parallel (up to 5.5
+  minutes).

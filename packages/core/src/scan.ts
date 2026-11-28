@@ -5,6 +5,7 @@ import type { CoverageReport, CoverageEngine } from "./coverage.js";
 import {
   ADJUSTMENT_DEV_DEPENDENCY,
   ADJUSTMENT_OPTIONAL_DEPENDENCY,
+  ADJUSTMENT_PATH_CONTEXT_PREFIX,
   ADJUSTMENT_PLACEHOLDER,
   PATH_CONTEXTS,
   assignFindingIds,
@@ -111,6 +112,7 @@ import {
   runTrivy,
   parseTrivyVersion,
   mergeTrivyIntoBuiltin,
+  terraformResourceAt,
   filesWithTrivyIgnore,
   selectSastTool,
   type ExternalLicenseRecord,
@@ -1453,16 +1455,20 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       testRegions?.get(finding.file)?.some(
         (region) => finding.startLine >= region.from && finding.startLine <= region.to,
       ) === true;
-    const withPathContext = (finding: Finding): Finding => {
+    const withPathContext = (finding: Finding, extra: { ignoreSeverityExemption?: boolean } = {}): Finding => {
+      // Applied once: Trivy findings and the hits they may fold into get it
+      // before the fold. (A merge restores the engines' confidences and
+      // drops the adjustment: it is then applied again.)
+      if (finding.adjustments?.some((reason) => reason.startsWith(ADJUSTMENT_PATH_CONTEXT_PREFIX))) return finding;
       const info = fileInfo.get(finding.file);
       if (!info?.pathContext && inTestRegion(finding)) {
         return applyPathContext(
           finding,
           { ...info, pathContext: "test", pathContextSource: "region" },
-          { includeTests },
+          { includeTests, ...extra },
         );
       }
-      return applyPathContext(finding, info, { includeTests });
+      return applyPathContext(finding, info, { includeTests, ...extra });
     };
     // Dev-only dependencies: an advisory in build or test tooling rarely
     // affects what is shipped. It becomes a low-confidence candidate (out of
@@ -1523,10 +1529,33 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       historyCoverage.annotated += historyLineMatches;
     }
     // Trivy results take no part in the cross-engine dedupe. After every
-    // other merge, a result of a check the map pairs with a built-in rule is
-    // recorded on an overlapping hit of that rule (finding or hotspot), which
-    // keeps its identity; every other result is a finding of its own.
-    const trivyMerge = mergeTrivyIntoBuiltin(mergedSastSecrets, ruleHotspots, externalTrivy);
+    // other merge and after path context (the same lowering as built-in hits;
+    // Trivy's own "critical" does not exempt a result), a result of a check
+    // the map pairs with a built-in rule is recorded on a counted built-in
+    // finding of that rule at the same place, which keeps its identity; every
+    // other result is a finding of its own.
+    const contextFindings = mergedSastSecrets.map((finding) => withPathContext(finding));
+    const contextHotspots = ruleHotspots.map((finding) => withPathContext(finding));
+    const contextTrivy = externalTrivy.map((finding) => withPathContext(finding, { ignoreSeverityExemption: true }));
+    const terraformTexts = new Map<string, string | undefined>();
+    const trivyMerge = mergeTrivyIntoBuiltin(contextFindings, contextHotspots, contextTrivy, {
+      minConfidence,
+      resourceAt: (file, line) => {
+        if (!/\.tf$/i.test(file)) return undefined;
+        if (!terraformTexts.has(file)) {
+          let text: string | undefined;
+          try {
+            const abs = path.join(validated.root, file);
+            if (fs.statSync(abs).size <= MAX_TEXT_FILE_BYTES) text = fs.readFileSync(abs, "utf8");
+          } catch {
+            text = undefined;
+          }
+          terraformTexts.set(file, text);
+        }
+        const text = terraformTexts.get(file);
+        return text === undefined ? undefined : terraformResourceAt(text, line);
+      },
+    });
     const merged = dedupeFindings(
       disambiguateFingerprints([
         ...trivyMerge.findings,
@@ -1535,18 +1564,18 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ...mergedSca,
         ...inlineSuppressedFindings,
       ]),
-    ).map(withPathContext);
+    ).map((finding) => withPathContext(finding));
     const sorted = sortFindings(merged);
     let findings = assignFindingIds(sorted, started.getUTCFullYear());
     let hotspots = assignHotspotIds(
       sortFindings(
         dedupeFindings(
           disambiguateFingerprints([
-            ...trivyMerge.hotspots,
+            ...contextHotspots,
             ...lockfileHotspots,
             ...inlineSuppressedHotspots,
           ]),
-        ).map(withPathContext),
+        ).map((finding) => withPathContext(finding)),
       ),
       started.getUTCFullYear(),
     );
@@ -1623,7 +1652,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     if (imported) {
       const folded = mergeImportedInto(findings, importedDeduped);
       const addedImported = dedupeFindings(disambiguateFingerprints([...folded.added, ...importedSuppressed]))
-        .map(withPathContext)
+        .map((finding) => withPathContext(finding))
         .map(applySuppression);
       // A merge works on the confidences the engines reported: the path
       // context is applied to the merged finding again.
