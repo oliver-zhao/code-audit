@@ -130,7 +130,7 @@ code-audit doctor
 ```
 
 ```text
-code-audit doctor (0.5.0)
+code-audit doctor (0.6.0)
 Node.js: 24.22.1 OK
 Rules: 623 built-in: 406 finding, 217 hotspot (<checkout>/rules)
 Opengrep rules: 47 (<checkout>/rules/opengrep)
@@ -446,6 +446,8 @@ credential and configuration directories (`~/.ssh`, `~/.aws`, `~/.config`,
 | Semgrep (optional) | `semgrep` on `PATH` | Fallback for the same rules when Opengrep is not installed. **Never executed in our testing.** |
 | OSV-Scanner (optional) | `osv-scanner` on `PATH` | A second dependency scan with its own lockfile parsers; results are merged with the built-in ones. Executed for real with 2.7.1. |
 | Gitleaks (optional) | `gitleaks` on `PATH` | Additional secret rules. Executed for real with 8.30.1. |
+| Trivy (optional) | `trivy` on `PATH` | Misconfigurations of Dockerfiles, Kubernetes and Helm, Terraform, CloudFormation and ARM templates, and package licenses for the license policy; results at the place of a built-in IaC finding are merged into it. Offline and untrusted runs keep it off the network. Tested with recorded output only. See [docs/engines.md](docs/engines.md). |
+| TruffleHog (optional) | `trufflehog` on `PATH` | Additional secret detectors (AGPL-3.0, run as a separate process, not bundled); merged with the built-in and Gitleaks results by value. Never verifies secrets unless `scan --verify-secrets` (CLI only). Tested with recorded output only. |
 
 `code-audit doctor` calls the three Node-only engines "Tier 0" and the
 optional scanners "Tier 1". A missing, failing or timed-out external tool
@@ -618,6 +620,7 @@ Other commands (`code-audit --help` prints the full synopsis):
 | `baseline <run> [--output <file>]` | Write a baseline from a run. |
 | `import <sarif>... [--into <run>] [--root <dir>]` | Import SARIF from other scanners into a new run or an existing one. |
 | `verify-fix <run> <finding-id>\|--all [--root <dir>] [--json]` | After a change, re-run the engine that reported a finding: `still_vulnerable`, `not_detected` (the scanner no longer finds it, which is not proof of a fix; residue of the dangerous API is reported) or `inconclusive`. Also MCP `audit_verify_fix`. |
+| `sbom <path> [--format cyclonedx\|spdx] [--output <file>]` | Write a CycloneDX 1.6 or SPDX 2.3 bill of materials of the parsed dependencies, with no scan. See [docs/sbom-licenses.md](docs/sbom-licenses.md). |
 | `status`, `findings`, `read`, `search`, `verdict`, `add-finding`, `report` | Review a run (see [Reviewing findings](#reviewing-findings)). All accept `--json`, `--root <dir>`, `--rules <dir>` and `--allow-sensitive-root`; `search` also `--glob`, `--regex`, `--max-results`, `--timeout-ms`. |
 | `install --host <host> [--project <dir>] [--mcp-command <path> \| --absolute] [--force] [--dry-run] [--uninstall]` | Install or remove a host adapter. |
 | `doctor [--project <dir>] [--json]` | Environment report; exit 1 when Node is older than 22. |
@@ -719,7 +722,7 @@ The scan prints the reason, for example
   are honoured by those tools; the scan only warns.
 
 What changed in this release, with its known limits, is in
-[CHANGELOG.md](CHANGELOG.md) (0.5.0). Measured results on public
+[CHANGELOG.md](CHANGELOG.md) (0.6.0). Measured results on public
 repositories and the known limits found then are recorded in the reports of
 earlier development stages, [docs/M4_REPORT.md](docs/M4_REPORT.md) and
 [docs/PY1_REPORT.md](docs/PY1_REPORT.md); their numbers predate 0.3.0.

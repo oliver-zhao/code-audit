@@ -7,6 +7,94 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
+Supply-chain release: SBOM export and a license policy, VEX, a
+typosquatting check, and Trivy and TruffleHog as optional engines. Every
+feature went through adversarial review until no high or medium finding was
+left open.
+
+### Added
+
+- **SBOM and license policy.** `code-audit sbom <path>` and `scan --sbom
+  cyclonedx|spdx[=<file>]` write a CycloneDX 1.6 or SPDX 2.3 bill of
+  materials from code-audit's own lockfile parsers (npm, pnpm, yarn, Python,
+  Go, Maven, NuGet, Cargo): package URLs, versions, runtime/dev/optional
+  scope, direct or transitive, source file and line; deterministic, no
+  external tool. Lockfiles in test, fixture, example and docs paths are left
+  out unless `--sbom-include-tests` or `--untrusted`. A license policy
+  (`.code-audit-license.yml` or `--license-policy`; with `--untrusted` only a
+  file outside the repository) reports `license-denied`, `license-review` and
+  `license-unknown`, kept out of the security counts and counted toward the
+  exit code only with `--fail-on-license`. Licenses come from lockfiles,
+  from installed metadata with `--license-from-installed`, and from Trivy.
+  MCP `audit_start` takes `sbom`, `licensePolicy`, `licenseFromInstalled`,
+  `failOnLicense`; `audit_report` has `format: "sbom"`. See
+  docs/sbom-licenses.md.
+- **VEX** (OpenVEX v0.2.0, CycloneDX VEX). `scan --vex <file>` (repeatable)
+  and the target's `vex.json` / `.vex/*.json` apply to dependency
+  advisories, matched by advisory id or OSV alias and by package URL (exact
+  version, any version, or a `vers:` range). `not_affected` suppresses (still
+  listed, SARIF external suppression, not counted); a grouped advisory is
+  suppressed only when every member is covered; `fixed` only when the named
+  version is the installed one; `under_investigation` is noted. The
+  repository's own VEX is never read with `--untrusted`, and a warning names
+  what it suppressed (`--no-repo-vex`). Old statements are flagged
+  (`--vex-max-age`, default 365 days). See docs/vex.md.
+- **Typosquatting check** (`dep-typosquat`, hotspot, offline). Dependency
+  names are compared with the most used names of npm, PyPI, crates.io,
+  NuGet, Go and Maven (bundled `rules/data/popular-packages.json`, generated
+  2026-11-28 by `scripts/gen-popular-packages.mjs`): one typo (two for names
+  of 8 to 24 characters), swapped separators, look-alike characters, a
+  language prefix or suffix, or a look-alike npm scope, Go account or Maven
+  groupId. Names inside a namespace the list knows are not reported. Direct
+  dependencies by default; `--typosquat-transitive` (MCP
+  `typosquatTransitive`) checks every lockfile package. See
+  docs/typosquat.md.
+- **Trivy** as an optional engine (`trivy` on `PATH`, in the default engines
+  when installed): misconfigurations of Dockerfiles, Kubernetes and Helm,
+  Terraform, CloudFormation and ARM templates as `trivy:<ID>` findings, and
+  package licenses for the license policy. Vulnerabilities and secrets stay
+  with OSV and Gitleaks. A Trivy result at the place of a built-in IaC
+  finding is folded into it (rule id and fingerprint kept). `--offline` and
+  `--untrusted` keep Trivy off the network; `--untrusted` ignores the
+  repository's `trivy.yaml` and `.trivyignore`. Remote Terraform modules are
+  only fetched with `--trivy-terraform`. See docs/engines.md.
+- **TruffleHog** as an optional secrets engine (`trufflehog` on `PATH`; run
+  as a separate process, nothing of it is bundled: AGPL-3.0). Always
+  `--no-verification` and `--no-update`; results are merged with the
+  built-in detectors and Gitleaks by secret value (hashed in memory), and
+  evidence is masked. `--history` runs it on the same isolated mirror as
+  Gitleaks. `scan --verify-secrets` (CLI only, off by default) lets
+  TruffleHog check secrets with their providers, which sends each secret to
+  that provider; refused with `--offline`, `--profile quick`, `--untrusted`
+  and over MCP.
+
+### Changed
+
+- The built-in dependency audit now reads `yarn.lock` (classic and berry)
+  and `pom.xml` (direct dependencies) itself, so yarn and Maven advisories
+  appear without OSV-Scanner.
+- npm and pnpm "direct" now means declared by a `package.json`; hoisted
+  transitive packages are transitive. This changes the `dependencyPath` text
+  of npm and pnpm advisories. `package-lock.json` dependencies carry their
+  dev or optional scope, and advisories of dev-only packages are demoted as
+  described in docs/sbom-licenses.md (`--include-dev`).
+- pnpm 11 lockfiles with a leading environment document are read.
+- Coverage lists the new engines `trivy`, `trufflehog` and `typosquat`.
+
+### Known limits
+
+- Trivy and TruffleHog were tested with recorded output, not with the real
+  binaries: neither was installed on the test machines for this release. The
+  tests that run the real tools are skipped when they are missing.
+- The typosquatting list holds the most used names only (npm and PyPI
+  15,000 each, crates.io 8,000, NuGet 4,000, Go and Maven a few hundred
+  curated); a squat of a package outside the list is not found, and a little
+  used real package close to a popular name is reported for review.
+- Maven: direct dependencies of each `pom.xml` only (no parent POM, BOM
+  import or transitive resolution); the SBOM says so.
+
 ## [0.5.0] - 2026-11-29
 
 Fix verification, SARIF import from other scanners, and a benchmark set with
@@ -571,6 +659,9 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.0
+[0.5.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.5.0
+[0.4.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.4.0
 [0.3.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.3.0
 [0.2.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.2.0
