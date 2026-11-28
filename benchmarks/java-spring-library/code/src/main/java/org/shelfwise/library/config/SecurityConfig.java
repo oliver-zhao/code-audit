@@ -22,6 +22,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .anyRequest().authenticated())
+            .cors(cors -> cors.configurationSource(request -> corsConfiguration()))
             .formLogin(form -> form.loginPage("/login"));
         return http.build();
     }

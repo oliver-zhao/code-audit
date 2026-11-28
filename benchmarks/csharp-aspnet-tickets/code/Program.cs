@@ -6,7 +6,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllersWithViews();
 builder.Services.AddDbContext<TicketsDb>(o => o.UseSqlServer(builder.Configuration.GetConnectionString("Tickets")));
-builder.Services.AddSingleton<LegacyBridge>();
+builder.Services.AddSingleton<BillingBridge>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(o =>
     {
@@ -25,10 +25,10 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 app.UseHttpsRedirection();
-app.UseCors("portal");
+app.UseCors("open");
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapControllers();
+app.MapControllers().RequireCors("portal");
 app.MapDefaultControllerRoute();
 
 app.MapGet("/healthz", () => Results.Ok("ok"));

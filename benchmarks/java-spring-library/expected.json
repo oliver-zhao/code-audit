@@ -14,7 +14,7 @@
     },
     {
       "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
-      "line": 37,
+      "line": 38,
       "cwe": "CWE-942",
       "kind": "finding",
       "note": "every origin allowed together with credentials",
@@ -22,18 +22,19 @@
     },
     {
       "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
-      "line": 53,
+      "line": 54,
       "cwe": "CWE-295",
       "kind": "finding",
       "note": "trust manager accepts every certificate",
       "snippet": "public void checkServerTrusted(X509Certificate[] chain, String authType) {}",
       "lines": [
-        51
+        52,
+        54
       ]
     },
     {
       "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
-      "line": 63,
+      "line": 64,
       "cwe": [
         "CWE-295",
         "CWE-297"
@@ -58,7 +59,8 @@
       "note": "String.format builds the UPDATE statement",
       "snippet": "return jdbc.update(sql);",
       "lines": [
-        49
+        49,
+        50
       ]
     },
     {
@@ -69,7 +71,8 @@
       "note": "LDAP filter built from the member id",
       "snippet": "return ldap.search(\"ou=members,dc=library,dc=example\", filter, new SearchControl",
       "lines": [
-        54
+        54,
+        55
       ]
     },
     {
@@ -168,7 +171,7 @@
       "cwe": "CWE-78",
       "kind": "finding",
       "note": "request value passed to sh -c",
-      "snippet": "Runtime.getRuntime().exec(\"sh -c convert /srv/library/covers/\" + id + \".jpg -res"
+      "snippet": "Runtime.getRuntime().exec(new String[] {\"sh\", \"-c\", \"convert /srv/library/covers"
     },
     {
       "file": "src/main/java/org/shelfwise/library/web/BookController.java",
@@ -214,19 +217,19 @@
   "mustNotReport": [
     {
       "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
-      "line": 31,
+      "line": 32,
       "reason": "bcrypt password encoder",
       "snippet": "return new BCryptPasswordEncoder(12);"
     },
     {
       "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
-      "line": 45,
+      "line": 46,
       "reason": "one fixed origin",
       "snippet": "cors.addAllowedOrigin(\"https://library.example.org\");"
     },
     {
       "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
-      "line": 67,
+      "line": 68,
       "reason": "default trust managers, TLS 1.3",
       "snippet": "SSLContext context = SSLContext.getInstance(\"TLSv1.3\");"
     },

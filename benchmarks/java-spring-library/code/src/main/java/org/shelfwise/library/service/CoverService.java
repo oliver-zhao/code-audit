@@ -47,7 +47,7 @@ public class CoverService {
         return builder.parse(new ByteArrayInputStream(xml));
     }
 
-    public Document parseOnixSafely(byte[] xml) throws Exception {
+    public Document parseOnixFeed(byte[] xml) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
@@ -66,7 +66,7 @@ public class CoverService {
         return Base64.getEncoder().encodeToString(digest.digest(data));
     }
 
-    public String legacyPasswordHash(String password) throws NoSuchAlgorithmException {
+    public String staffPasswordHash(String password) throws NoSuchAlgorithmException {
         MessageDigest digest = MessageDigest.getInstance("SHA-1");
         return Base64.getEncoder().encodeToString(digest.digest(password.getBytes()));
     }

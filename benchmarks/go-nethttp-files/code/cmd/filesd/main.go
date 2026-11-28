@@ -45,7 +45,7 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
-func legacyServe(addr string, h http.Handler) error {
+func serveMetrics(addr string, h http.Handler) error {
 	return http.ListenAndServe(addr, h)
 }
 

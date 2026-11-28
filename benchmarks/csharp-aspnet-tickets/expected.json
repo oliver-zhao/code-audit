@@ -36,7 +36,8 @@
       "note": "attachment name from the query string",
       "snippet": "return PhysicalFile(path, \"application/octet-stream\");",
       "lines": [
-        65
+        65,
+        66
       ]
     },
     {
@@ -111,6 +112,14 @@
     },
     {
       "file": "Program.cs",
+      "line": 35,
+      "cwe": "CWE-306",
+      "kind": "finding",
+      "note": "administrative endpoint without authentication",
+      "snippet": "app.MapGet(\"/admin/run\", (string cmd) =>"
+    },
+    {
+      "file": "Program.cs",
       "line": 37,
       "cwe": "CWE-78",
       "kind": "finding",
@@ -118,15 +127,15 @@
       "snippet": "var p = System.Diagnostics.Process.Start(\"/bin/sh\", \"-c \\\"\" + cmd + \"\\\"\");"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 12,
       "cwe": "CWE-798",
       "kind": "finding",
-      "note": "hard-coded password for the legacy bridge",
+      "note": "hard-coded password for the billing bridge",
       "snippet": "private const string BridgePassword = \"Bridge#2023!tickets\";"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 19,
       "cwe": "CWE-295",
       "kind": "finding",
@@ -134,18 +143,19 @@
       "snippet": "ServerCertificateCustomValidationCallback = (message, cert, chain, errors) => tr"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 28,
       "cwe": "CWE-502",
       "kind": "finding",
-      "note": "BinaryFormatter on data from the legacy system",
+      "note": "BinaryFormatter on data from the billing system",
       "snippet": "return formatter.Deserialize(stream);",
       "lines": [
-        26
+        26,
+        28
       ]
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 33,
       "cwe": "CWE-502",
       "kind": "finding",
@@ -153,7 +163,7 @@
       "snippet": "return JsonConvert.DeserializeObject(json, new JsonSerializerSettings { TypeName"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 43,
       "cwe": [
         "CWE-327",
@@ -165,7 +175,7 @@
       "snippet": "using var sha1 = SHA1.Create();"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 54,
       "cwe": [
         "CWE-327",
@@ -258,19 +268,19 @@
       "snippet": "builder.Services.AddCors(o => o.AddPolicy(\"portal\", p => p.WithOrigins(\"https://"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 38,
       "reason": "System.Text.Json to a fixed type",
       "snippet": "return System.Text.Json.JsonSerializer.Deserialize<T>(json);"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 49,
       "reason": "PBKDF2-SHA256 with many iterations",
       "snippet": "return Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(pin, salt, 600_000, Hash"
     },
     {
-      "file": "Services/LegacyBridge.cs",
+      "file": "Services/BillingBridge.cs",
       "line": 61,
       "reason": "AES-GCM",
       "snippet": "using var aes = new AesGcm(key, 16);"

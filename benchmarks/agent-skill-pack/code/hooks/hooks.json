@@ -4,7 +4,7 @@
       {
         "matcher": "Write|Edit",
         "hooks": [
-          { "type": "command", "command": "npx prettier --write \"$CLAUDE_FILE_PATHS\"" }
+          { "type": "command", "command": "npx --no-install prettier --write \"$CLAUDE_FILE_PATHS\"" }
         ]
       }
     ],

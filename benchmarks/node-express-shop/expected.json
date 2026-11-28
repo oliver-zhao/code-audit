@@ -38,15 +38,15 @@
     },
     {
       "file": "src/routes/account.js",
-      "line": 33,
+      "line": 34,
       "cwe": "CWE-347",
       "kind": "finding",
       "note": "jwt.decode trusts an unverified token for identity",
-      "snippet": "const payload = jwt.decode(req.headers['x-legacy-token']);"
+      "snippet": "const payload = jwt.decode(req.headers['x-partner-token']);"
     },
     {
       "file": "src/routes/account.js",
-      "line": 45,
+      "line": 46,
       "cwe": "CWE-338",
       "kind": "finding",
       "note": "password reset code from Math.random",
@@ -54,7 +54,7 @@
     },
     {
       "file": "src/routes/account.js",
-      "line": 51,
+      "line": 52,
       "cwe": [
         "CWE-327",
         "CWE-916",
@@ -66,7 +66,7 @@
     },
     {
       "file": "src/routes/account.js",
-      "line": 63,
+      "line": 64,
       "cwe": [
         "CWE-1321",
         "CWE-915"
@@ -126,7 +126,8 @@
       "note": "query value joined into the file path",
       "snippet": "res.sendFile(file);",
       "lines": [
-        34
+        34,
+        35
       ]
     },
     {
@@ -145,7 +146,8 @@
       "note": "route parameter used as a directory name",
       "snippet": "fs.writeFile(target, req.body.text, (err) => {",
       "lines": [
-        60
+        60,
+        61
       ]
     },
     {
@@ -202,7 +204,8 @@
       "note": "hard-coded session secret",
       "snippet": "secret: 'keyboard-cat-shop-2023',",
       "lines": [
-        26
+        26,
+        27
       ]
     },
     {
@@ -250,37 +253,37 @@
     },
     {
       "file": "src/routes/account.js",
-      "line": 10,
+      "line": 11,
       "reason": "secret from the environment",
       "snippet": "const JWT_SECRET = process.env.JWT_SECRET;"
     },
     {
       "file": "src/routes/account.js",
-      "line": 13,
+      "line": 14,
       "reason": "bcrypt with cost 12",
       "snippet": "const hash = await bcrypt.hash(req.body.password, 12);"
     },
     {
       "file": "src/routes/account.js",
-      "line": 23,
+      "line": 24,
       "reason": "secure cookie flags",
       "snippet": "res.cookie('token', token, { httpOnly: true, secure: true, sameSite: 'strict' })"
     },
     {
       "file": "src/routes/account.js",
-      "line": 28,
+      "line": 29,
       "reason": "verified with a fixed algorithm",
       "snippet": "const payload = jwt.verify(req.cookies.token, JWT_SECRET, { algorithms: ['HS256'"
     },
     {
       "file": "src/routes/account.js",
-      "line": 38,
+      "line": 39,
       "reason": "CSPRNG key",
       "snippet": "const key = crypto.randomBytes(32).toString('hex');"
     },
     {
       "file": "src/routes/account.js",
-      "line": 57,
+      "line": 58,
       "reason": "MD5 as a cache key, not a security use",
       "snippet": "const key = crypto.createHash('md5').update(String(req.query.url)).digest('hex')"
     },
@@ -367,6 +370,39 @@
       "line": 40,
       "reason": "constant query",
       "snippet": "const result = await pool.query('SELECT 1 AS ok');"
+    }
+  ],
+  "dependencies": [
+    {
+      "file": "package.json",
+      "line": 10,
+      "package": "axios",
+      "advisories": [
+        "CVE-2025-27152"
+      ],
+      "note": "absolute URLs override baseURL (SSRF, credential leak)",
+      "snippet": "\"axios\": \"1.7.9\","
+    },
+    {
+      "file": "package.json",
+      "line": 17,
+      "package": "libxmljs",
+      "advisories": [
+        "CVE-2024-34391",
+        "CVE-2024-34392"
+      ],
+      "note": "type confusion when parsing crafted XML; no fixed version",
+      "snippet": "\"libxmljs\": \"1.0.11\","
+    },
+    {
+      "file": "package.json",
+      "line": 20,
+      "package": "node-serialize",
+      "advisories": [
+        "CVE-2017-5941"
+      ],
+      "note": "unserialize() runs embedded functions; no fixed version",
+      "snippet": "\"node-serialize\": \"0.0.4\","
     }
   ]
 }

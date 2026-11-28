@@ -48,7 +48,7 @@ static int parse_record(const char *buf, struct record *rec)
     return 0;
 }
 
-static int parse_record_safe(const char *buf, struct record *rec)
+static int parse_line(const char *buf, struct record *rec)
 {
     int n = sscanf(buf, "%15[^|]|%63[^|]|%1023[^\n]", rec->facility, rec->host, rec->message);
     return n == 3 ? 0 : -1;
@@ -67,7 +67,7 @@ static void log_line(const struct record *rec)
     fclose(f);
 }
 
-static void log_line_safe(const struct record *rec)
+static void log_syslog(const struct record *rec)
 {
     syslog(LOG_INFO, "%s: %s", rec->host, rec->message);
 }
@@ -79,7 +79,7 @@ static void notify(const struct record *rec)
     system(cmd);
 }
 
-static void notify_safe(const struct record *rec)
+static void notify_exec(const struct record *rec)
 {
     pid_t pid = fork();
     if (pid == 0) {
@@ -101,7 +101,7 @@ static char *tag_copy(const char *tag, size_t count)
     return out;
 }
 
-static char *tag_copy_safe(const char *tag, size_t count)
+static char *tag_alloc(const char *tag, size_t count)
 {
     char *out = calloc(count, HOST_LEN);
     if (!out) {
@@ -123,7 +123,7 @@ static void rotate(const char *host)
     }
 }
 
-static void rotate_safe(void)
+static void rotate_spool(void)
 {
     char tmpl[] = "/var/lib/logd/rotate-XXXXXX";
     int fd = mkstemp(tmpl);
@@ -181,13 +181,13 @@ int main(int argc, char **argv)
             }
         }
         release(rec, failed);
-        (void)parse_record_safe;
-        (void)log_line_safe;
-        (void)notify_safe;
+        (void)parse_line;
+        (void)log_syslog;
+        (void)notify_exec;
         (void)tag_copy;
-        (void)tag_copy_safe;
+        (void)tag_alloc;
         (void)rotate;
-        (void)rotate_safe;
+        (void)rotate_spool;
         (void)session_id;
     }
     return 0;

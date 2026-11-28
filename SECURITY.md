@@ -40,6 +40,12 @@ misses a vulnerable pattern (false negative), a rule that reports safe code
 (false positive), and the documented limits in the README and in
 `docs/security-model.md` ("What it does not guarantee").
 
+The projects under `benchmarks/` and `fixtures/` contain vulnerabilities on
+purpose, including dependency manifests that pin packages with known
+advisories. They are scanned, never built or run, and are not part of the
+published packages; alerts that GitHub's dependency graph raises for them are
+expected and are dismissed as "vulnerable code is not used".
+
 ## Supported versions
 
 Only the latest release receives fixes. The project is pre-1.0.

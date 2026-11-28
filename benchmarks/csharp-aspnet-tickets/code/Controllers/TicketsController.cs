@@ -66,8 +66,8 @@ public class TicketsController : ControllerBase
         return PhysicalFile(path, "application/octet-stream");
     }
 
-    [HttpGet("{id:int}/attachment-safe")]
-    public IActionResult AttachmentSafe(int id, string name)
+    [HttpGet("{id:int}/attachment-file")]
+    public IActionResult AttachmentFile(int id, string name)
     {
         var root = Path.GetFullPath(Path.Combine(AttachmentRoot, id.ToString()));
         var full = Path.GetFullPath(Path.Combine(root, name));
@@ -86,8 +86,8 @@ public class TicketsController : ControllerBase
         return NoContent();
     }
 
-    [HttpPost("{id:int}/export-safe")]
-    public IActionResult ExportSafe(int id)
+    [HttpPost("{id:int}/export-archive")]
+    public IActionResult ExportArchive(int id)
     {
         var psi = new ProcessStartInfo("ticket-export") { UseShellExecute = false };
         psi.ArgumentList.Add(id.ToString());
@@ -103,8 +103,8 @@ public class TicketsController : ControllerBase
         return Ok(doc.DocumentElement?.ChildNodes.Count);
     }
 
-    [HttpPost("import-safe")]
-    public IActionResult ImportSafe([FromBody] string xml)
+    [HttpPost("import-batch")]
+    public IActionResult ImportBatch([FromBody] string xml)
     {
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
         using var reader = XmlReader.Create(new StringReader(xml), settings);
@@ -119,8 +119,8 @@ public class TicketsController : ControllerBase
         return Content("<html><body><h1>" + title + "</h1></body></html>", "text/html");
     }
 
-    [HttpGet("{id:int}/print-safe")]
-    public ContentResult PrintSafe(int id, string title)
+    [HttpGet("{id:int}/print-label")]
+    public ContentResult PrintLabel(int id, string title)
     {
         return Content("<html><body><h1>" + System.Net.WebUtility.HtmlEncode(title) + "</h1></body></html>", "text/html");
     }
@@ -147,8 +147,8 @@ public class TicketsController : ControllerBase
         return Ok(new { id, token });
     }
 
-    [HttpPost("{id:int}/token-safe")]
-    public IActionResult TokenSafe(int id)
+    [HttpPost("{id:int}/share-token")]
+    public IActionResult ShareToken(int id)
     {
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         return Ok(new { id, token });

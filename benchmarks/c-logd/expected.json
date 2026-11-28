@@ -69,7 +69,8 @@
       "note": "spool name in a shell command",
       "snippet": "return system(cmd);",
       "lines": [
-        98
+        98,
+        99
       ]
     },
     {
@@ -78,7 +79,11 @@
       "cwe": "CWE-120",
       "kind": "finding",
       "note": "facility length comes from the datagram, buffer is 16 bytes",
-      "snippet": "memcpy(rec->facility, buf, bar1 - buf);"
+      "snippet": "memcpy(rec->facility, buf, bar1 - buf);",
+      "lines": [
+        39,
+        40
+      ]
     },
     {
       "file": "src/logd.c",
@@ -112,7 +117,8 @@
       "note": "message from the network inside a shell command",
       "snippet": "system(cmd);",
       "lines": [
-        78
+        78,
+        79
       ]
     },
     {
@@ -136,11 +142,26 @@
     },
     {
       "file": "src/logd.c",
+      "line": 120,
+      "cwe": [
+        "CWE-59",
+        "CWE-732"
+      ],
+      "kind": "finding",
+      "note": "no O_EXCL in a shared directory (symlink attack), world-writable mode",
+      "snippet": "int fd = open(tmp, O_WRONLY | O_CREAT, 0666);"
+    },
+    {
+      "file": "src/logd.c",
       "line": 139,
       "cwe": "CWE-338",
       "kind": "finding",
       "note": "rand() seeded with the time for a session id",
-      "snippet": "return (unsigned)rand();"
+      "snippet": "return (unsigned)rand();",
+      "lines": [
+        138,
+        139
+      ]
     },
     {
       "file": "src/logd.c",

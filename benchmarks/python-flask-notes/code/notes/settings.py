@@ -20,7 +20,7 @@ def load_feed(xml_bytes):
     return etree.fromstring(xml_bytes, parser)
 
 
-def load_feed_safely(xml_bytes):
+def load_catalog(xml_bytes):
     return SafeET.fromstring(xml_bytes)
 
 

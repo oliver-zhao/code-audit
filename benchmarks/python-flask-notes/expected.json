@@ -41,6 +41,17 @@
     },
     {
       "file": "notes/app.py",
+      "line": 125,
+      "cwe": [
+        "CWE-862",
+        "CWE-639"
+      ],
+      "kind": "finding",
+      "note": "no current_user() check, so any note body can be read",
+      "snippet": "body = db.note_body(g.conn, note_id)"
+    },
+    {
+      "file": "notes/app.py",
       "line": 126,
       "cwe": [
         "CWE-1336",
@@ -378,6 +389,18 @@
       "line": 4,
       "reason": "autoescaped variable",
       "snippet": "<h1>{{ note.title }}</h1>"
+    }
+  ],
+  "dependencies": [
+    {
+      "file": "requirements.txt",
+      "line": 2,
+      "package": "requests",
+      "advisories": [
+        "CVE-2024-47081"
+      ],
+      "note": ".netrc credentials leak to other hosts",
+      "snippet": "requests==2.32.3"
     }
   ]
 }

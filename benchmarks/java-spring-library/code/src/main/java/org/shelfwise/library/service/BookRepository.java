@@ -55,7 +55,7 @@ public class BookRepository {
         return ldap.search("ou=members,dc=library,dc=example", filter, new SearchControls());
     }
 
-    public NamingEnumeration<SearchResult> findMemberSafe(String uid) throws NamingException {
+    public NamingEnumeration<SearchResult> findMemberById(String uid) throws NamingException {
         return ldap.search("ou=members,dc=library,dc=example", "(&(objectClass=person)(uid={0}))", new Object[] {uid}, new SearchControls());
     }
 

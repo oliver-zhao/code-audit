@@ -29,9 +29,11 @@ export const CWE_FAMILIES = [
   { name: "Insecure randomness", cwes: ["CWE-338", "CWE-330", "CWE-335", "CWE-337"] },
   { name: "TLS certificate validation", cwes: ["CWE-295", "CWE-297", "CWE-599"] },
   { name: "Signature / token verification", cwes: ["CWE-347", "CWE-345"] },
-  { name: "Missing authentication / authorization", cwes: ["CWE-284", "CWE-285", "CWE-862", "CWE-863", "CWE-306", "CWE-287"] },
-  // Over-broad rights: of a process or container (250, 269) or on a resource (732, 276, 552).
-  { name: "Excessive privileges / permissions", cwes: ["CWE-250", "CWE-269", "CWE-272", "CWE-732", "CWE-276", "CWE-552"] },
+  { name: "Missing authentication / authorization", cwes: ["CWE-284", "CWE-285", "CWE-862", "CWE-863", "CWE-639", "CWE-306", "CWE-287"] },
+  // Rights of a process, container or token ...
+  { name: "Excessive privileges", cwes: ["CWE-250", "CWE-269", "CWE-272"] },
+  // ... and rights on a resource (file mode, bucket ACL, exposed directory).
+  { name: "Insecure permissions", cwes: ["CWE-732", "CWE-276", "CWE-552"] },
   { name: "Information exposure", cwes: ["CWE-200", "CWE-209", "CWE-532", "CWE-359", "CWE-538"] },
   { name: "Debug features enabled", cwes: ["CWE-489", "CWE-215"] },
   { name: "Cleartext transmission / storage", cwes: ["CWE-319", "CWE-311", "CWE-312"] },
@@ -44,19 +46,20 @@ export const CWE_FAMILIES = [
   { name: "Format string", cwes: ["CWE-134"] },
   { name: "Integer overflow", cwes: ["CWE-190", "CWE-680"] },
   { name: "Use after free / double free", cwes: ["CWE-416", "CWE-415"] },
-  { name: "Race condition / TOCTOU", cwes: ["CWE-367", "CWE-362", "CWE-377"] },
+  { name: "Race condition / temp file / link following", cwes: ["CWE-367", "CWE-362", "CWE-377", "CWE-59"] },
   { name: "Resource exhaustion / ReDoS", cwes: ["CWE-400", "CWE-770", "CWE-1333", "CWE-409"] },
   { name: "LDAP injection", cwes: ["CWE-90"] },
   { name: "XPath injection", cwes: ["CWE-643"] },
   { name: "Expression language injection", cwes: ["CWE-917"] },
   { name: "Unsafe reflection", cwes: ["CWE-470"] },
   { name: "Mass assignment / prototype pollution", cwes: ["CWE-915", "CWE-1321"] },
-  { name: "Prompt / tool-description injection", cwes: ["CWE-1007", "CWE-451", "CWE-1021"] },
+  { name: "Prompt / tool-description injection", cwes: ["CWE-1007", "CWE-451"] },
   { name: "Credential exposure", cwes: ["CWE-522", "CWE-256"] },
   { name: "Unpinned / unmaintained component", cwes: ["CWE-1104", "CWE-1357", "CWE-1395"] },
   { name: "Resource exposure to wrong sphere", cwes: ["CWE-668"] },
-  { name: "Missing security headers / clickjacking", cwes: ["CWE-693"] },
+  { name: "Protection mechanism failure", cwes: ["CWE-693", "CWE-1021"] },
 ];
+
 
 const FAMILY_OF = new Map();
 for (const family of CWE_FAMILIES) for (const cwe of family.cwes) FAMILY_OF.set(cwe, family.name);
@@ -88,29 +91,91 @@ export function classOf(entry) {
   return typeof entry.ruleId === "string" ? `rule ${entry.ruleId}` : "Unclassified";
 }
 
-function coversLine(report, line) {
-  const start = Number(report.startLine);
-  const end = Math.max(start, Number(report.endLine ?? start));
-  return Number.isFinite(start) && line >= start && line <= end;
+/** Stable identity of an expected entry, used by the baseline comparison. */
+export function entryKey(entry) {
+  const what = expectedCwes(entry).join("/") || `rule:${entry.ruleId}`;
+  return `${entry.file}:${entry.line}:${what}`;
 }
 
-/** Lines an expected entry may be reported on: `line`, plus `lines` (the other lines of the same flaw, such as the line that builds a path that the next line opens). */
-export function entryLines(entry) {
-  return Array.isArray(entry.lines) ? [entry.line, ...entry.lines] : [entry.line];
+/**
+ * Accepted lines of an entry: `lines: [start, end]` (inclusive, used where a
+ * flaw spans a block, for example a resource whose bad setting is a few lines
+ * below the line a scanner anchors on), else `line` alone.
+ */
+export function entryRange(entry) {
+  if (Array.isArray(entry.lines) && entry.lines.length === 2) return [entry.lines[0], entry.lines[1]];
+  return [entry.line, entry.line];
 }
 
-/** True when `report` (a finding or hotspot from findings.json) answers expected `entry`. */
-export function reportMatches(report, entry) {
-  if (report.file !== entry.file || !entryLines(entry).some((line) => coversLine(report, line))) return false;
+function startOf(report) {
+  return Number(report.startLine);
+}
+
+function cweMatches(report, entry) {
   if (typeof entry.ruleId === "string" && entry.ruleId === report.ruleId) return true;
   const reported = normalizeCwe(report.cwe);
   if (!reported) return false;
   return expectedCwes(entry).some((cwe) => cwe === reported || familyOf(cwe) === familyOf(reported));
 }
 
-/** Findings that count as "reported": kind finding at confidence medium or high (the default report). */
+/**
+ * True when `report` (a finding or hotspot from findings.json) can answer
+ * expected `entry`: same file, the report's START line inside the entry's
+ * accepted lines, and the CWE in the same family (or the same rule id). The
+ * end line of a report plays no part, so one report spanning a whole
+ * function does not answer every entry in it.
+ */
+export function reportMatches(report, entry) {
+  if (report.file !== entry.file) return false;
+  const start = startOf(report);
+  const [from, to] = entryRange(entry);
+  return Number.isFinite(start) && start >= from && start <= to && cweMatches(report, entry);
+}
+
+/**
+ * The one entry a report answers: among the entries it matches, the one whose
+ * `line` is its start line, else the nearest; the first on a tie.
+ */
+export function assignReport(report, entries) {
+  let best;
+  let bestDistance = Infinity;
+  for (const entry of entries) {
+    if (!reportMatches(report, entry)) continue;
+    const distance = Math.abs(entry.line - startOf(report));
+    if (distance < bestDistance) {
+      best = entry;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * Findings that count as "reported": kind finding at confidence medium or
+ * high (the default report) and not suppressed. Dependency advisories
+ * (category `sca`) are scored separately.
+ */
 export function isReported(report) {
-  return (report.kind ?? "finding") === "finding" && (report.confidence === "high" || report.confidence === "medium");
+  return (
+    (report.kind ?? "finding") === "finding" &&
+    (report.confidence === "high" || report.confidence === "medium") &&
+    report.status !== "suppressed" &&
+    report.category !== "sca"
+  );
+}
+
+/** One report per file, start line and CWE family: duplicates of one rule or of two rules count once. */
+export function dedupeReports(reports) {
+  const seen = new Set();
+  const out = [];
+  for (const report of reports) {
+    const what = normalizeCwe(report.cwe) ? familyOf(report.cwe) : `rule:${report.ruleId}`;
+    const key = `${report.file}\u0000${startOf(report)}\u0000${what}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(report);
+  }
+  return out;
 }
 
 /**
@@ -123,6 +188,7 @@ export function validateExpected(expected, readLines) {
   if (!expected || typeof expected !== "object") return ["expected.json is not an object"];
   if (!Array.isArray(expected.findings)) problems.push("findings is not an array");
   if (!Array.isArray(expected.mustNotReport)) problems.push("mustNotReport is not an array");
+  if (expected.dependencies !== undefined && !Array.isArray(expected.dependencies)) problems.push("dependencies is not an array");
   if (problems.length > 0) return problems;
   const check = (entry, where) => {
     if (typeof entry.file !== "string" || !Number.isInteger(entry.line) || entry.line < 1) {
@@ -143,8 +209,13 @@ export function validateExpected(expected, readLines) {
       problems.push(`${where}: ${entry.file}:${entry.line} no longer starts with the recorded snippet (${JSON.stringify(entry.snippet)})`);
     }
     if (entry.lines !== undefined) {
-      const ok = Array.isArray(entry.lines) && entry.lines.every((line) => Number.isInteger(line) && line >= 1 && line <= lines.length);
-      if (!ok) problems.push(`${where}: lines must list line numbers of ${entry.file}`);
+      const ok =
+        Array.isArray(entry.lines) &&
+        entry.lines.length === 2 &&
+        entry.lines.every((line) => Number.isInteger(line) && line >= 1 && line <= lines.length) &&
+        entry.lines[0] <= entry.line &&
+        entry.line <= entry.lines[1];
+      if (!ok) problems.push(`${where}: lines must be [start, end] of ${entry.file} around line ${entry.line}`);
     }
   };
   expected.findings.forEach((entry, index) => {
@@ -159,10 +230,23 @@ export function validateExpected(expected, readLines) {
     const where = `mustNotReport[${index}]`;
     check(entry, where);
     if (typeof entry.reason !== "string" || entry.reason.length === 0) problems.push(`${where}: needs a reason`);
+    for (const finding of expected.findings) {
+      const [from, to] = entryRange(finding);
+      if (finding.file === entry.file && entry.line >= from && entry.line <= to) {
+        problems.push(`${entry.file}:${entry.line} is mustNotReport but inside the lines of the finding at line ${finding.line}`);
+      }
+    }
   });
-  const seen = new Set(expected.findings.map((entry) => `${entry.file}:${entry.line}`));
-  for (const entry of expected.mustNotReport) {
-    if (seen.has(`${entry.file}:${entry.line}`)) problems.push(`${entry.file}:${entry.line} is both a finding and mustNotReport`);
+  (expected.dependencies ?? []).forEach((entry, index) => {
+    const where = `dependencies[${index}]`;
+    check(entry, where);
+    if (typeof entry.package !== "string" || entry.package.length === 0) problems.push(`${where}: needs package`);
+  });
+  const keys = new Set();
+  for (const entry of expected.findings) {
+    const key = entryKey(entry);
+    if (keys.has(key)) problems.push(`two findings with the key ${key}`);
+    keys.add(key);
   }
   return problems;
 }
@@ -176,14 +260,42 @@ function ratio(numerator, denominator) {
  * `expected`: parsed expected.json; `findings`, `hotspots`: arrays from findings.json.
  */
 export function scoreProject(expected, findings, hotspots = []) {
-  const reported = findings.filter(isReported);
-  const weak = findings.filter((report) => !isReported(report)).concat(hotspots);
+  const reported = dedupeReports(findings.filter(isReported));
+  const weak = findings.filter((report) => !isReported(report) && report.category !== "sca").concat(hotspots);
+  const strongOf = new Map();
+  const weakOf = new Map();
+  const mustNotLine = (report) =>
+    expected.mustNotReport.some((entry) => entry.file === report.file && entry.line === startOf(report));
+  const falsePositives = [];
+  let matchedReports = 0;
+  for (const report of reported) {
+    const entry = mustNotLine(report) ? undefined : assignReport(report, expected.findings);
+    if (entry) {
+      matchedReports += 1;
+      strongOf.set(entry, [...(strongOf.get(entry) ?? []), report]);
+      continue;
+    }
+    falsePositives.push({
+      file: report.file,
+      line: startOf(report),
+      ruleId: report.ruleId,
+      cwe: report.cwe,
+      confidence: report.confidence,
+      reason: mustNotLine(report) ? "mustNotReport" : "unannotated",
+    });
+  }
+  for (const report of weak) {
+    if (mustNotLine(report)) continue;
+    const entry = assignReport(report, expected.findings);
+    if (entry) weakOf.set(entry, [...(weakOf.get(entry) ?? []), report]);
+  }
   const entries = expected.findings.map((entry) => {
     const kind = entry.kind ?? "finding";
-    const strong = reported.filter((report) => reportMatches(report, entry));
-    const lesser = weak.filter((report) => reportMatches(report, entry));
+    const strong = strongOf.get(entry) ?? [];
+    const lesser = weakOf.get(entry) ?? [];
     const found = strong.length > 0 || (kind === "hotspot" && lesser.length > 0);
     return {
+      key: entryKey(entry),
       file: entry.file,
       line: entry.line,
       cwe: entry.cwe,
@@ -197,48 +309,49 @@ export function scoreProject(expected, findings, hotspots = []) {
       ruleIds: [...new Set(strong.concat(lesser).map((report) => report.ruleId))].sort(),
     };
   });
-  const mustNot = expected.mustNotReport;
-  const onMustNot = (report) =>
-    mustNot.some((entry) => entry.file === report.file && coversLine(report, entry.line));
-  const falsePositives = [];
-  let matchedReports = 0;
-  for (const report of reported) {
-    if (expected.findings.some((entry) => reportMatches(report, entry))) {
-      matchedReports += 1;
-      continue;
-    }
-    falsePositives.push({
-      file: report.file,
-      line: report.startLine,
-      ruleId: report.ruleId,
-      cwe: report.cwe,
-      confidence: report.confidence,
-      reason: onMustNot(report) ? "mustNotReport" : "unannotated",
-    });
-  }
+  const startsOn = (list, entry) => list.some((report) => report.file === entry.file && startOf(report) === entry.line);
   const tp = entries.filter((entry) => entry.found).length;
-  const fn = entries.length - tp;
-  const mustNotHit = mustNot.filter((entry) =>
-    reported.some((report) => report.file === entry.file && coversLine(report, entry.line)),
-  ).length;
-  const mustNotWeak = mustNot.filter((entry) =>
-    weak.some((report) => report.file === entry.file && coversLine(report, entry.line)),
-  ).length;
   return {
     expected: entries.length,
-    mustNotReport: mustNot.length,
+    mustNotReport: expected.mustNotReport.length,
     tp,
-    fn,
+    fn: entries.length - tp,
     fp: falsePositives.length,
     matchedReports,
     weakOnly: entries.filter((entry) => entry.weakOnly).length,
     recall: ratio(tp, entries.length),
     precision: ratio(matchedReports, matchedReports + falsePositives.length),
-    mustNotReported: mustNotHit,
-    mustNotWeak,
+    mustNotReported: expected.mustNotReport.filter((entry) => startsOn(reported, entry)).length,
+    mustNotWeak: expected.mustNotReport.filter((entry) => startsOn(weak, entry)).length,
     entries,
-    falsePositives: falsePositives.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || String(a.ruleId).localeCompare(String(b.ruleId))),
+    falsePositives: falsePositives.sort(
+      (a, b) => a.file.localeCompare(b.file) || a.line - b.line || String(a.ruleId).localeCompare(String(b.ruleId)),
+    ),
   };
+}
+
+/**
+ * Score the dependency advisories of a project (`expected.dependencies`)
+ * against the `sca` findings of an online scan. A package counts once.
+ */
+export function scoreDependencies(expected, findings) {
+  const wanted = expected.dependencies ?? [];
+  const advisories = findings.filter((report) => report.category === "sca");
+  const name = (value) => String(value ?? "").toLowerCase();
+  const entries = wanted.map((entry) => ({
+    file: entry.file,
+    package: entry.package,
+    found: advisories.some((report) => report.file === entry.file && name(report.package) === name(entry.package)),
+  }));
+  const unexpected = [
+    ...new Set(
+      advisories
+        .filter((report) => !wanted.some((entry) => entry.file === report.file && name(entry.package) === name(report.package)))
+        .map((report) => `${report.file}:${report.package}`),
+    ),
+  ].sort();
+  const tp = entries.filter((entry) => entry.found).length;
+  return { expected: entries.length, tp, fn: entries.length - tp, fp: unexpected.length, entries, unexpected };
 }
 
 /** Sum project scores into the overall score. */
@@ -285,21 +398,61 @@ export function pct(value) {
   return value === null || value === undefined ? null : Math.round(value * 1000) / 10;
 }
 
+const fpKey = (fp) => `${fp.file}:${fp.line}:${fp.ruleId}`;
+
 /**
- * Compare a current overall score with the committed baseline.
- * Fails when recall or precision drops by more than `tolerancePp` percentage points.
+ * Compare a benchmark result with the committed baseline (both in the
+ * results.json shape: `total` and `projects[]` with `score`, `found`,
+ * `missed`, `falsePositives`; percentages in points).
+ *
+ * Fails when
+ * - an entry that the baseline found is missed now, or was removed or changed
+ *   in expected.json (re-record the baseline in the same change),
+ * - a project of the baseline is missing, or finds fewer entries,
+ * - a reported finding appears on a mustNotReport line that the baseline did
+ *   not report,
+ * - overall recall or precision drops by more than `tolerancePp` points.
+ * Everything else that changed is listed in `notes`.
  */
-export function compareWithBaseline(baseline, current, tolerancePp = 2) {
+export function compareResults(baseline, current, tolerancePp = 2) {
   const failures = [];
   const notes = [];
-  for (const metric of ["recall", "precision"]) {
-    const before = pct(baseline[metric]) ?? 0;
-    const after = pct(current[metric]) ?? 0;
-    const drop = Math.round((before - after) * 10) / 10;
-    if (drop > tolerancePp) failures.push(`${metric} dropped from ${before}% to ${after}% (-${drop} pp, tolerance ${tolerancePp} pp)`);
-    else if (after > before) notes.push(`${metric} improved from ${before}% to ${after}%`);
+  const currentByName = new Map(current.projects.map((project) => [project.name, project]));
+  for (const before of baseline.projects) {
+    const after = currentByName.get(before.name);
+    if (!after) {
+      failures.push(`${before.name}: project missing`);
+      continue;
+    }
+    const afterFound = new Set(after.found);
+    const afterMissed = new Map(after.missed.map((entry) => [entry.key, entry]));
+    for (const key of before.found) {
+      if (afterFound.has(key)) continue;
+      const entry = afterMissed.get(key);
+      if (entry) failures.push(`${before.name}: lost ${entry.file}:${entry.line} ${[entry.cwe].flat().join("/")} (${entry.note ?? ""})`);
+      else failures.push(`${before.name}: annotation ${key} was found in the baseline and no longer exists`);
+    }
+    if (after.score.tp < before.score.tp) failures.push(`${before.name}: TP ${before.score.tp} -> ${after.score.tp}`);
+    const beforeFound = new Set(before.found);
+    for (const key of after.found) if (!beforeFound.has(key)) notes.push(`${after.name}: newly found ${key}`);
+    const beforeFp = new Set(before.falsePositives.map(fpKey));
+    const afterFp = new Set(after.falsePositives.map(fpKey));
+    for (const fp of after.falsePositives) {
+      if (beforeFp.has(fpKey(fp))) continue;
+      const text = `${after.name}: new false positive ${fp.file}:${fp.line} ${fp.ruleId} (${fp.cwe ?? "no CWE"})`;
+      if (fp.reason === "mustNotReport") failures.push(`${text} on a mustNotReport line`);
+      else notes.push(`${text} on an unannotated line`);
+    }
+    for (const fp of before.falsePositives) if (!afterFp.has(fpKey(fp))) notes.push(`${after.name}: false positive gone ${fpKey(fp)}`);
   }
-  if (current.tp > baseline.tp) notes.push(`${current.tp - baseline.tp} more expected findings are found than in the baseline`);
-  if (current.fp < baseline.fp) notes.push(`${baseline.fp - current.fp} fewer false positives than in the baseline`);
+  const baselineNames = new Set(baseline.projects.map((project) => project.name));
+  for (const project of current.projects) if (!baselineNames.has(project.name)) notes.push(`${project.name}: new project, not in the baseline`);
+  for (const metric of ["recall", "precision"]) {
+    const before = baseline.total[metric] ?? 0;
+    const after = current.total[metric] ?? 0;
+    const drop = Math.round((before - after) * 10) / 10;
+    if (drop > tolerancePp) failures.push(`overall ${metric} dropped from ${before}% to ${after}% (-${drop} pp, tolerance ${tolerancePp} pp)`);
+    else if (after !== before) notes.push(`overall ${metric} ${before}% -> ${after}%`);
+  }
   return { ok: failures.length === 0, failures, notes };
 }

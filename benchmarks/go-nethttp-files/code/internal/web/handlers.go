@@ -49,7 +49,7 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("/files/share", s.share)
 	mux.HandleFunc("/files/fetch", s.fetch)
 	mux.HandleFunc("/files/page", s.page)
-	mux.HandleFunc("/files/legacy-page", s.legacyPage)
+	mux.HandleFunc("/files/title", s.titlePage)
 	mux.HandleFunc("/login", s.login)
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("./static"))))
 	return mux
@@ -179,7 +179,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	s.pageTmpl.Execute(w, data)
 }
 
-func (s *Server) legacyPage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) titlePage(w http.ResponseWriter, r *http.Request) {
 	title := r.URL.Query().Get("title")
 	fmt.Fprintf(w, "<html><h1>%s</h1></html>", title)
 }

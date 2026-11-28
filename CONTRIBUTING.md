@@ -100,8 +100,9 @@ requirements for a rule contribution:
 7. **Keep the benchmark baseline current.** `node scripts/benchmark.mjs`
    scores the rules on the projects in `benchmarks/` (recall and precision
    against known answers; see [benchmarks/README.md](benchmarks/README.md)).
-   CI fails when either drops by more than 2 points. When a rule change moves
-   the numbers, run `node scripts/benchmark.mjs --update` and commit
+   CI fails when an annotated finding that the baseline found is lost, when
+   a safe line gets a new finding, or when recall or precision drops by more
+   than 2 points. When a rule change moves the numbers, run `node scripts/benchmark.mjs --update` and commit
    `benchmarks/results.json` and `benchmarks/RESULTS.md` with it. Do not
    edit the benchmark code or its annotations to fit a rule.
 

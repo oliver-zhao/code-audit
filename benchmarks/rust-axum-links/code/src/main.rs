@@ -45,7 +45,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/links", post(create))
         .route("/go", get(go))
         .route("/assets", get(asset))
-        .route("/assets/safe", get(asset_safe))
+        .route("/assets/file", get(asset_file))
         .route("/preview", get(preview))
         .route("/title", get(title))
         .route("/admin/backup", post(backup))
@@ -115,7 +115,7 @@ async fn asset(State(state): State<Arc<AppState>>, Query(q): Query<Lookup>) -> R
     tokio::fs::read(path).await.map_err(|_| StatusCode::NOT_FOUND)
 }
 
-async fn asset_safe(State(state): State<Arc<AppState>>, Query(q): Query<Lookup>) -> Result<Vec<u8>, StatusCode> {
+async fn asset_file(State(state): State<Arc<AppState>>, Query(q): Query<Lookup>) -> Result<Vec<u8>, StatusCode> {
     let name = q.file.unwrap_or_default();
     let candidate = state.asset_dir.join(&name).canonicalize().map_err(|_| StatusCode::NOT_FOUND)?;
     if !candidate.starts_with(&state.asset_dir) {
@@ -154,7 +154,7 @@ async fn backup(Json(body): Json<Backup>) -> Response {
     }
 }
 
-async fn backup_safe(Json(body): Json<Backup>) -> Response {
+async fn snapshot(Json(body): Json<Backup>) -> Response {
     let label: String = body.label.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let status = Command::new("pg_dump").arg("--file").arg(format!("/backups/{label}.sql")).arg("links").status();
     match status {

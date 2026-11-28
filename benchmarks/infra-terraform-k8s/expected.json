@@ -106,6 +106,14 @@
     },
     {
       "file": "k8s/deployment.yaml",
+      "line": 2,
+      "cwe": "CWE-284",
+      "kind": "finding",
+      "note": "no NetworkPolicy restricts traffic to or from the pods",
+      "snippet": "kind: Deployment"
+    },
+    {
+      "file": "k8s/deployment.yaml",
       "line": 17,
       "cwe": [
         "CWE-250",
@@ -114,6 +122,14 @@
       "kind": "finding",
       "note": "pod shares the node network namespace",
       "snippet": "hostNetwork: true"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 19,
+      "cwe": "CWE-250",
+      "kind": "finding",
+      "note": "api container sets neither runAsNonRoot nor readOnlyRootFilesystem",
+      "snippet": "- name: api"
     },
     {
       "file": "k8s/deployment.yaml",
@@ -180,12 +196,14 @@
       "line": 37,
       "cwe": [
         "CWE-250",
-        "CWE-269"
+        "CWE-269",
+        "CWE-732"
       ],
       "kind": "finding",
-      "note": "wildcard resources and verbs",
+      "note": "wildcard resources and verbs (an over-broad permission grant)",
       "snippet": "resources: [\"*\"]",
       "lines": [
+        37,
         38
       ]
     },
@@ -206,7 +224,11 @@
       "cwe": "CWE-284",
       "kind": "finding",
       "note": "SSH open to the internet",
-      "snippet": "cidr_blocks = [\"0.0.0.0/0\"]"
+      "snippet": "cidr_blocks = [\"0.0.0.0/0\"]",
+      "lines": [
+        28,
+        31
+      ]
     },
     {
       "file": "terraform/main.tf",
@@ -261,13 +283,22 @@
     },
     {
       "file": "terraform/main.tf",
+      "line": 102,
+      "cwe": "CWE-693",
+      "kind": "finding",
+      "note": "no final snapshot and no deletion protection for the main database",
+      "snippet": "skip_final_snapshot = true"
+    },
+    {
+      "file": "terraform/main.tf",
       "line": 119,
       "cwe": [
         "CWE-250",
-        "CWE-269"
+        "CWE-269",
+        "CWE-732"
       ],
       "kind": "finding",
-      "note": "deployer policy allows every action",
+      "note": "deployer policy allows every action (an over-broad permission grant)",
       "snippet": "Action   = \"*\""
     },
     {
@@ -276,7 +307,11 @@
       "cwe": "CWE-320",
       "kind": "finding",
       "note": "key rotation switched off",
-      "snippet": "enable_key_rotation = false"
+      "snippet": "enable_key_rotation = false",
+      "lines": [
+        137,
+        139
+      ]
     },
     {
       "file": "terraform/main.tf",
@@ -288,6 +323,14 @@
     },
     {
       "file": "terraform/main.tf",
+      "line": 164,
+      "cwe": "CWE-311",
+      "kind": "finding",
+      "note": "root volume not encrypted",
+      "snippet": "resource \"aws_instance\" \"worker\" {"
+    },
+    {
+      "file": "terraform/main.tf",
       "line": 168,
       "cwe": [
         "CWE-918",
@@ -296,6 +339,22 @@
       "kind": "finding",
       "note": "IMDSv1 allowed (credential theft through SSRF)",
       "snippet": "http_tokens = \"optional\""
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 172,
+      "cwe": "CWE-778",
+      "kind": "finding",
+      "note": "trail is not multi-region",
+      "snippet": "resource \"aws_cloudtrail\" \"main\" {"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 172,
+      "cwe": "CWE-311",
+      "kind": "finding",
+      "note": "trail logs not encrypted with a KMS key",
+      "snippet": "resource \"aws_cloudtrail\" \"main\" {"
     },
     {
       "file": "terraform/main.tf",

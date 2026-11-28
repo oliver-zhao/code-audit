@@ -25,6 +25,14 @@
     },
     {
       "file": "cmd/filesd/main.go",
+      "line": 18,
+      "cwe": "CWE-319",
+      "kind": "finding",
+      "note": "sslmode=disable sends the database traffic in clear text",
+      "snippet": "const defaultDSN = \"postgres://filesd:F1lesd-2024-prod@db.internal/filesd?sslmod"
+    },
+    {
+      "file": "cmd/filesd/main.go",
       "line": 49,
       "cwe": "CWE-400",
       "kind": "finding",

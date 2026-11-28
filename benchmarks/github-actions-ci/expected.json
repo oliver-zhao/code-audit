@@ -23,7 +23,8 @@
       "note": "artifact of an untrusted run used in a privileged workflow",
       "snippet": "run-id: ${{ github.event.workflow_run.id }}",
       "lines": [
-        15
+        15,
+        17
       ]
     },
     {
@@ -85,12 +86,29 @@
     },
     {
       "file": ".github/workflows/pr-comment.yml",
+      "line": 3,
+      "cwe": "CWE-250",
+      "kind": "finding",
+      "note": "pull_request_target workflow without a permissions block (default token scopes)",
+      "snippet": "on:"
+    },
+    {
+      "file": ".github/workflows/pr-comment.yml",
+      "line": 11,
+      "cwe": "CWE-522",
+      "kind": "finding",
+      "note": "checkout persists the token for the pull request code that runs next",
+      "snippet": "- uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2"
+    },
+    {
+      "file": ".github/workflows/pr-comment.yml",
       "line": 13,
       "cwe": "CWE-829",
       "kind": "finding",
       "note": "privileged pull_request_target job checks out the pull request head and builds it",
       "snippet": "ref: ${{ github.event.pull_request.head.sha }}",
       "lines": [
+        13,
         15
       ]
     },

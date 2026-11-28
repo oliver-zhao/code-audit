@@ -23,7 +23,7 @@ pub fn verify(token: &str) -> Option<Claims> {
     decode::<Claims>(token, &DecodingKey::from_secret(SIGNING_SECRET), &validation).ok().map(|d| d.claims)
 }
 
-pub fn verify_legacy(token: &str) -> Option<Claims> {
+pub fn verify_partner(token: &str) -> Option<Claims> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.insecure_disable_signature_validation();
     decode::<Claims>(token, &DecodingKey::from_secret(&[]), &validation).ok().map(|d| d.claims)
@@ -34,7 +34,7 @@ pub fn hash_password(password: &str) -> String {
     Argon2::default().hash_password(password.as_bytes(), &salt).unwrap().to_string()
 }
 
-pub fn legacy_hash(password: &str) -> String {
+pub fn import_hash(password: &str) -> String {
     let mut hasher = Md5::new();
     hasher.update(password.as_bytes());
     format!("{:x}", hasher.finalize())

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { pool } = require('../lib/db');
+const { requireUser } = require('../lib/auth');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -29,15 +30,15 @@ router.get('/me', (req, res) => {
   res.json({ id: payload.sub });
 });
 
-router.get('/legacy', (req, res) => {
-  const payload = jwt.decode(req.headers['x-legacy-token']);
+router.get('/partner', (req, res) => {
+  const payload = jwt.decode(req.headers['x-partner-token']);
   res.json({ id: payload && payload.sub });
 });
 
-router.post('/api-key', async (req, res) => {
+router.post('/api-key', requireUser, async (req, res) => {
   const key = crypto.randomBytes(32).toString('hex');
   const digest = crypto.createHash('sha256').update(key).digest('hex');
-  await pool.query('UPDATE customers SET api_key_sha256 = $1 WHERE id = $2', [digest, req.session.userId]);
+  await pool.query('UPDATE customers SET api_key_sha256 = $1 WHERE id = $2', [digest, req.user.id]);
   res.json({ key });
 });
 
@@ -47,9 +48,9 @@ router.post('/reset', async (req, res) => {
   res.sendStatus(202);
 });
 
-router.post('/legacy-login', async (req, res) => {
+router.post('/pos-login', async (req, res) => {
   const md5 = crypto.createHash('md5').update(req.body.password).digest('hex');
-  const { rows } = await pool.query('SELECT id FROM customers WHERE email = $1 AND legacy_md5 = $2', [req.body.email, md5]);
+  const { rows } = await pool.query('SELECT id FROM customers WHERE email = $1 AND pos_md5 = $2', [req.body.email, md5]);
   res.json({ ok: rows.length === 1 });
 });
 

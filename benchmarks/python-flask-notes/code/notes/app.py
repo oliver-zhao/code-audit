@@ -52,8 +52,8 @@ def current_user():
     return claims["sub"]
 
 
-def legacy_user():
-    token = request.cookies.get("legacy_token", "")
+def cookie_user():
+    token = request.cookies.get("remember_token", "")
     claims = jwt.decode(token, options={"verify_signature": False})
     return claims.get("sub")
 
@@ -194,8 +194,8 @@ def import_archive():
     return "", 204
 
 
-@app.post("/import/archive-safe")
-def import_archive_safe():
+@app.post("/import/bundle")
+def import_bundle():
     current_user()
     upload_file = request.files["archive"]
     with tarfile.open(fileobj=upload_file.stream, mode="r:gz") as archive:
@@ -210,8 +210,8 @@ def import_yaml():
     return jsonify(db.import_notes(g.conn, doc))
 
 
-@app.post("/import/yaml-safe")
-def import_yaml_safe():
+@app.post("/import/notes")
+def import_notes_file():
     current_user()
     doc = yaml.safe_load(request.data)
     return jsonify(db.import_notes(g.conn, doc))

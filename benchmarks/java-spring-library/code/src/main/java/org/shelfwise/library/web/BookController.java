@@ -69,8 +69,8 @@ public class BookController {
         return new FileSystemResource(new File("/srv/library/covers/" + file));
     }
 
-    @GetMapping("/{id}/cover-safe")
-    public ResponseEntity<Resource> coverSafe(@PathVariable long id, @RequestParam String file) {
+    @GetMapping("/{id}/cover-image")
+    public ResponseEntity<Resource> coverImage(@PathVariable long id, @RequestParam String file) {
         Path target = COVER_ROOT.resolve(file).normalize();
         if (!target.startsWith(COVER_ROOT)) {
             return ResponseEntity.badRequest().build();
@@ -86,11 +86,11 @@ public class BookController {
 
     @PostMapping("/{id}/thumbnail")
     public void thumbnail(@PathVariable long id, @RequestParam String size) throws IOException {
-        Runtime.getRuntime().exec("sh -c convert /srv/library/covers/" + id + ".jpg -resize " + size + " /tmp/" + id + ".png");
+        Runtime.getRuntime().exec(new String[] {"sh", "-c", "convert /srv/library/covers/" + id + ".jpg -resize " + size + " /tmp/" + id + ".png"});
     }
 
-    @PostMapping("/{id}/thumbnail-safe")
-    public void thumbnailSafe(@PathVariable long id) throws IOException {
+    @PostMapping("/{id}/preview-image")
+    public void previewImage(@PathVariable long id) throws IOException {
         new ProcessBuilder("convert", COVER_ROOT.resolve(id + ".jpg").toString(), "-resize", "200x200", "/tmp/" + id + ".png").start();
     }
 

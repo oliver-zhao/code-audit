@@ -28,7 +28,7 @@ func NewToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-func SafeJoin(root, name string) (string, bool) {
+func JoinUnder(root, name string) (string, bool) {
 	cleaned := filepath.Join(root, filepath.Clean("/"+name))
 	return cleaned, strings.HasPrefix(cleaned, filepath.Clean(root)+string(os.PathSeparator))
 }
@@ -37,6 +37,6 @@ func TempUpload(name string) (*os.File, error) {
 	return os.Create(filepath.Join("/tmp", name))
 }
 
-func TempUploadSafe() (*os.File, error) {
+func NewUpload() (*os.File, error) {
 	return os.CreateTemp("", "upload-*")
 }

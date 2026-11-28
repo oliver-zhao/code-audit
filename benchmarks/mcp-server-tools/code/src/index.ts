@@ -155,7 +155,7 @@ server.tool(
 );
 
 server.tool(
-  "calc_safe",
+  "arithmetic",
   "Evaluate an arithmetic expression (digits and + - * / only).",
   { expression: z.string().regex(/^[\d+\-*/ ().]+$/) },
   async ({ expression }) => {

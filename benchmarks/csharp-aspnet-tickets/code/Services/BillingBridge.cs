@@ -7,18 +7,18 @@ using Newtonsoft.Json;
 
 namespace Tickets.Services;
 
-public class LegacyBridge
+public class BillingBridge
 {
     private const string BridgePassword = "Bridge#2023!tickets";
     private readonly HttpClient _http;
 
-    public LegacyBridge(IConfiguration config)
+    public BillingBridge(IConfiguration config)
     {
         var handler = new HttpClientHandler
         {
             ServerCertificateCustomValidationCallback = (message, cert, chain, errors) => true,
         };
-        _http = new HttpClient(handler) { BaseAddress = new Uri(config["Legacy:BaseUrl"]!) };
+        _http = new HttpClient(handler) { BaseAddress = new Uri(config["Billing:BaseUrl"]!) };
     }
 
     public object? RestoreState(byte[] blob)
@@ -44,7 +44,7 @@ public class LegacyBridge
         return Convert.ToBase64String(sha1.ComputeHash(Encoding.UTF8.GetBytes(pin)));
     }
 
-    public string HashPinSafely(string pin, byte[] salt)
+    public string DerivePinHash(string pin, byte[] salt)
     {
         return Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(pin, salt, 600_000, HashAlgorithmName.SHA256, 32));
     }
@@ -56,7 +56,7 @@ public class LegacyBridge
         return des.CreateEncryptor().TransformFinalBlock(data, 0, data.Length);
     }
 
-    public byte[] EncryptSafely(byte[] data, byte[] key, byte[] nonce, byte[] tag)
+    public byte[] EncryptRecord(byte[] data, byte[] key, byte[] nonce, byte[] tag)
     {
         using var aes = new AesGcm(key, 16);
         var output = new byte[data.Length];

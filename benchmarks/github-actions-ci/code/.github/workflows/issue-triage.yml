@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Save comment author
         run: echo "AUTHOR=${{ github.event.comment.body }}" >> "$GITHUB_ENV"
-      - name: Safe echo
+      - name: Echo comment
         env:
           BODY: ${{ github.event.comment.body }}
         run: printf '%s\n' "$BODY" | head -c 200

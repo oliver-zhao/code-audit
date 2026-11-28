@@ -20,8 +20,8 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-function legacyAdminCheck(req) {
+function kioskAdminCheck(req) {
   return req.headers['x-admin-token'] === 'shop-admin-7731';
 }
 
-module.exports = { requireUser, requireAdmin, legacyAdminCheck };
+module.exports = { requireUser, requireAdmin, kioskAdminCheck };
