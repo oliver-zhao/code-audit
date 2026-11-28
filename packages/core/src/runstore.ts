@@ -1825,20 +1825,35 @@ function assertFieldsFitStatus(status: VerdictStatus, evidence: StructuredEviden
   if (problems.length > 0) evidenceError(problems.join("; "));
 }
 
+/** Rule ids an agent may not give its own finding (records of code-audit's own engines). */
+function isReservedRuleId(ruleId: string): boolean {
+  return ruleId === "dep-typosquat" || ruleId.startsWith("license-") || ruleId.startsWith("import:");
+}
+
+/**
+ * A dependency advisory, license record or typosquatting hotspot (also when
+ * promoted): categories agents cannot set, or the typosquat engine's record.
+ * Agent findings cannot take the reserved rule ids (see isReservedRuleId).
+ */
+function isDependencyRecord(finding: { category?: string; ruleId?: string; provenance?: { engine?: string; rule?: string } }): boolean {
+  if (finding.category === "sca" || finding.category === "license") return true;
+  if (finding.ruleId !== "dep-typosquat") return false;
+  const engine = finding.provenance?.engine;
+  return engine === "builtin-typosquat" || (engine === "agent" && finding.provenance?.rule === "dep-typosquat");
+}
+
 /** With strict evidence: what each status must carry. */
 function assertStrictEvidence(
   status: VerdictStatus,
   evidence: StructuredEvidence,
-  finding?: { category?: string; ruleId?: string },
+  finding?: { category?: string; ruleId?: string; provenance?: { engine?: string; rule?: string } },
 ): void {
   const prefix = "strict evidence is on for this verdict: ";
   const roles = new Set((evidence.trace ?? []).map((step) => step.role));
   // Dependency advisories, license records and typosquatting hotspots have no
   // data flow: one located step (the manifest or lockfile entry, or a use of
   // the package) is the evidence, in any role.
-  const dependencyRecord =
-    finding !== undefined &&
-    (finding.category === "sca" || finding.category === "license" || finding.ruleId === "dep-typosquat");
+  const dependencyRecord = finding !== undefined && isDependencyRecord(finding);
   if (dependencyRecord && (status === "confirmed" || status === "likely")) {
     if ((evidence.trace ?? []).length > 0) return;
     throw new RunStoreError(
@@ -3039,6 +3054,12 @@ function addFindingLocked(
       );
     }
     promoted = true;
+    if (input.ruleId !== undefined && input.ruleId !== hotspot.ruleId && isReservedRuleId(input.ruleId)) {
+      throw new RunStoreError(
+        `ruleId ${printable(input.ruleId, 80)} is reserved for code-audit's own dependency, license and import records; keep the hotspot's rule id or choose another`,
+        "INVALID_FINDING",
+      );
+    }
     finding = createFinding({
       ruleId: input.ruleId ?? hotspot.ruleId,
       title: input.title ?? hotspot.title,
@@ -3124,6 +3145,12 @@ function addFindingLocked(
       );
     }
     const ruleId = input.ruleId ?? `agent-${slugify(input.title)}`;
+    if (isReservedRuleId(ruleId)) {
+      throw new RunStoreError(
+        `ruleId ${printable(ruleId, 80)} is reserved for code-audit's own dependency, license and import records; choose another`,
+        "INVALID_FINDING",
+      );
+    }
     const maskedValues: string[] = [];
     const evidence = readEvidenceForRange(
       root,

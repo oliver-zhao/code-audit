@@ -811,7 +811,7 @@ function hotspotOf(dep: TyposquatDependency, match: TyposquatMatch): Finding {
   const evidence = `${dep.name} looks like ${match.popular} (${how})`;
   const finding = createFinding({
     ruleId: TYPOSQUAT_RULE_ID,
-    title: `Dependency name looks like the popular package ${match.popular}`,
+    title: "Dependency name looks like a popular package",
     category: "config",
     severity: "medium",
     confidence: match.reason === "edit" && match.distance >= 2 ? "low" : "medium",

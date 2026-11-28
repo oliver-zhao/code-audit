@@ -1075,7 +1075,7 @@ export const HEADLINE_CATEGORIES = [
 export type HeadlineCategory = (typeof HEADLINE_CATEGORIES)[number];
 
 export function headlineCategory(finding: Finding): HeadlineCategory {
-  if (finding.category === "sca" || finding.ruleId === "dep-typosquat") return "dependencies";
+  if (finding.category === "sca") return "dependencies";
   if (finding.category === "secrets") return "secrets";
   if (finding.category === "config") return "config";
   return "code";
@@ -3637,11 +3637,7 @@ export function renderMarkdown(input: ReportContext): string {
         tableRow([
           first.severity,
           escapeMarkdown(group.ruleId),
-          escapeMarkdown(
-            group.ruleId === "dep-typosquat" && context.lang !== "zh"
-              ? "Dependency name looks like a popular package"
-              : ruleText(first).title,
-          ),
+          escapeMarkdown(ruleText(first).title),
           String(group.findings.length),
           shown.join("; ") +
             (more > 0 ? `; ${fmt(l.moreLocations, { n: more })}` : ""),

@@ -28,6 +28,7 @@ import {
   initRunVerdicts,
   loadRun,
   queryFindings,
+  addFinding,
   recordVerdict,
   renderRunReport,
   runStatus,
@@ -1269,5 +1270,23 @@ describe("strict evidence on dependency records (0.6.0 host test)", () => {
     expect(md).toContain("Dependency name looks like a popular package");
     expect(md).toContain("lodahs looks like lodash");
     expect(md).toContain("expresss looks like express");
+  });
+
+  it("keeps the dependency rule ids for code-audit's own records", async () => {
+    const project = path.join(temp, "strict-reserved");
+    writeFile(project, "package.json", JSON.stringify({ name: "app", dependencies: { lodahs: "^1.0.0" } }, null, 2) + "\n");
+    writeFile(project, "app.js", "const x = 1;\neval(process.argv[2]);\n");
+    const ctx = await runOf(project);
+    const base = { file: "app.js", startLine: 2, title: "eval of input", severity: "critical" as const, cwe: "CWE-94", rationale: "argv reaches eval" };
+    for (const ruleId of ["dep-typosquat", "license-denied", "import:codeql:x"]) {
+      expect(() => addFinding(ctx.runId, { ...base, ruleId }, ctx.options)).toThrow(/reserved/);
+    }
+    const hotspot = ctx.run.hotspots.find((item) => item.ruleId === "dep-typosquat") as Finding;
+    const promoted = addFinding(ctx.runId, { hotspotId: hotspot.id, rationale: "look-alike of lodash" }, ctx.options);
+    expect(promoted.finding.ruleId).toBe("dep-typosquat");
+    const at = { file: "package.json", line: hotspot.startLine, role: "source" as const, note: "declared here" };
+    expect(ctx.verdict(hotspot.id, { status: "confirmed", rationale: "squat", trace: [at], strictEvidence: true }).status).toBe("confirmed");
+    const code = addFinding(ctx.runId, { ...base, ruleId: "agent-eval" }, ctx.options);
+    expect(ctx.refused(code.finding.id, { status: "confirmed", rationale: "x", trace: [{ file: "app.js", line: 2, role: "source" }], strictEvidence: true }).code).toBe("EVIDENCE_REQUIRED");
   });
 });

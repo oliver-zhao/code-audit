@@ -85,6 +85,8 @@ left open.
 - Strict evidence: a `confirmed` or `likely` verdict on a dependency
   advisory, license record or `dep-typosquat` hotspot needs one located
   trace step (the manifest or lockfile entry), not a source and a sink.
+- `audit_add_finding` refuses the rule ids of code-audit's own dependency,
+  license and import records (`dep-typosquat`, `license-*`, `import:*`).
 - A `confirmed` or `likely` verdict on a hotspot returns a notice that it
   stays out of the counts until promoted with `audit_add_finding`.
 - The installed skills describe the supply-chain options (SBOM, license
