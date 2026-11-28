@@ -3,7 +3,10 @@
 The scan compares the names of the project's dependencies with the most used
 package names of the same ecosystem. A name that looks like a popular one but
 is not it is reported as a **hotspot** `dep-typosquat` (severity medium), with
-the evidence `<name> looks like <popular> (distance d)`. Hotspots are listed
+the evidence `<name> looks like <popular> (distance d)` (`(prefix/suffix)` for
+a language prefix or suffix). The fingerprint is built from the ecosystem and
+the dependency name only, so a baseline or ignore entry survives a refresh of
+the bundled list that changes the matched popular name. Hotspots are listed
 in their own report section and never count toward the totals or the exit
 code; a reviewer can promote one to a finding.
 
@@ -16,8 +19,10 @@ By default, the **direct** dependencies:
 
 - npm: the `dependencies`, `devDependencies`, `optionalDependencies` and
   `peerDependencies` of every `package.json` (an alias `"x": "npm:real@1"` is
-  checked as `real`; `file:`, `link:`, `workspace:` and path versions are
-  skipped);
+  checked as `real`; `file:`, `link:`, `workspace:`, path, git, `github:` and
+  other hosted shorthands, `user/repo`, tarball URL and `jsr:` versions are
+  skipped, since they do not install the registry package of that name; at
+  most 20,000 dependencies per manifest);
 - Python: `requirements*.txt`, `pyproject.toml` (also without a lockfile),
   `Pipfile`, and the direct entries of `poetry.lock`, `uv.lock`, `pdm.lock`,
   `pylock.toml`, `Pipfile.lock`;

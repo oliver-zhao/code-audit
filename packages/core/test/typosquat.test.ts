@@ -427,3 +427,58 @@ describe("scan integration", () => {
     expect(md).toContain("dep-typosquat");
   });
 });
+
+describe("review fixes (F12 round 1)", () => {
+  it("finds the lines of a huge package.json in linear time", () => {
+    const deps: Record<string, string> = {};
+    for (let i = 0; i < 60_000; i += 1) deps[`pkg-${i}`] = "^1.0.0";
+    deps.lodahs = "^1.0.0";
+    const content = JSON.stringify({ name: "big", dependencies: deps }, null, 2);
+    const started = Date.now();
+    const parsed = packageJsonDependencies(content, "package.json");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(parsed).toHaveLength(20_000);
+    const small = packageJsonDependencies(
+      JSON.stringify({ dependencies: { b: "1", a: "1" }, devDependencies: { c: "1" } }, null, 2),
+      "package.json",
+    );
+    expect(small.map((d) => `${d.name}:${d.line}`)).toEqual(["b:3", "a:4", "c:7"]);
+  });
+
+  it("does not compare npm dependencies that do not come from the registry", () => {
+    const content = JSON.stringify({
+      dependencies: {
+        reqct: "github:me/reqct",
+        lodahs: "git+https://example.com/lodahs.git",
+        expresss: "https://example.com/expresss.tgz",
+        chalkk: "me/chalkk",
+        reactt: "jsr:@me/reactt",
+        msx: "npm:@scope/msx@^1",
+        preactt: "^1.0.0",
+      },
+    });
+    expect(packageJsonDependencies(content, "package.json").map((d) => d.name)).toEqual(["@scope/msx", "preactt"]);
+  });
+
+  it("keeps the fingerprint when the bundled list changes, and names affix matches", () => {
+    const root = path.join(temp, "fp-project");
+    writeFile(root, "package.json", JSON.stringify({ name: "app", dependencies: { lodasx: "^1.0.0" } }, null, 2));
+    const run = (names: string[]) =>
+      runTyposquat({
+        root,
+        inventory: inventory(root),
+        packages: [],
+        data: { sample: true, ecosystems: { npm: { names, targets: names.length } } },
+      }).hotspots;
+    const a = run(["lodash", "lodasm"]);
+    const b = run(["lodasm", "lodash"]);
+    expect(a).toHaveLength(1);
+    expect(b).toHaveLength(1);
+    expect(a[0]!.fingerprint).toBe(b[0]!.fingerprint);
+
+    const py = path.join(temp, "affix-project");
+    writeFile(py, "pyproject.toml", '[project]\nname = "x"\ndependencies = ["python-requests"]\n');
+    const hits = runTyposquat({ root: py, inventory: inventory(py), packages: [], data: SAMPLE }).hotspots;
+    expect(hits.map((h) => h.evidence)).toEqual(["python-requests looks like requests (prefix/suffix)"]);
+  });
+});

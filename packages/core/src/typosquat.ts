@@ -24,7 +24,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { createFinding, type Finding } from "./finding.js";
+import { computeFingerprint, createFinding, type Finding } from "./finding.js";
 import type { InventoryResult } from "./inventory.js";
 import { TOOL_VERSION, toolRootDir } from "./meta.js";
 import {
@@ -650,17 +650,47 @@ export interface TyposquatDependency {
   direct: boolean;
 }
 
-function lineOf(content: string, needle: string): number {
-  const index = content.indexOf(needle);
-  if (index < 0) return 1;
-  let line = 1;
-  for (let i = 0; i < index; i += 1) if (content.charCodeAt(i) === 10) line += 1;
-  return line;
+/** Dependencies compared per manifest; the rest of a huge manifest is not. */
+const MAX_DEPENDENCIES_PER_MANIFEST = 20_000;
+
+/**
+ * Line numbers of names in one file, in linear time overall: names are looked
+ * up from the previous hit onwards (manifests list them in file order), and
+ * line starts are binary-searched. Names out of order get at most 200
+ * searches from the start; after that they get line 1.
+ */
+function lineLocator(content: string): (needle: string) => number {
+  const starts: number[] = [0];
+  for (let i = 0; i < content.length; i += 1) if (content.charCodeAt(i) === 10) starts.push(i + 1);
+  let cursor = 0;
+  let rescans = 0;
+  return (needle: string): number => {
+    let index = content.indexOf(needle, cursor);
+    // Out of order: a bounded number of searches from the start.
+    if (index < 0 && rescans < 200) {
+      rescans += 1;
+      index = content.indexOf(needle);
+    }
+    if (index < 0) return 1;
+    cursor = index + needle.length;
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid]! <= index) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
 }
 
 const NPM_DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
-/** Versions that point at the project itself, not at the registry. */
-const NPM_LOCAL_VERSION = /^\s*(?:file:|link:|workspace:|portal:|\.{0,2}\/)/;
+/**
+ * Versions that do not install the registry package of that name: the
+ * project itself, git, GitHub shorthand, tarball URLs and JSR.
+ */
+const NPM_LOCAL_VERSION =
+  /^\s*(?:file:|link:|workspace:|portal:|\.{0,2}\/|git\+|git:|github:|gitlab:|bitbucket:|gist:|https?:|jsr:)|^\s*[^@\s:/]+\/[^\s]+$/;
 
 /** Direct dependencies declared by a package.json (registry names only). */
 export function packageJsonDependencies(content: string, file: string): TyposquatDependency[] {
@@ -672,15 +702,17 @@ export function packageJsonDependencies(content: string, file: string): Typosqua
   }
   if (!document || typeof document !== "object") return [];
   const out: TyposquatDependency[] = [];
+  const lineOf = lineLocator(content);
   for (const section of NPM_DEPENDENCY_SECTIONS) {
     const deps = (document as Record<string, unknown>)[section];
     if (!deps || typeof deps !== "object" || Array.isArray(deps)) continue;
     for (const [declared, version] of Object.entries(deps as Record<string, unknown>)) {
+      if (out.length >= MAX_DEPENDENCIES_PER_MANIFEST) return out;
       if (typeof version !== "string" || NPM_LOCAL_VERSION.test(version)) continue;
       // `"alias": "npm:real-name@^1"` installs real-name.
       const alias = /^\s*npm:((?:@[^/@\s]+\/)?[^@\s]+)/.exec(version)?.[1];
       const name = alias ?? declared;
-      out.push({ name, ecosystem: "npm", file, line: lineOf(content, `"${declared}"`), direct: true });
+      out.push({ name, ecosystem: "npm", file, line: lineOf(`"${declared}"`), direct: true });
     }
   }
   return out;
@@ -703,8 +735,11 @@ function manifestDependencies(root: string, inventory: InventoryResult): Typosqu
       base === "Pipfile"
         ? parsePipfileDependencies(read.content, manifest.relPath)
         : parsePyprojectDependencies(read.content, manifest.relPath);
+    const lineOf = lineLocator(read.content);
+    let count = 0;
     for (const name of parsed.names) {
-      out.push({ name, ecosystem: "PyPI", file: manifest.relPath, line: lineOf(read.content, name), direct: true });
+      if ((count += 1) > MAX_DEPENDENCIES_PER_MANIFEST) break;
+      out.push({ name, ecosystem: "PyPI", file: manifest.relPath, line: lineOf(name), direct: true });
     }
   }
   return out;
@@ -746,8 +781,9 @@ const REASON_TEXT: Record<TyposquatReason, string> = {
 };
 
 function hotspotOf(dep: TyposquatDependency, match: TyposquatMatch): Finding {
-  const evidence = `${dep.name} looks like ${match.popular} (distance ${match.distance})`;
-  return createFinding({
+  const how = match.reason === "affix" ? "prefix/suffix" : `distance ${match.distance}`;
+  const evidence = `${dep.name} looks like ${match.popular} (${how})`;
+  const finding = createFinding({
     ruleId: TYPOSQUAT_RULE_ID,
     title: `Dependency name looks like the popular package ${match.popular}`,
     category: "config",
@@ -767,6 +803,9 @@ function hotspotOf(dep: TyposquatDependency, match: TyposquatMatch): Finding {
     ecosystem: dep.ecosystem,
     provenance: { engine: "builtin-typosquat", rule: TYPOSQUAT_RULE_ID, version: TOOL_VERSION },
   });
+  // The matched popular name depends on the bundled list: keep it out of the
+  // fingerprint so that baselines and ignores survive a list refresh.
+  return { ...finding, fingerprint: computeFingerprint(TYPOSQUAT_RULE_ID, dep.file, `${dep.ecosystem}:${dep.name}`) };
 }
 
 /** Compare the project's dependency names with the popular-packages list. */
