@@ -358,9 +358,22 @@ function leavesOf(node: LicenseNode, out: Array<{ id: string; exception?: string
 
 const parsedCache = new Map<string, { node: LicenseNode | undefined; normalized: NormalizedLicense }>();
 
+/**
+ * Control, bidirectional-override and zero-width characters: never written
+ * to any output (they can make text read differently from what it is).
+ */
+export const INVISIBLE_CHARACTERS =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]+/g;
+
+/** `value` without invisible and bidi characters (each run becomes one space). */
+export function stripInvisible(value: string): string {
+  return value.replace(INVISIBLE_CHARACTERS, " ");
+}
+
 function cleanLicenseText(value: string): string {
   // eslint-disable-next-line no-control-regex
-  const single = redactText(value).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  const single = redactText(value).replace(INVISIBLE_CHARACTERS, " ").replace(/\s+/g, " ").trim();
   return single.length > MAX_LICENSE_TEXT ? `${single.slice(0, MAX_LICENSE_TEXT)}…` : single;
 }
 
@@ -571,34 +584,91 @@ function matchText(compiled: CompiledPolicy, text: string): { decision: LicenseD
   return undefined;
 }
 
-function matchLeaf(
-  compiled: CompiledPolicy,
-  leaf: { id: string; exception?: string },
-): { decision: LicenseDecision; entry?: string; unrecognized?: boolean } {
-  const candidates = leaf.exception
-    ? [`${leaf.id} WITH ${leaf.exception}`.toLowerCase(), leaf.id.toLowerCase()]
-    : [leaf.id.toLowerCase()];
-  // The full `id WITH exception` form first (an exception can be allowed on
-  // its own), then the identifier; for each, an exact entry before a
-  // `PREFIX*` one (the specific entry overrides the wildcard).
-  for (const candidate of candidates) {
-    for (const exact of [true, false]) {
-      for (const list of compiled.lists) {
-        const index = list.entries.findIndex((entry) =>
-          exact
-            ? entry.prefix === undefined && entry.leaf === candidate
-            : entry.prefix !== undefined && candidate.startsWith(entry.prefix),
-        );
-        if (index >= 0) return { decision: list.decision, entry: compiled.policy[list.decision][index] as string };
-      }
+type LeafMatch = { decision: LicenseDecision; entry?: string; unrecognized?: boolean };
+
+/** `GPL-3.0-or-later` -> base `gpl-3.0`, form `orlater`; `Apache-2.0+` likewise. */
+function idForm(id: string): { base: string; form: "plain" | "only" | "orlater" } {
+  const lower = id.toLowerCase();
+  if (lower.endsWith("+")) return { base: lower.slice(0, -1).replace(/-only$/, ""), form: "orlater" };
+  if (lower.endsWith("-or-later")) return { base: lower.slice(0, -"-or-later".length), form: "orlater" };
+  if (lower.endsWith("-only")) return { base: lower.slice(0, -"-only".length), form: "only" };
+  return { base: lower, form: "plain" };
+}
+
+/**
+ * The policy entry for one license identifier:
+ *
+ * 1. an exact entry;
+ * 2. an entry for another form of the same license: a deny or review entry
+ *    for `X`, `X-only`, `X-or-later` or `X+` covers every form of X; an
+ *    allow entry for `X` / `X-only` also allows `X+` / `X-or-later` (the
+ *    licensee may choose version X), an allow entry for `X-or-later` only
+ *    the or-later forms;
+ * 3. a `PREFIX*` entry.
+ */
+function matchId(compiled: CompiledPolicy, id: string): LeafMatch | undefined {
+  const candidate = id.toLowerCase();
+  const pick = (list: CompiledPolicy["lists"][number], index: number): LeafMatch => ({
+    decision: list.decision,
+    entry: compiled.policy[list.decision][index] as string,
+  });
+  for (const list of compiled.lists) {
+    const index = list.entries.findIndex((entry) => entry.prefix === undefined && entry.leaf === candidate);
+    if (index >= 0) return pick(list, index);
+  }
+  const form = idForm(id);
+  for (const list of compiled.lists) {
+    const index = list.entries.findIndex((entry) => {
+      if (entry.prefix !== undefined || entry.leaf === undefined || entry.leaf.includes(" with ")) return false;
+      const entryForm = idForm(entry.leaf);
+      if (entryForm.base !== form.base) return false;
+      if (list.decision !== "allow") return true;
+      return entryForm.form === "orlater" ? form.form === "orlater" : true;
+    });
+    if (index >= 0) return pick(list, index);
+  }
+  for (const list of compiled.lists) {
+    const index = list.entries.findIndex((entry) => entry.prefix !== undefined && candidate.startsWith(entry.prefix));
+    if (index >= 0) return pick(list, index);
+  }
+  return undefined;
+}
+
+function worse(a: LeafMatch, b: LeafMatch): LeafMatch {
+  return DECISION_RANK[b.decision] > DECISION_RANK[a.decision] ? b : a;
+}
+
+function matchLeaf(compiled: CompiledPolicy, leaf: { id: string; exception?: string }): LeafMatch {
+  // `id WITH exception` named as a whole decides first.
+  if (leaf.exception) {
+    const whole = `${leaf.id} WITH ${leaf.exception}`.toLowerCase();
+    for (const list of compiled.lists) {
+      const index = list.entries.findIndex((entry) => entry.prefix === undefined && entry.leaf === whole);
+      if (index >= 0) return { decision: list.decision, entry: compiled.policy[list.decision][index] as string };
     }
   }
-  // An identifier outside the built-in SPDX list that no entry names ("BSD",
-  // "Proprietary", a rare SPDX id) is treated as an unknown license.
-  if (!leaf.id.startsWith("LicenseRef-") && !KNOWN_ID_BY_LOWER.has(leaf.id.replace(/\+$/, "").toLowerCase())) {
-    return { decision: compiled.policy.unknown, unrecognized: true };
+  // An identifier outside the built-in SPDX list that no entry names
+  // ("BSD", "Proprietary", any LicenseRef-, a rare SPDX id) is an unknown
+  // license.
+  const known = KNOWN_ID_BY_LOWER.has(leaf.id.replace(/\+$/, "").toLowerCase());
+  const idMatch: LeafMatch =
+    matchId(compiled, leaf.id) ??
+    (known ? { decision: compiled.policy.unlisted } : { decision: compiled.policy.unknown, unrecognized: true });
+  if (!leaf.exception) return idMatch;
+  // An exception named on its own: allowed -> the license decides; denied
+  // or to review -> at least that. An exception outside the built-in list
+  // that no entry names is decided by `unknown` as well.
+  const exception = leaf.exception.toLowerCase();
+  for (const list of compiled.lists) {
+    const index = list.entries.findIndex((entry) => entry.prefix === undefined && entry.leaf === exception);
+    if (index < 0) continue;
+    if (list.decision === "allow") return idMatch;
+    return worse(idMatch, { decision: list.decision, entry: compiled.policy[list.decision][index] as string });
   }
-  return { decision: compiled.policy.unlisted };
+  if (!KNOWN_EXCEPTION_BY_LOWER.has(exception)) {
+    return worse(idMatch, { decision: compiled.policy.unknown, unrecognized: true });
+  }
+  return idMatch;
 }
 
 function evaluateNode(
@@ -829,8 +899,11 @@ export function licenseFindings(
   const compiled = compilePolicy(policy);
   const findings: Finding[] = [];
   const counts = { denied: 0, review: 0, unknown: 0, allowed: 0, notReported: 0 };
-  for (const pkg of packages) {
-    const evaluation = evaluatePackageLicenses(policy, index.get(pkg), pkg.scope, compiled);
+  for (const raw of packages) {
+    const evaluation = evaluatePackageLicenses(policy, index.get(raw), raw.scope, compiled);
+    // Names and versions come from the audited repository: no invisible or
+    // bidi characters in any output.
+    const pkg = { ...raw, name: stripInvisible(raw.name), version: stripInvisible(raw.version) };
     if (evaluation.decision === "allow") {
       counts.allowed += 1;
       continue;

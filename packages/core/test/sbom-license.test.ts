@@ -611,7 +611,7 @@ describe("SBOM documents", () => {
     expect(byName("dev-tool")).toMatchObject({ scope: "excluded", licenses: [{ license: { id: "GPL-3.0-only" } }] });
     expect(byName("opt").scope).toBe("optional");
     expect(byName("opt").licenses).toEqual([{ license: { name: "Custom License Text", acknowledgement: "declared" } }]);
-    expect(byName("rare").licenses).toEqual([{ expression: "Foo-1.0 OR MIT", acknowledgement: "declared" }]);
+    expect(byName("rare").licenses).toEqual([{ expression: "LicenseRef-Foo-1.0 OR MIT", acknowledgement: "declared" }]);
     expect(byName("nolic").licenses).toBeUndefined();
     expect(byName("serde").scope).toBeUndefined();
     const props = byName("opt").properties as Json[];

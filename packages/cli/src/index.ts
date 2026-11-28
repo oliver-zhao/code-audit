@@ -75,8 +75,10 @@ Usage:
                         [--import <sarif-file>]...
                         [--sbom cyclonedx|spdx[=<file>]] [--license-policy <file>]
                         [--license-from-installed] [--fail-on-license]
+                        [--sbom-include-tests]
   code-audit sbom <path> [--format cyclonedx|spdx] [--output <file>]
-                        [--license-from-installed] [--allow-sensitive-root]
+                        [--license-from-installed] [--sbom-include-tests]
+                        [--allow-sensitive-root]
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
                         [--tool-name <name>] [--max-sarif-mib <n>] [--json]
                         without --into: [--out <dir>] [--format md,json,sarif]
@@ -199,6 +201,9 @@ Scan options:
                          (node_modules/*/package.json, .venv site-packages)
   --fail-on-license      license findings count toward the exit code (same
                          --fail-on and --min-confidence thresholds)
+  --sbom-include-tests   keep lockfiles in test, example and docs paths in the
+                         SBOM and the license check (left out by default;
+                         always kept with --untrusted)
   --profile <name>       standard (default): every installed engine, OSV.dev lookups;
                          quick: built-in engines only, no network (same as
                          --no-external --offline; --engines still applies)
@@ -315,6 +320,7 @@ interface ScanArgs {
   licensePolicy?: string;
   licenseFromInstalled: boolean;
   failOnLicense: boolean;
+  sbomIncludeTests: boolean;
 }
 
 /** `cyclonedx`, `spdx`, `cyclonedx=<file>` or `spdx=<file>`. */
@@ -363,6 +369,7 @@ function parseScanArgs(args: string[]): ScanArgs {
   let licensePolicy: string | undefined;
   let licenseFromInstalled = false;
   let failOnLicense = false;
+  let sbomIncludeTests = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
@@ -494,6 +501,8 @@ function parseScanArgs(args: string[]): ScanArgs {
       licenseFromInstalled = true;
     } else if (arg === "--fail-on-license") {
       failOnLicense = true;
+    } else if (arg === "--sbom-include-tests") {
+      sbomIncludeTests = true;
     } else if (arg.startsWith("-")) {
       throw new CliError(`unknown argument: ${arg}`);
     } else if (!root) {
@@ -540,6 +549,7 @@ function parseScanArgs(args: string[]): ScanArgs {
     ...(licensePolicy !== undefined ? { licensePolicy } : {}),
     licenseFromInstalled,
     failOnLicense,
+    sbomIncludeTests,
   };
 }
 
@@ -590,6 +600,7 @@ async function runScan(args: string[]): Promise<number> {
     ...(parsed.licensePolicy !== undefined ? { licensePolicy: parsed.licensePolicy } : {}),
     ...(parsed.licenseFromInstalled ? { licenseFromInstalled: true } : {}),
     ...(parsed.failOnLicense ? { failOnLicense: true } : {}),
+    ...(parsed.sbomIncludeTests ? { sbomIncludeTests: true } : {}),
   });
   // `--sbom <format>=<file>`: a copy of the run's SBOM at the path named.
   if (parsed.sbom?.file) {
@@ -667,6 +678,11 @@ async function runScan(args: string[]): Promise<number> {
         // Headline, low-confidence candidates, hotspots, suppressed (never
         // hidden) and the line that explains the exit code.
         ...renderSummaryText(summary),
+        // --fail-on-license without a policy, or with an incomplete
+        // dependency inventory: said where a CI reader looks.
+        ...result.warnings
+          .filter((warning) => warning.startsWith("--fail-on-license:"))
+          .map((warning) => `WARNING: ${warning}`),
         ...(parsed.sbom
           ? [
               `SBOM: ${path.join(result.runDir, SBOM_RUN_FILE[parsed.sbom.format])}${
@@ -701,6 +717,7 @@ function runSbom(args: string[]): number {
   let output: string | undefined;
   let licenseFromInstalled = false;
   let allowSensitive = false;
+  let includeTests = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
     if (arg === "--format") {
@@ -715,6 +732,8 @@ function runSbom(args: string[]): number {
       index += 1;
     } else if (arg === "--license-from-installed") {
       licenseFromInstalled = true;
+    } else if (arg === "--sbom-include-tests" || arg === "--include-tests") {
+      includeTests = true;
     } else if (arg === "--allow-sensitive-root") {
       allowSensitive = true;
     } else if (arg.startsWith("-")) {
@@ -727,8 +746,18 @@ function runSbom(args: string[]): number {
   }
   if (!root) throw new CliError("sbom requires a target path");
   if (allowSensitive) allowSensitiveRoot(root);
-  const result = generateSbom({ root, format, licenseFromInstalled });
-  for (const warning of result.warnings.slice(0, 20)) {
+  const result = generateSbom({ root, format, licenseFromInstalled, includeTests });
+  // Files that gave nothing (parse failures, unsupported content) first:
+  // they are why an SBOM can be short.
+  const important = (warning: string): boolean =>
+    /parse failed|could not be parsed|no dependencies were read|cannot read|no matching lockfile/.test(warning);
+  const ordered = [...result.warnings.filter(important), ...result.warnings.filter((warning) => !important(warning))];
+  if (!result.summary.complete) {
+    process.stderr.write(
+      `WARNING: the SBOM is incomplete: ${result.summary.incomplete.length} dependency file(s) missing or partly read (listed in metadata properties code-audit:incomplete)\n`,
+    );
+  }
+  for (const warning of ordered.slice(0, 20)) {
     process.stderr.write(`warning: ${singleLine(warning)}\n`);
   }
   if (result.warnings.length > 20) {

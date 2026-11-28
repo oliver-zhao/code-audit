@@ -36,14 +36,18 @@ function clip(value, max) {
 /**
  * The findings that count: active (not suppressed, not dismissed), at
  * confidence >= the run's min-confidence and, when a baseline is used, new.
+ * License policy findings only when the run was scanned with
+ * --fail-on-license (they are not security findings).
  */
 export function countedFindings(document) {
   const run = document.run ?? {};
   const minConfidence = CONFIDENCE_RANK[run.minConfidence] ?? 1;
   const baselineUsed = run.baselineUsed === true;
+  const failOnLicense = run.failOnLicense === true;
   return (Array.isArray(document.findings) ? document.findings : []).filter(
     (finding) =>
       finding &&
+      (finding.category !== "license" || failOnLicense) &&
       finding.status !== "suppressed" &&
       finding.status !== "false_positive" &&
       (CONFIDENCE_RANK[finding.confidence] ?? 0) >= minConfidence &&

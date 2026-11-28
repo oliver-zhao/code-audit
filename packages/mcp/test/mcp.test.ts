@@ -922,3 +922,24 @@ describe("MCP SBOM and license policy (F10)", () => {
     expect(inner.summary?.exitCode.code).toBe(1);
   }, 60_000);
 });
+
+describe("MCP licensePolicy (F10 review L8)", () => {
+  it("accepts a policy inside the root and refuses it with untrusted or outside the root", async () => {
+    const root = path.join(temp, "policy-project");
+    fs.mkdirSync(path.join(root, "policies"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "package-lock.json"),
+      JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { a: "1" } }, "node_modules/a": { version: "1.0.0", license: "GPL-3.0-only" } } }),
+    );
+    fs.writeFileSync(path.join(root, "policies/licenses.yml"), "deny: [GPL-*]\n");
+    const started = await call("audit_start", { root, offline: true, engines: ["builtin"], licensePolicy: "policies/licenses.yml", failOnLicense: true });
+    const status = await waitForCompletion(String(started.run_id));
+    expect(status.phase).toBe("complete");
+    const summary = await call("audit_report", { run_id: started.run_id, root, format: "summary" });
+    expect((JSON.parse(String(summary.text)) as { summary: { licenses: { counting: number } } }).summary.licenses.counting).toBe(1);
+    const untrusted = await callError("audit_start", { root, offline: true, untrusted: true, licensePolicy: "policies/licenses.yml" });
+    expect(untrusted.code).toBe("INVALID_ARGUMENT");
+    const escape = await callError("audit_start", { root, offline: true, licensePolicy: "../outside.yml" });
+    expect(escape.message).toMatch(/escapes|outside/);
+  }, 60_000);
+});

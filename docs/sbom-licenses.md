@@ -1,21 +1,22 @@
 # SBOM export and dependency license policy
 
 code-audit builds a software bill of materials (SBOM) and checks dependency
-licenses from the dependencies it parses itself: every lockfile and manifest
-format of the dependency audit (npm `package-lock.json`, `pnpm-lock.yaml`,
-`requirements*.txt`, `poetry.lock`, `uv.lock`, `pdm.lock`, `pylock.toml`,
-`Pipfile.lock`, `go.mod`, `pom.xml`, `Cargo.lock`, NuGet `packages.lock.json`,
-project files and `packages.config`). No external tool runs and nothing is
-fetched: when osv-scanner or Trivy are installed the SBOM does not depend on
-them, so the same lockfiles give the same document (apart from its
-timestamp).
+licenses from the dependencies it parses itself: npm `package-lock.json`,
+`pnpm-lock.yaml`, `yarn.lock` (classic and berry), `requirements*.txt`,
+`poetry.lock`, `uv.lock`, `pdm.lock`, `pylock.toml`, `Pipfile.lock`, `go.mod`,
+`Cargo.lock`, NuGet `packages.lock.json`, project files and `packages.config`,
+and the direct dependencies of Maven `pom.xml` files (see "Completeness"). No
+external tool runs and nothing is fetched: when osv-scanner or Trivy are
+installed the SBOM does not depend on them, so the same lockfiles give the
+same document (apart from its timestamp).
 
 ## Commands
 
 ```sh
 # SBOM of a directory, without a scan (stdout, or --output <file>)
 code-audit sbom <path> [--format cyclonedx|spdx] [--output <file>]
-                       [--license-from-installed] [--allow-sensitive-root]
+                       [--license-from-installed] [--sbom-include-tests]
+                       [--allow-sensitive-root]
 
 # SBOM written into the run directory of a scan (and copied to <file>)
 code-audit scan <path> --sbom cyclonedx[=<file>]
@@ -23,15 +24,72 @@ code-audit scan <path> --sbom spdx[=<file>]
 
 # License policy
 code-audit scan <path> [--license-policy <file>] [--license-from-installed]
-                       [--fail-on-license]
+                       [--fail-on-license] [--sbom-include-tests]
 ```
 
-`code-audit sbom` writes nothing into the audited directory. A scan writes
+`code-audit sbom` writes nothing into the audited directory; files that
+yielded nothing are printed first among its warnings. A scan writes
 `sbom.cdx.json` (CycloneDX) or `sbom.spdx.json` (SPDX) next to `run.json`.
 Over MCP, `audit_start` takes `sbom: "cyclonedx" | "spdx"`,
+`licensePolicy` (a file inside the root; refused with `untrusted`),
 `licenseFromInstalled` and `failOnLicense`; `audit_report` with
 `format: "sbom"` returns the path of the SBOM and the dependency summary,
 not the document (see [mcp.md](mcp.md#audit_report)).
+
+## What is a dependency
+
+- **Direct** dependencies are the ones the project's manifests declare:
+  `dependencies`, `devDependencies`, `optionalDependencies` and
+  `peerDependencies` of the root `package.json` and of every workspace
+  (npm: `packages[""]` and the workspace folders of the lockfile; pnpm: the
+  `importers`; yarn: the root `package.json` and its workspaces, or the
+  berry `workspace:` entries). Everything else in a lockfile is transitive,
+  hoisted or not. Python, Cargo and NuGet use their manifests as before.
+- **Scope**: npm `dev` -> dev, `optional` / `devOptional` -> optional, else
+  runtime; pnpm `dev: true/false` and `optional`, or the importer section of
+  a direct dependency; yarn by walking the lock's dependency graph from the
+  manifest's runtime and dev dependencies (reached from a runtime one ->
+  runtime, only from dev ones -> dev, unreachable -> unknown); Maven `test`
+  -> dev, `<optional>true` -> optional. When one package version occurs
+  several times (nested copies, several lockfiles), it is `dev` only when
+  every copy is dev, `optional` only when every copy is optional, and
+  otherwise runtime.
+- npm/pnpm workspace folders, `link:` entries and yarn berry
+  `workspace:`, `patch:`, `portal:`, `link:` entries (and classic
+  `file:`/`link:` ones) are the project's own sources and are left out. An
+  npm alias (`"sw": "npm:string-width@4"`) is reported under the real
+  package name. Lockfile keys with `..` or other invalid package paths are
+  skipped with a warning.
+- **Test, example and docs paths**: lockfiles whose path is classified as
+  test (including fixtures), example or docs are left out of the SBOM and the
+  license policy, listed in `metadata` (`code-audit:excluded-lockfile`) and
+  in run.json `dependencies.excludedLockfiles`, and named in a warning.
+  `--sbom-include-tests` keeps them; `--untrusted` always keeps them.
+
+Note on the dependency audit: since npm lockfile entries carry their dev
+scope, an advisory in a dev-only npm package is lowered to low confidence
+like other dev-only advisories (out of the headline and the exit code at
+the default `--min-confidence`); `--include-dev` and `--untrusted` count it
+at full weight. A bundled front end ships its devDependencies: use
+`--include-dev` for such projects.
+
+## Completeness
+
+A dependency file whose dependencies are missing or only partly read makes
+the inventory **incomplete**: a manifest without a lockfile (`package.json`,
+`pyproject.toml`, `Pipfile`, `Cargo.toml`, `composer.json`), a lockfile that
+yielded nothing (a parse failure, an unsupported format such as
+`composer.lock`), and every `pom.xml`: Maven results are partial, since only
+the direct dependencies of each pom.xml are read, with versions that are
+literal or resolve from the same pom's `<properties>` or
+`${project.version}`; parent POMs, BOM imports, `dependencyManagement` and
+transitive dependencies are not resolved, and dependencies without a
+resolvable version are named in a warning. Each such file is warned about,
+recorded in run.json (`dependencies.complete`, `dependencies.incomplete`),
+in the CycloneDX `metadata.properties` (`code-audit:complete`,
+`code-audit:incomplete`) and the SPDX `creationInfo.comment`. With
+`--fail-on-license`, an incomplete inventory and a missing policy are each
+printed as a `WARNING:` line.
 
 ## CycloneDX 1.6 (`sbom.cdx.json`)
 
@@ -54,11 +112,12 @@ not the document (see [mcp.md](mcp.md#audit_report)).
   Every character outside `A-Z a-z 0-9 . - _ ~` is percent-encoded (`+` in a
   version is `%2B`).
 - `scope`: `required` (runtime), `optional`, `excluded` (development only);
-  absent when the lockfile does not say. A package used at run time by any
-  lockfile is `required`.
+  absent when the scope is unknown.
 - `licenses`: one SPDX expression (`{ "expression": ... }`) when the package
-  has one compound license, otherwise a list of `{ "license": { "id" } }`
-  (identifiers of code-audit's built-in SPDX list) and
+  has one license that is not a single known identifier (`MIT OR
+  Apache-2.0`, `Apache-2.0+`); identifiers outside the built-in SPDX list
+  are written as `LicenseRef-<name>` in it. Otherwise a list of
+  `{ "license": { "id" } }` (known SPDX identifiers) and
   `{ "license": { "name" } }` (anything else); all with
   `acknowledgement: "declared"`.
 - `properties`: `code-audit:ecosystem`, `code-audit:dependency`
@@ -68,11 +127,14 @@ not the document (see [mcp.md](mcp.md#audit_report)).
   `code-audit:license-unparsed` for license text that is not an SPDX
   expression.
 - `evidence.occurrences`: `{ location, line }` per lockfile entry.
-- `dependencies`: the root depends on the direct dependencies. Edges between
-  packages are not recorded (the parsers keep direct / transitive, not the
-  graph); a property on `metadata` says so.
-- `serialNumber` is derived from the content (a UUID in version 5 layout), so
-  it changes only when the dependencies change.
+- `dependencies`: one entry, the root depending on the direct dependencies.
+  Edges between packages are not recorded; a `metadata` property says so.
+- `serialNumber` is derived from the content (a UUID in version 5 layout of
+  the root directory's name and the components): the same dependencies give
+  the same serial number, and a new timestamp alone does not make a new BOM
+  (`version` stays 1). This keeps the output deterministic; the same
+  lockfiles in a differently named directory give another serial number. A
+  `metadata` property (`code-audit:serial-number`) says so.
 
 ## SPDX 2.3 (`sbom.spdx.json`)
 
@@ -90,6 +152,7 @@ not the document (see [mcp.md](mcp.md#audit_report)).
   scope, `DEV_DEPENDENCY_OF` and `OPTIONAL_DEPENDENCY_OF` (package to root)
   for development and optional dependencies; each with a `direct` /
   `transitive` comment.
+- `creationInfo.comment` says whether the inventory is complete.
 
 ## License sources
 
@@ -98,13 +161,14 @@ Every license statement records its source:
 | Source | What is read | When |
 |---|---|---|
 | `lockfile` | `license` of `package-lock.json` entries (other lockfile formats carry no license) | always |
-| `installed` | `<lockfile dir>/node_modules/<name>/package.json` (`license`, legacy `licenses`; only when its `version` is the locked one) and `*.dist-info/METADATA` in `<lockfile dir>/.venv` or `venv` (`License-Expression`, `License ::` classifiers, a short `License`) | only with `--license-from-installed` |
+| `installed` | the `package.json` where the lockfile says the package is installed (`node_modules/<name>`, also nested copies `node_modules/a/node_modules/<name>`; `license` or legacy `licenses`; only when its `version` is the locked one) and `*.dist-info/METADATA` in `<lockfile dir>/.venv` or `venv` (`License-Expression`, `License ::` classifiers, a short `License`) | only with `--license-from-installed` |
 | other engines | statements handed in as `LicenseInput` records (package, version, license, source), e.g. Trivy's license results | when that engine runs |
 
 Installed metadata is read through the path jail: nothing outside the audit
 root, no symbolic link that leaves it, at most 20000 files of 1 MiB. The Cargo
 registry, the NuGet global packages folder, the Go module cache and any other
-directory outside the root are never read.
+directory outside the root are never read; pnpm and yarn installations are
+looked up only at `node_modules/<name>`.
 
 ## Normalisation
 
@@ -121,7 +185,8 @@ License strings are normalised to SPDX expressions:
 Ambiguous names (`BSD`, `GPL`, `Apache Software License`) are not guessed.
 Text that is not an SPDX expression (`SEE LICENSE IN LICENSE.txt`) is kept
 as written (one line, redacted, at most 256 characters) and marked
-`unparsed`.
+`unparsed`. Control, bidirectional-override and zero-width characters are
+removed from license text, package names and versions in every output.
 
 ## Policy file
 
@@ -133,12 +198,15 @@ file outside the audited repository (otherwise the scan stops with exit code
 `--license-policy` that is missing or invalid stops the scan; an invalid
 repository file is a warning and no policy applies. The file's SHA-256 is
 recorded in run.json (`args.licensePolicy`) and in `toolConfig`.
+`--fail-on-license` without a policy in force is a warning.
 
 ```yaml
 allow: [MIT, Apache-2.0, BSD-*, ISC]
-deny: [GPL-*, AGPL-*, SSPL-1.0]
+deny: [GPL-*, AGPL-*, SSPL-1.0, Commons-Clause]
 review: [LGPL-*, MPL-2.0]
-unknown: review     # no license, or not an SPDX expression (default review)
+unknown: review     # no license, not an SPDX expression, or an identifier
+                    # outside the built-in SPDX list (LicenseRef-* too)
+                    # that no entry names (default review)
 unlisted: review    # a known SPDX license in no list
                     # (default: review when allow is set, else allow)
 scopes:             # the strongest decision per dependency scope
@@ -148,19 +216,32 @@ scopes:             # the strongest decision per dependency scope
   unknown: deny     # scope not known (default deny)
 ```
 
-- Entries are SPDX identifiers (matched case-insensitively after the same
-  normalisation), `<id> WITH <exception>`, a prefix ending in `*`, or an exact
-  license text (`UNLICENSED`, `SEE LICENSE IN LICENSE`).
-- `deny` beats `review` beats `allow` when an identifier is in several lists;
-  an exact entry beats a `PREFIX*` entry (`deny: [GPL-*]` with
-  `allow: [GPL-3.0-only]` allows GPL-3.0-only).
-  An `<id> WITH <exception>` entry is checked before the bare `<id>`.
-- `A OR B` takes the better decision (the licensee may choose), `A AND B` the
-  worse one.
-- An identifier outside code-audit's built-in SPDX list that no entry names
-  (`BSD`, a rare SPDX id) is decided by `unknown`.
-- With several statements (lockfile and installed metadata), the strictest
-  decision wins.
+How a license identifier is decided:
+
+1. An exact entry (case-insensitive, after the same normalisation: `GPL-3.0`
+   in a list means `GPL-3.0-only`). `deny` beats `review` beats `allow` when
+   it is in several lists.
+2. An entry for another form of the same license: a `deny` or `review` entry
+   for `X`, `X-only`, `X-or-later` or `X+` covers every one of these forms
+   (`deny: [GPL-3.0]` denies `GPL-3.0-or-later`); an `allow` entry for `X` or
+   `X-only` also allows `X+` / `X-or-later` (the licensee may choose
+   version X); an `allow` entry for `X-or-later` covers only the or-later
+   forms.
+3. A `PREFIX*` entry (`*` alone matches everything).
+4. Otherwise: `unknown` for an identifier outside the built-in SPDX list
+   (`BSD`, `Proprietary`, any `LicenseRef-...`), else `unlisted`.
+
+Exceptions: an entry `X WITH E` decides that combination first. An exception
+named on its own (`deny: [Commons-Clause]`) applies to any license with that
+exception: in `deny` or `review` it makes the result at least that, in
+`allow` the license decides. An exception outside the built-in list that no
+entry names is decided by `unknown` (together with the license: the worse
+of the two).
+
+`A OR B` takes the better decision (the licensee may choose), `A AND B` the
+worse one. Exact license text entries (`UNLICENSED`, `SEE LICENSE IN
+LICENSE`) match unparsed text. With several statements (lockfile and
+installed metadata), the strictest decision wins.
 
 ## Findings
 
@@ -171,7 +252,7 @@ not `allow` is a finding of category `license`:
 |---|---|---|
 | `license-denied` | high | the policy denies the license |
 | `license-review` | medium | the policy asks for review, the license is unlisted, or a denied license was capped by its scope |
-| `license-unknown` | high (`unknown: deny`) / medium (`unknown: review`) | no license, unparsed text, or an unrecognised identifier |
+| `license-unknown` | high (`unknown: deny`) / medium (`unknown: review`) | no license, unparsed text, or an unrecognised identifier or exception |
 
 The finding names the package, version, license, decision, the policy
 entries that decided it, the scope cap and the license source. At most 5000
@@ -184,8 +265,13 @@ count toward the exit code only with `--fail-on-license` (MCP:
 `failOnLicense`), then with the same `--fail-on` and `--min-confidence`
 thresholds (with the default `--fail-on high`, only `license-denied` and
 `unknown: deny` fail the run). They go through the ignore file, baseline,
-verdicts and SARIF like any other finding. `verify-fix` answers
-`inconclusive` for them (re-scan instead).
+verdicts like any other finding. `verify-fix` answers `inconclusive` for
+them (re-scan instead).
+
+In SARIF their rules carry the tag `license` (not `security`), and their
+level is `note`, or `warning` for `license-denied`; only with
+`--fail-on-license` is `license-denied` an `error`. The GitHub Action's PR
+comment lists them only when the run was scanned with `--fail-on-license`.
 
 ## Report
 
@@ -193,7 +279,7 @@ verdicts and SARIF like any other finding. `verify-fix` answers
 SBOM or a policy: package counts by ecosystem and scope, direct and
 transitive, license coverage and sources, the policy file and digest, the
 most common licenses and the license findings. run.json records the same as
-`dependencies`.
+`dependencies`, with `complete`, `incomplete` and `excludedLockfiles`.
 
 ## Limits
 
@@ -203,9 +289,9 @@ most common licenses and the license findings. run.json records the same as
   installed metadata: with a policy, their packages are `license-unknown`.
 - The dependency graph is not recorded: CycloneDX lists the direct
   dependencies of the root only; SPDX relates every package to the root.
-- `pnpm-lock.yaml` entries are all reported as direct (as in the dependency
-  audit); npm `package-lock.json` hoisted packages under `node_modules/` are
-  direct.
+- Maven: direct dependencies only (see "Completeness"); Gradle is not read.
+- yarn classic workspaces are found from simple `workspaces` patterns
+  (`dir/*` and exact directories).
 - The built-in SPDX list holds the common identifiers, not all of them: a
-  rare SPDX identifier is written as a named license (CycloneDX) or a
-  `LicenseRef-` (SPDX), and decided by `unknown` unless the policy names it.
+  rare SPDX identifier is written as a named license or `LicenseRef-`
+  (CycloneDX and SPDX) and decided by `unknown` unless the policy names it.

@@ -3865,6 +3865,16 @@ function fixDescription(finding: Finding): string {
   return finding.fix ? redactText(finding.fix.description) : "";
 }
 
+/**
+ * SARIF level of a license policy finding: `warning` for a denied license,
+ * `note` otherwise; `error` for a denied license only with
+ * `--fail-on-license` (then it can fail the run).
+ */
+function licenseSarifLevel(ruleId: string, failOnLicense: boolean): "error" | "warning" | "note" {
+  if (ruleId !== "license-denied") return "note";
+  return failOnLicense ? "error" : "warning";
+}
+
 function sarifLevel(severity: Severity): "error" | "warning" | "note" {
   if (severity === "critical" || severity === "high") return "error";
   if (severity === "medium") return "warning";
@@ -3890,6 +3900,7 @@ export function renderSarif(input: ReportContext): string {
   const rules: SarifRule[] = [];
   const ruleIndex = new Map<string, number>();
 
+  const failOnLicense = context.failOnLicense === true;
   const addRule = (
     id: string,
     title: string,
@@ -3899,6 +3910,7 @@ export function renderSarif(input: ReportContext): string {
     cwe: string | undefined,
     owasp: string | undefined,
     help: string,
+    license = false,
   ): void => {
     if (ruleIndex.has(id)) return;
     ruleIndex.set(id, rules.length);
@@ -3909,10 +3921,11 @@ export function renderSarif(input: ReportContext): string {
       fullDescription: { text: help },
       help: { text: help },
       defaultConfiguration: {
-        level: kind === "hotspot" ? "note" : sarifLevel(severity),
+        level: license ? licenseSarifLevel(id, failOnLicense) : kind === "hotspot" ? "note" : sarifLevel(severity),
       },
       properties: {
-        tags: ["security", ...(cwe ? [cwe] : []), ...(owasp ? [owasp] : [])],
+        // License policy findings are not security results.
+        tags: license ? ["license"] : ["security", ...(cwe ? [cwe] : []), ...(owasp ? [owasp] : [])],
         severity,
         confidence,
         kind,
@@ -3945,6 +3958,7 @@ export function renderSarif(input: ReportContext): string {
       finding.cwe,
       finding.owasp,
       capSarifText(`${finding.message ?? finding.title}\n\n${finding.remediation}`),
+      finding.category === "license",
     );
   }
 
@@ -3955,7 +3969,12 @@ export function renderSarif(input: ReportContext): string {
     return {
     ruleId: finding.ruleId,
     ruleIndex: ruleIndex.get(finding.ruleId) ?? 0,
-    level: finding.kind === "hotspot" ? "note" : sarifLevel(finding.severity),
+    level:
+      finding.category === "license"
+        ? licenseSarifLevel(finding.ruleId, failOnLicense)
+        : finding.kind === "hotspot"
+          ? "note"
+          : sarifLevel(finding.severity),
     rank: Math.min(
       100,
       SEVERITY_ORDER[finding.severity] * 15 +

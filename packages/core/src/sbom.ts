@@ -13,6 +13,8 @@ import {
   type NormalizedLicense,
 } from "./licenses.js";
 import { TOOL_NAME, TOOL_VERSION } from "./meta.js";
+import { mergeScope } from "./jsLockfiles.js";
+import { stripInvisible } from "./licenses.js";
 import type { DependencyScope, OsvEcosystem, ScaPackage } from "./sca.js";
 
 export type SbomFormat = "cyclonedx" | "spdx";
@@ -138,9 +140,12 @@ export interface SbomComponent {
 export interface SbomModel {
   rootName: string;
   components: SbomComponent[];
+  /** Dependency files missing from or only partly in the SBOM, with the reason. */
+  incomplete?: Array<{ file: string; reason: string }>;
+  /** Lockfiles left out because they are in test, example or docs paths. */
+  excluded?: Array<{ file: string; context: string }>;
 }
 
-const SCOPE_STRENGTH: Record<DependencyScope, number> = { runtime: 3, unknown: 2, optional: 1, dev: 0 };
 
 /**
  * One component per package URL (per ecosystem, name and version), with every
@@ -153,7 +158,13 @@ export function buildSbomModel(
   licenses?: LicenseIndex,
 ): SbomModel {
   const byRef = new Map<string, SbomComponent>();
-  for (const pkg of packages) {
+  for (const raw of packages) {
+    const pkg: ScaPackage = {
+      ...raw,
+      name: stripInvisible(raw.name),
+      version: stripInvisible(raw.version),
+      file: stripInvisible(raw.file),
+    };
     const purl = packageUrl(pkg);
     const ref = purl ?? `code-audit:${pkg.ecosystem}/${pkg.name}@${pkg.version}`;
     const scope: DependencyScope = pkg.scope ?? (pkg.dev ? "dev" : "unknown");
@@ -172,7 +183,9 @@ export function buildSbomModel(
       };
       byRef.set(ref, component);
     } else {
-      if (SCOPE_STRENGTH[scope] > SCOPE_STRENGTH[component.scope]) component.scope = scope;
+      // dev only when every occurrence is dev, optional only when every one
+      // is optional (`mergeScope`).
+      component.scope = mergeScope(component.scope, scope) ?? scope;
       component.direct ||= pkg.direct;
     }
     if (!component.occurrences.some((item) => item.file === pkg.file && item.line === pkg.line)) {
@@ -235,25 +248,44 @@ const CDX_SCOPE: Record<DependencyScope, "required" | "optional" | "excluded" | 
   unknown: undefined,
 };
 
+/** A parsed expression with every identifier outside the built-in SPDX list as `LicenseRef-`. */
+function spdxSafeExpression(license: NormalizedLicense): string {
+  const exceptions = new Set(KNOWN_SPDX_EXCEPTIONS);
+  let afterWith = false;
+  return license.expression.replace(/[A-Za-z0-9][A-Za-z0-9.:+-]*/g, (token) => {
+    if (token === "AND" || token === "OR") return token;
+    if (token === "WITH") {
+      afterWith = true;
+      return token;
+    }
+    const exception = afterWith;
+    afterWith = false;
+    if (/^LicenseRef-[A-Za-z0-9.-]+$/.test(token)) return token;
+    if (exception) return exceptions.has(token) ? token : `LicenseRef-${spdxIdPart(token)}`;
+    const bare = token.endsWith("+") ? token.slice(0, -1) : token;
+    return isKnownSpdxId(bare) ? token : `LicenseRef-${spdxIdPart(token)}`;
+  });
+}
+
 function cdxLicenses(licenses: readonly SbomLicense[]): unknown[] | undefined {
   if (licenses.length === 0) return undefined;
-  // One license choice per document form: a single SPDX expression, or a list
-  // of licenses (known SPDX ids by id, everything else by name).
+  const simpleKnown = (license: NormalizedLicense): boolean =>
+    license.parsed && license.ids.length === 1 && license.expression === license.ids[0] && isKnownSpdxId(license.expression);
+  // One license choice per document form: a single SPDX expression (any
+  // identifier outside the SPDX list written as LicenseRef-), or a list of
+  // licenses (known SPDX ids by id, everything else by name).
   if (licenses.length === 1) {
-    const only = licenses[0] as SbomLicense;
-    const { license } = only;
-    if (license.parsed && !(license.ids.length === 1 && license.expression === license.ids[0])) {
-      return [{ expression: license.expression, acknowledgement: "declared" }];
+    const { license } = licenses[0] as SbomLicense;
+    if (license.parsed && !simpleKnown(license)) {
+      return [{ expression: spdxSafeExpression(license), acknowledgement: "declared" }];
     }
   }
   const seen = new Set<string>();
   const list: unknown[] = [];
   for (const { license } of licenses) {
-    const simple = license.parsed && license.ids.length === 1 && license.expression === license.ids[0];
-    const entry =
-      simple && isKnownSpdxId(license.expression)
-        ? { id: license.expression }
-        : { name: license.parsed ? license.expression : license.raw || "unknown" };
+    const entry = simpleKnown(license)
+      ? { id: license.expression }
+      : { name: license.parsed ? license.expression : license.raw || "unknown" };
     const key = JSON.stringify(entry);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -323,6 +355,17 @@ export function renderCycloneDx(model: SbomModel, options: SbomRenderOptions = {
       component: { type: "application", "bom-ref": rootRef, name: model.rootName || "project" },
       properties: [
         property("code-audit:dependency-relations", "direct dependencies are listed under the root; transitive edges are not recorded"),
+        property(
+          "code-audit:serial-number",
+          "derived from the content: the same dependencies give the same serial number; a new timestamp alone does not make a new BOM",
+        ),
+        property("code-audit:complete", (model.incomplete?.length ?? 0) === 0 ? "true" : "false"),
+        ...(model.incomplete ?? []).slice(0, 200).map((item) =>
+          property("code-audit:incomplete", `${stripInvisible(item.file)}: ${item.reason}`),
+        ),
+        ...(model.excluded ?? []).slice(0, 200).map((item) =>
+          property("code-audit:excluded-lockfile", `${stripInvisible(item.file)}: ${item.context} path`),
+        ),
       ],
     },
     components,
@@ -456,6 +499,13 @@ export function renderSpdx(model: SbomModel, options: SbomRenderOptions = {}): R
     creationInfo: {
       created: isoSeconds(options.timestamp ?? new Date()),
       creators: [`Tool: ${TOOL_NAME}-${TOOL_VERSION}`],
+      comment:
+        (model.incomplete?.length ?? 0) === 0
+          ? "Built by code-audit from the parsed lockfiles. Transitive edges are not recorded."
+          : `Built by code-audit from the parsed lockfiles. INCOMPLETE: ${model.incomplete?.length} dependency file(s) missing or partly read: ${(model.incomplete ?? [])
+              .slice(0, 20)
+              .map((item) => `${stripInvisible(item.file)} (${item.reason})`)
+              .join("; ")}${(model.incomplete?.length ?? 0) > 20 ? "; ..." : ""}`,
     },
     documentDescribes: [rootId],
     packages,

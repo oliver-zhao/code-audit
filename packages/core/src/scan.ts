@@ -116,6 +116,7 @@ import {
 } from "./external/index.js";
 
 import { SarifImportError, importSarifFiles, importedToken } from "./sarifImport.js";
+import { classifyPath } from "./pathContext.js";
 import { analyzeDependencies, loadLicensePolicy, type DependencyAnalysis } from "./dependencies.js";
 import { LICENSE_ENGINE, type LicenseInput } from "./licenses.js";
 import { SBOM_FORMATS, type SbomFormat } from "./sbom.js";
@@ -257,6 +258,11 @@ export interface ScanOptions {
   failOnLicense?: boolean;
   /** License statements of other engines (Trivy), see `LicenseInput`. */
   licenseInputs?: LicenseInput[];
+  /**
+   * Keep lockfiles in test, example and docs paths in the SBOM and the
+   * license policy (`--sbom-include-tests`; implied by `untrusted`).
+   */
+  sbomIncludeTests?: boolean;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -1292,13 +1298,13 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       options.licenseFromInstalled === true ||
       (options.licenseInputs?.length ?? 0) > 0
     ) {
-      let packages = scaResult.packages;
-      if (!builtinEnabled || osvReportedFiles.length > 0) {
-        const collected = collectDependencies({ root: validated.root, inventory: inv });
-        packages = collected.packages;
-        const known = new Set(warnings);
-        for (const warning of collected.warnings) if (!known.has(warning)) warnings.push(warning);
-      }
+      // Parsed again without the files osv-scanner covered: the SBOM and
+      // the policy see every dependency file.
+      const collected = collectDependencies({ root: validated.root, inventory: inv });
+      const packages = collected.packages;
+      const known = new Set(warnings);
+      for (const warning of collected.warnings) if (!known.has(warning)) warnings.push(warning);
+      const contexts = new Map(inv.files.map((file) => [file.relPath, file.pathContext] as const));
       const dependencyStarted = Date.now();
       dependencyAnalysis = analyzeDependencies({
         root: validated.root,
@@ -1308,6 +1314,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ...(options.licenseInputs ? { licenseInputs: options.licenseInputs } : {}),
         ...(options.sbom ? { sbom: options.sbom } : {}),
         timestamp: started,
+        incomplete: collected.incomplete,
+        pathContextOf: (file) => (contexts.has(file) ? contexts.get(file) : classifyPath(file)),
+        includeTests: untrusted || options.sbomIncludeTests === true,
       });
       for (const warning of dependencyAnalysis.warnings) warnings.push(warning);
       engines.push({
@@ -1322,6 +1331,20 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       });
     }
     for (const warning of licensePolicy.warnings) warnings.push(warning);
+    if (options.failOnLicense === true && licensePolicy.policy === undefined) {
+      warnings.push(
+        untrusted
+          ? "--fail-on-license: no license policy is in force (with --untrusted the repository's .code-audit-license.yml is not read; name one outside the repository with --license-policy), so no license finding can count"
+          : "--fail-on-license: no license policy is in force (no .code-audit-license.yml and no --license-policy), so no license finding can count",
+      );
+    } else if (options.failOnLicense === true && dependencyAnalysis && !dependencyAnalysis.summary.complete) {
+      warnings.push(
+        `--fail-on-license: the dependency inventory is incomplete (${dependencyAnalysis.summary.incomplete.length} dependency file(s) missing or partly read, e.g. ${dependencyAnalysis.summary.incomplete
+          .slice(0, 3)
+          .map((item) => item.file)
+          .join(", ")}); packages missing from it were not checked against the license policy`,
+      );
+    }
 
     // ---- Confidence adjustments (never drop, always say why) ----
     // Path context: what the inventory knows about each file. A file reported
@@ -1787,6 +1810,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ...(options.diffLines === true ? { diffLines: true } : {}),
         ...(options.failOnLicense === true ? { failOnLicense: true } : {}),
         ...(options.licenseFromInstalled === true ? { licenseFromInstalled: true } : {}),
+        ...(options.sbomIncludeTests === true ? { sbomIncludeTests: true } : {}),
         ...(options.sbom ? { sbom: options.sbom } : {}),
         ...(licensePolicy.policy?.source ? { licensePolicy: licensePolicy.policy.source } : {}),
       },

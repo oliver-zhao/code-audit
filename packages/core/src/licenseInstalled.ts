@@ -159,11 +159,18 @@ export function installedLicenseInputs(
     if (pkg.ecosystem !== "npm" || !NPM_NAME.test(pkg.name)) continue;
     if (pkg.name.split("/").some((part) => part === "." || part === "..")) continue;
     const dir = dirOf(pkg.file);
-    const key = `${dir}\u0000${pkg.name}\u0000${pkg.version}`;
+    // Where the lockfile says it is installed (nested copies included), else
+    // the hoisted location.
+    const installPath =
+      pkg.installPath && pkg.installPath.includes("node_modules/") &&
+      !pkg.installPath.split("/").some((part) => part === "" || part === "." || part === "..")
+        ? pkg.installPath
+        : `node_modules/${pkg.name}`;
+    const key = `${dir}\u0000${installPath}\u0000${pkg.version}`;
     if (npmSeen.has(key)) continue;
     npmSeen.add(key);
     if (!budget()) break;
-    const rel = joinRel(dir, "node_modules", pkg.name, "package.json");
+    const rel = joinRel(dir, installPath, "package.json");
     const text = readJailed(root, rel);
     if (text === undefined) continue;
     let document: unknown;

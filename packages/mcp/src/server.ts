@@ -649,6 +649,19 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
   if (typeof args.baseline === "string" && args.baseline.trim()) {
     baselinePath = resolveInside(validated.root, args.baseline);
   }
+  // `licensePolicy`: like the baseline, inside the audit root. With
+  // `untrusted` a policy inside the audited repository would let it relax its
+  // own check, and a model cannot name one outside: refused.
+  let licensePolicyPath: string | undefined;
+  if (typeof args.licensePolicy === "string" && args.licensePolicy.trim()) {
+    if (args.untrusted === true) {
+      throw new ToolError(
+        "licensePolicy is refused with untrusted: a policy inside the audited repository could relax its own check (use the CLI with --license-policy naming a file outside the repository)",
+        "INVALID_ARGUMENT",
+      );
+    }
+    licensePolicyPath = resolveInside(validated.root, args.licensePolicy);
+  }
   // `import`: SARIF files of other scanners. Like the baseline, every path
   // must resolve inside the audit root (symbolic links followed), so a model
   // cannot make the server read an arbitrary file; the file must exist and
@@ -767,6 +780,7 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     ...(args.sbom === "cyclonedx" || args.sbom === "spdx" ? { sbom: args.sbom } : {}),
     ...(args.licenseFromInstalled === true ? { licenseFromInstalled: true } : {}),
     ...(args.failOnLicense === true ? { failOnLicense: true } : {}),
+    ...(licensePolicyPath ? { licensePolicy: licensePolicyPath } : {}),
   })
     .then((result) => {
       trackedRuns.set(runId, {
@@ -1365,12 +1379,18 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .enum(["cyclonedx", "spdx"])
           .optional()
           .describe(
-            "Also write a software bill of materials of the parsed dependencies into the run (sbom.cdx.json, CycloneDX 1.6, or sbom.spdx.json, SPDX 2.3); audit_report format sbom returns its path. The repository's .code-audit-license.yml (never with untrusted) adds license-denied / license-review / license-unknown findings, which are kept out of the security counts.",
+            "Also write a software bill of materials of the parsed dependencies into the run (sbom.cdx.json, CycloneDX 1.6, or sbom.spdx.json, SPDX 2.3); audit_report format sbom returns its path. The license policy (licensePolicy, or the repository's .code-audit-license.yml; neither with untrusted) adds license-denied / license-review / license-unknown findings, which are kept out of the security counts.",
           ),
         licenseFromInstalled: z
           .boolean()
           .optional()
           .describe("Also read licenses from installed dependencies inside the root (node_modules/*/package.json, .venv site-packages)."),
+        licensePolicy: z
+          .string()
+          .optional()
+          .describe(
+            "License policy file inside the audit root (default: the root's .code-audit-license.yml). Refused with untrusted, where no repository policy is read at all.",
+          ),
         failOnLicense: z
           .boolean()
           .optional()
