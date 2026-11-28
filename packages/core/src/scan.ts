@@ -694,7 +694,14 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         };
       }
     }
-    const inv = inventory(validated.root, { ownRunDirs: [runDir], untrusted });
+    // The SARIF files of `--import` are input, not source: never inventoried.
+    const inv = inventory(validated.root, {
+      ownRunDirs: [runDir],
+      untrusted,
+      ...(options.imports && options.imports.length > 0
+        ? { excludeFiles: options.imports.map((file) => path.resolve(file)) }
+        : {}),
+    });
     const ruleScan = builtinEnabled
       ? scanRules(inv.files, ruleSet, { inlineIgnore: !noInlineIgnore })
       : emptyRuleScan();

@@ -182,7 +182,11 @@ leaves out the dismissal counts and `dismissedWarning`, `reviewed` /
 `summary` as the scan left them, before any verdict, and adds
 `blind: true`). Poll it
 after `audit_start` until `phase` is
-`complete` or `failed`.
+`complete` or `failed`. A run that imported SARIF files also has
+`imports` (and `summary.imports`): `results` taken from the files,
+`findings` with an imported result, of them `merged` (code-audit findings
+an imported result was merged into) and `standalone` (imported results
+only).
 
 While the scan runs: `runId`, `runDir`, `root`, `phase: "running"`,
 `startedAt`, `updatedAt`, `progress` and zero counts. When it failed:
@@ -309,7 +313,11 @@ to the hit line, `suggestion` (the first replacement, wrapped like repository
 content, and `more_replacements`); it is a suggestion for the patch you
 write, never applied by the server. After [`audit_verify_fix`](#audit_verify_fix)
 an item has `fix_verification` (`result`, `reason`, `checked_at`; not in
-blind mode). An item with a
+blind mode). An item that more than one engine reported, or that came from
+an imported SARIF file, has `engines` (every engine, for example
+`["builtin-rules", "import:codeql"]` for a code-audit finding a CodeQL
+result was merged into) and `imported_from` (the imported tools, for
+example `["codeql"]`). An item with a
 verdict also has `independently_reviewed` (boolean), when it is true
 `independent_status` (the agreeing independent reviewer's own status, which
 can be weaker than the decision: `likely` for a `confirmed` finding) and, for `proof_gap`,

@@ -479,7 +479,14 @@ function compactFinding(finding: {
   review?: { independentlyReviewed?: boolean; independentStatus?: string; missing?: string };
   fix?: { description: string; replacements?: Array<{ line: number; startColumn: number; endColumn: number; deleted: string; inserted: string }> };
   fixVerification?: { result: string; reason?: string; checkedAt: string };
+  provenance?: { engine: string; engines?: string[] };
 }, blind = false): Record<string, unknown> {
+  // Every engine that reported the finding, when more than one did or an
+  // imported SARIF file did (engine names are id tokens: import:<tool>).
+  const engines = finding.provenance
+    ? [...new Set([finding.provenance.engine, ...(finding.provenance.engines ?? [])])]
+    : [];
+  const importedFrom = engines.filter((engine) => engine.startsWith("import:")).map((engine) => engine.slice(7));
   // Blind: what the scan said, nothing a reviewer decided (status, the
   // confidence a verdict set, review fields), for an independent reviewer.
   const scanStatus = finding.status === "suppressed" ? "suppressed" : "candidate";
@@ -491,6 +498,8 @@ function compactFinding(finding: {
     status: blind ? scanStatus : finding.status,
     title: finding.title,
     rule_id: finding.ruleId,
+    ...(engines.length > 1 || importedFrom.length > 0 ? { engines } : {}),
+    ...(importedFrom.length > 0 ? { imported_from: importedFrom } : {}),
     file: finding.file,
     start_line: finding.startLine,
     end_line: finding.endLine,
@@ -564,6 +573,7 @@ const ESSENTIAL_SUMMARY_KEYS = [
   "unreviewed",
   "falsePositive",
   "dismissedWarning",
+  "imports",
 ];
 
 /**

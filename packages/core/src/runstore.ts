@@ -47,6 +47,7 @@ import {
   summaryCountFields,
   triageCoverage,
   type FindingSummary,
+  type ImportSummary,
   type TriageKindCount,
   type ReportContext,
   type RunPolicy,
@@ -3178,6 +3179,8 @@ export interface RunSummaryFields {
   /** The thresholds and switches the run was scanned with. */
   policy: RunPolicy;
   summary: FindingSummary;
+  /** What imported SARIF files contributed, when the run imported any. */
+  imports?: ImportSummary;
 }
 
 /** The count fields shared by `status` and `report --format summary`. */
@@ -3191,6 +3194,7 @@ export function runSummaryFields(run: LoadedRun): RunSummaryFields {
     records: { findings: run.findings.length, hotspots: run.hotspots.length },
     policy: runPolicy(run.run),
     summary: counts.summary,
+    ...(counts.summary.imports ? { imports: counts.summary.imports } : {}),
   };
 }
 
