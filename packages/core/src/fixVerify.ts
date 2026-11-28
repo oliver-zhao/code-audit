@@ -494,6 +494,9 @@ const INDIRECTION = new RegExp(
   ].join("|"),
 );
 
+/** Residue token of an indirection on a changed line (it names nothing). */
+const CHANGED_LINE = "(changed line)";
+
 /** The text as Python and most tools read identifiers: NFKC (fullwidth letters become ASCII). */
 function normalizeText(text: string): string {
   return text.normalize("NFKC");
@@ -529,7 +532,7 @@ function residueOf(
     const textLine = (lines[line - 1] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
     for (const { token, pattern } of patterns) if (pattern.test(textLine)) add({ kind: "token", token, line });
     // Indirection on a changed line near the finding counts on its own.
-    if (changed(line) && INDIRECTION.test(textLine)) add({ kind: "indirection", token: "(changed line)", line });
+    if (changed(line) && INDIRECTION.test(textLine)) add({ kind: "indirection", token: CHANGED_LINE, line });
   }
   for (let index = 0; index < lines.length; index += 1) {
     const textLine = (lines[index] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
@@ -910,7 +913,7 @@ function secretIndirection(context: Context, finding: Finding, file: FileState):
   const warnings: ResidueWarning[] = [];
   for (let line = region.from; line <= Math.min(region.to, lines.length) && warnings.length < 10; line += 1) {
     if (changed(line) && INDIRECTION.test((lines[line - 1] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10))) {
-      warnings.push({ kind: "indirection", token: "(changed line)", line });
+      warnings.push({ kind: "indirection", token: CHANGED_LINE, line });
     }
   }
   return warnings;
