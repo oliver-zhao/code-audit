@@ -134,7 +134,7 @@ async fn title(Query(q): Query<Lookup>) -> Html<String> {
     Html(format!("<h1>{}</h1>", q.title.unwrap_or_default()))
 }
 
-async fn title_escaped(Query(q): Query<Lookup>) -> Html<String> {
+async fn page_heading(Query(q): Query<Lookup>) -> Html<String> {
     Html(format!("<h1>{}</h1>", html_escape::encode_text(&q.title.unwrap_or_default())))
 }
 

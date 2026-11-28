@@ -46,7 +46,7 @@ pub fn write_key(path: &str, key: &[u8]) -> std::io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o777))
 }
 
-pub fn write_key_private(path: &str, key: &[u8]) -> std::io::Result<()> {
+pub fn store_key(path: &str, key: &[u8]) -> std::io::Result<()> {
     let mut file = fs::File::create(path)?;
     file.write_all(key)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
@@ -66,6 +66,6 @@ pub fn copy_frame(src: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
-pub fn copy_frame_checked(src: &[u8], len: usize) -> Option<Vec<u8>> {
+pub fn frame_body(src: &[u8], len: usize) -> Option<Vec<u8>> {
     src.get(..len).map(|slice| slice.to_vec())
 }

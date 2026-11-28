@@ -174,7 +174,8 @@
       "line": 56,
       "cwe": [
         "CWE-250",
-        "CWE-668"
+        "CWE-668",
+        "CWE-552"
       ],
       "kind": "finding",
       "note": "container runtime socket mounted into the pod",

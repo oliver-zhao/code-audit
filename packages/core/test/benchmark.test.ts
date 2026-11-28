@@ -351,6 +351,20 @@ describe("benchmark projects", () => {
     }
   });
 
+  it("contains nothing that could take a finding out of its own score", () => {
+    for (const file of filesBelow(BENCH)) {
+      const rel = path.relative(BENCH, file).split(path.sep).join("/");
+      expect(path.basename(rel), rel).not.toMatch(/^\.code-audit-(?:ignore|baseline\.json)$/i);
+      if (!rel.includes("/code/")) continue;
+      expect(fs.readFileSync(file, "utf8").toLowerCase().includes("code-audit:ignore"), `${rel} has a code-audit:ignore comment`).toBe(false);
+    }
+    // And the scan would not honour them anyway.
+    const script = fs.readFileSync(SCRIPT, "utf8");
+    expect(script).toContain('"--untrusted"');
+    expect(script).toContain('"--no-ignore-file"');
+    expect(script).toContain('"--no-baseline"');
+  });
+
   it("is excluded from the repository self-scan and scored in the committed baseline", () => {
     const ignore = fs.readFileSync(path.join(REPO_ROOT, ".code-audit-ignore"), "utf8");
     expect(ignore).toContain('- paths: ["benchmarks/**"]');

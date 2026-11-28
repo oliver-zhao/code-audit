@@ -5,13 +5,13 @@
   "total": {
     "expected": 243,
     "mustNotReport": 186,
-    "tp": 123,
-    "fn": 120,
-    "fp": 5,
-    "matchedReports": 126,
+    "tp": 124,
+    "fn": 119,
+    "fp": 4,
+    "matchedReports": 127,
     "weakOnly": 58,
-    "recall": 50.6,
-    "precision": 96.2,
+    "recall": 51,
+    "precision": 96.9,
     "mustNotReported": 4,
     "mustNotWeak": 16
   },
@@ -201,13 +201,6 @@
       "recall": 57.9
     },
     {
-      "class": "Excessive privileges",
-      "expected": 17,
-      "tp": 10,
-      "weakOnly": 4,
-      "recall": 58.8
-    },
-    {
       "class": "CORS / origin validation",
       "expected": 5,
       "tp": 3,
@@ -227,6 +220,13 @@
       "tp": 10,
       "weakOnly": 4,
       "recall": 62.5
+    },
+    {
+      "class": "Excessive privileges",
+      "expected": 17,
+      "tp": 11,
+      "weakOnly": 4,
+      "recall": 64.7
     },
     {
       "class": "SQL injection",
@@ -1268,13 +1268,13 @@
       "score": {
         "expected": 39,
         "mustNotReport": 23,
-        "tp": 27,
-        "fn": 12,
-        "fp": 1,
-        "matchedReports": 28,
+        "tp": 28,
+        "fn": 11,
+        "fp": 0,
+        "matchedReports": 29,
         "weakOnly": 4,
-        "recall": 69.2,
-        "precision": 96.6,
+        "recall": 71.8,
+        "precision": 100,
         "mustNotReported": 0,
         "mustNotWeak": 2
       },
@@ -1293,6 +1293,7 @@
         "k8s/deployment.yaml:20:CWE-1357/CWE-829",
         "k8s/deployment.yaml:32:CWE-250",
         "k8s/deployment.yaml:33:CWE-250/CWE-269",
+        "k8s/deployment.yaml:56:CWE-250/CWE-668/CWE-552",
         "k8s/rbac.yaml:14:CWE-250/CWE-269",
         "k8s/rbac.yaml:37:CWE-250/CWE-269/CWE-732",
         "k8s/rbac.yaml:51:CWE-284/CWE-306",
@@ -1362,21 +1363,6 @@
           "ruleIds": [
             "k8s-secret-in-env"
           ]
-        },
-        {
-          "key": "k8s/deployment.yaml:56:CWE-250/CWE-668",
-          "file": "k8s/deployment.yaml",
-          "line": 56,
-          "cwe": [
-            "CWE-250",
-            "CWE-668"
-          ],
-          "kind": "finding",
-          "class": "Excessive privileges",
-          "note": "container runtime socket mounted into the pod",
-          "found": false,
-          "weakOnly": false,
-          "ruleIds": []
         },
         {
           "key": "terraform/main.tf:31:CWE-284",
@@ -1468,16 +1454,7 @@
           "ruleIds": []
         }
       ],
-      "falsePositives": [
-        {
-          "file": "k8s/deployment.yaml",
-          "line": 56,
-          "ruleId": "k8s-hostpath-mount",
-          "cwe": "CWE-552",
-          "confidence": "high",
-          "reason": "unannotated"
-        }
-      ]
+      "falsePositives": []
     },
     {
       "name": "java-spring-library",

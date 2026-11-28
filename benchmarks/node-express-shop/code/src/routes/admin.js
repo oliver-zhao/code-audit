@@ -19,7 +19,7 @@ router.post('/import-feed', (req, res) => {
   res.json({ items: doc.find('//item').length });
 });
 
-router.post('/import-feed-strict', (req, res) => {
+router.post('/import-catalog', (req, res) => {
   const doc = libxmljs.parseXml(req.body.xml, { noent: false, nonet: true });
   res.json({ items: doc.find('//item').length });
 });

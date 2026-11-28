@@ -167,7 +167,7 @@ func (s *Server) mirrorClient() *http.Client {
 	}
 }
 
-func (s *Server) strictClient() *http.Client {
+func (s *Server) uploadClient() *http.Client {
 	return &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}},

@@ -10,14 +10,14 @@
 
 #include "config.h"
 
-static SSL_CTX *make_ctx(void)
+static SSL_CTX *make_client_ctx(void)
 {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
     return ctx;
 }
 
-static SSL_CTX *make_ctx_verified(void)
+static SSL_CTX *make_tls_ctx(void)
 {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
@@ -99,15 +99,15 @@ int cleanup_spool(const char *name)
     return system(cmd);
 }
 
-int cleanup_spool_fixed(void)
+int clear_spool_tmp(void)
 {
     return system("rm -rf /var/spool/logd/tmp");
 }
 
 void use_ctx(void)
 {
-    (void)make_ctx;
-    (void)make_ctx_verified;
+    (void)make_client_ctx;
+    (void)make_tls_ctx;
     (void)auth_digest;
     (void)session_key;
     (void)encrypt_batch;

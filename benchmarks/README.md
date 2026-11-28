@@ -89,8 +89,15 @@ paths in `expected.json` are relative to `code/` and the directory names
 
 `node scripts/benchmark.mjs` (after `pnpm build`) scans every project with
 
-    code-audit scan benchmarks/<project>/code --engines builtin --no-ignore-file --no-baseline \
-      --offline --no-external --format json
+    code-audit scan benchmarks/<project>/code --untrusted --engines builtin --no-ignore-file \
+      --no-baseline --offline --no-external --format json
+
+`--untrusted` makes sure that nothing inside a project changes its own score:
+inline `code-audit:ignore` comments, ignore files and baselines are not
+honoured, default-excluded directories are read and path context does not
+lower findings. `benchmark.test.ts` also refuses any `code-audit:ignore`
+comment, `.code-audit-ignore` or `.code-audit-baseline.json` under
+`benchmarks/`.
 
 and compares `findings.json` with `expected.json`:
 
