@@ -646,7 +646,7 @@ describe("MCP trust boundary", () => {
     }
     const start = tools.find((item) => item.name === "audit_start");
     const properties = Object.keys((start?.inputSchema as { properties?: object }).properties ?? {});
-    for (const option of ["untrusted", "failOnExisting", "noIgnoreFile", "includePlaceholders", "profile", "since", "latestLink"]) {
+    for (const option of ["untrusted", "failOnExisting", "noIgnoreFile", "includePlaceholders", "profile", "since", "latestLink", "typosquatTransitive"]) {
       expect(properties, option).toContain(option);
     }
   });
@@ -659,6 +659,23 @@ describe("MCP trust boundary", () => {
     };
     expect(record.args.untrusted).toBe(true);
     expect(record.args.noInlineIgnore).toBe(true);
+  });
+
+  it("passes typosquatTransitive through to the scan", async () => {
+    const root = makeProject("typosquat", {
+      "package.json": JSON.stringify({ name: "app", dependencies: { lodahs: "^1.0.0" } }, null, 2),
+    });
+    const run = await finishedRun(root, { typosquatTransitive: true });
+    const record = JSON.parse(fs.readFileSync(path.join(run.runDir, "run.json"), "utf8")) as {
+      args: { typosquatTransitive?: boolean };
+    };
+    expect(record.args.typosquatTransitive).toBe(true);
+    const findings = JSON.parse(fs.readFileSync(path.join(run.runDir, "findings.json"), "utf8")) as {
+      hotspots: Array<{ ruleId: string; evidence: string }>;
+    };
+    expect(findings.hotspots.filter((h) => h.ruleId === "dep-typosquat").map((h) => h.evidence)).toEqual([
+      "lodahs looks like lodash (distance 1)",
+    ]);
   });
 
   it("neutralises every spelling of the wrapper's delimiters in repository text", async () => {

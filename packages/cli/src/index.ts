@@ -70,6 +70,7 @@ Usage:
                         [--rules <dir>] [--ignore-file <path>] [--no-ignore-file]
                         [--no-inline-ignore] [--include-tests] [--include-dev]
                         [--include-placeholders] [--untrusted]
+                        [--typosquat-transitive]
                         [--baseline <file>] [--no-baseline] [--fail-on-existing]
                         [--since <git-ref> [--diff-lines]] [--ci] [--latest-link]
                         [--allow-sensitive-root]
@@ -166,6 +167,8 @@ Scan options:
   --include-tests        do not lower confidence in test/docs/example/vendored paths
   --include-dev          count dev and optional dependency advisories at full weight
   --include-placeholders report placeholder-looking secrets at normal confidence
+  --typosquat-transitive also compare transitive lockfile dependencies with
+                         popular package names (default: direct ones only)
   --baseline <file>      baseline to compare with (default
                          <path>/.code-audit-baseline.json when present)
   --no-baseline          do not use a baseline
@@ -343,6 +346,7 @@ interface ScanArgs {
   includeDev: boolean;
   includePlaceholders: boolean;
   untrusted: boolean;
+  typosquatTransitive: boolean;
   allowSensitiveRoot: boolean;
   history?: boolean | string;
   strictEvidence: boolean;
@@ -398,6 +402,7 @@ function parseScanArgs(args: string[]): ScanArgs {
   let includeDev = false;
   let includePlaceholders = false;
   let untrusted = false;
+  let typosquatTransitive = false;
   let allowSensitive = false;
   let history: boolean | string | undefined;
   let strictEvidence = false;
@@ -517,6 +522,8 @@ function parseScanArgs(args: string[]): ScanArgs {
       includePlaceholders = true;
     } else if (arg === "--untrusted") {
       untrusted = true;
+    } else if (arg === "--typosquat-transitive") {
+      typosquatTransitive = true;
     } else if (arg === "--allow-sensitive-root") {
       allowSensitive = true;
     } else if (arg === "--history") {
@@ -607,6 +614,7 @@ function parseScanArgs(args: string[]): ScanArgs {
     includeDev,
     includePlaceholders,
     untrusted,
+    typosquatTransitive,
     allowSensitiveRoot: allowSensitive,
     ...(history !== undefined ? { history } : {}),
     strictEvidence,
@@ -673,6 +681,7 @@ async function runScan(args: string[]): Promise<number> {
     includeDev: parsed.includeDev,
     includePlaceholders: parsed.includePlaceholders,
     untrusted: parsed.untrusted,
+    ...(parsed.typosquatTransitive ? { typosquatTransitive: true } : {}),
     ...(parsed.history !== undefined ? { history: parsed.history } : {}),
     ...(parsed.imports.length > 0 ? { imports: parsed.imports } : {}),
     ...(parsed.sbom ? { sbom: parsed.sbom.format } : {}),

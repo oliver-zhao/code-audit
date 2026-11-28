@@ -430,6 +430,11 @@ for every rule file:
 Pair a specific rule with its API-only hotspot through a shared `group`, so
 that one call yields one result. Broad hotspots should exclude test paths.
 
+Two hotspots come from the scanner rather than from a rule file:
+`dep-missing-lockfile` (a manifest without a lockfile) and `dep-typosquat` (a
+dependency name that looks like a popular package; see
+[typosquat.md](typosquat.md)).
+
 After matching, the scan may lower a confidence because of where the file is
 (test, docs, example, vendored or generated path); see
 [reports.md](reports.md#path-context-dev-dependencies-and-placeholder-secrets).

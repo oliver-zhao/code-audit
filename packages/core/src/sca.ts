@@ -280,7 +280,7 @@ const MAX_INCLUDE_DEPTH = 32;
  * include or a sibling manifest). The target must resolve, after following
  * symbolic links, to a regular file inside the root.
  */
-function readJailedFile(
+export function readJailedFile(
   root: string,
   relPath: string,
 ): { rel: string; content: string } | { error: string } {
@@ -2382,6 +2382,12 @@ export interface ScaOptions {
   retryBaseMs?: number;
   /** Lockfile relative paths already covered by an external scanner. */
   skipLockfiles?: string[];
+  /**
+   * Still parse the `skipLockfiles` (without querying OSV.dev for them) and
+   * return their packages in `coveredPackages`, for checks that need every
+   * dependency name (the typosquatting check).
+   */
+  parseSkippedLockfiles?: boolean;
   /** Injectable delay so tests do not wait for real backoff. */
   sleep?: (ms: number) => Promise<void>;
   /** Injectable dependency-file parser (tests); defaults to `parseLockfile`. */
@@ -2449,6 +2455,11 @@ export interface ScaResult {
   unresolvedManifests: string[];
   /** True only when an OSV query or detail request failed (partial failure). */
   degraded: boolean;
+  /**
+   * With `parseSkippedLockfiles`: packages of the lockfiles another scanner
+   * covers. They are not queried and not in `packages`.
+   */
+  coveredPackages?: ScaPackage[];
 }
 
 function truncate(value: string, max = 300): string {
@@ -2815,9 +2826,13 @@ export interface CollectDependenciesOptions {
   skipLockfiles?: string[];
   /** Injectable dependency-file parser (tests); defaults to `parseLockfile`. */
   parseLockfile?: typeof parseLockfile;
+  /** Also parse the `skipLockfiles` and return their packages in `coveredPackages`. */
+  parseSkippedLockfiles?: boolean;
 }
 
 export interface CollectedDependencies {
+  /** Packages of the `skipLockfiles` (with `parseSkippedLockfiles`; names only, no warnings). */
+  coveredPackages: ScaPackage[];
   /** One entry per (file, ecosystem, name, version). */
   packages: ScaPackage[];
   warnings: string[];
@@ -2889,6 +2904,7 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   const nugetLocks = nugetLockStates(options.root, options.inventory, nugetCache);
 
   const incomplete: CollectedDependencies["incomplete"] = [];
+  const coveredPackages: ScaPackage[] = [];
   const incompleteFiles = new Set<string>();
   const markIncomplete = (file: string, reason: string): void => {
     if (incompleteFiles.has(file) || incomplete.length >= 1000) return;
@@ -2930,7 +2946,8 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   for (const lockfile of dependencyFiles) {
     if (seenFiles.has(lockfile.relPath)) continue;
     seenFiles.add(lockfile.relPath);
-    if (skipLockfiles.has(lockfile.relPath)) continue;
+    const covered = skipLockfiles.has(lockfile.relPath);
+    if (covered && options.parseSkippedLockfiles !== true) continue;
     const base = path.basename(lockfile.relPath);
     if (base === "go.sum") continue;
     // Directory.Build.props and friends are read through the projects.
@@ -2940,10 +2957,12 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
     try {
       content = fs.readFileSync(abs, "utf8");
     } catch (error) {
-      warnings.push(
-        `${lockfile.relPath}: cannot read lockfile (${error instanceof Error ? error.message : String(error)})`,
-      );
-      markIncomplete(lockfile.relPath, "could not be read");
+      if (!covered) {
+        warnings.push(
+          `${lockfile.relPath}: cannot read lockfile (${error instanceof Error ? error.message : String(error)})`,
+        );
+        markIncomplete(lockfile.relPath, "could not be read");
+      }
       continue;
     }
     // One hostile or broken dependency file must never abort the scan: any
@@ -2951,24 +2970,36 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
     let parsed: ParsedDependencies;
     try {
       const manifest = readSiblingManifest(options.root, lockfile.relPath, manifestPaths);
-      if (manifest?.warning && !seenWarnings.has(manifest.warning)) {
+      if (manifest?.warning && !covered && !seenWarnings.has(manifest.warning)) {
         seenWarnings.add(manifest.warning);
         warnings.push(manifest.warning);
       }
       parsed = (options.parseLockfile ?? parseLockfile)(lockfile.relPath, content, {
         root: options.root,
         directNames: manifest,
-        visitedRequirements,
+        // A covered file must not mark an `-r` include as read for the
+        // files that are queried.
+        visitedRequirements: covered ? new Set<string>() : visitedRequirements,
         nugetCache,
         nugetLocks,
       });
     } catch (error) {
+      if (covered) continue;
       warnings.push(
         `${lockfile.relPath}: dependency file could not be parsed and was skipped (${
           error instanceof Error ? error.message : String(error)
         })`,
       );
       markIncomplete(lockfile.relPath, "could not be parsed");
+      continue;
+    }
+    if (covered) {
+      // Names only (another scanner reports the advisories): same caps, no
+      // warnings, since that scanner reads the file itself.
+      for (const pkg of parsed.packages) {
+        if (coveredPackages.length >= MAX_DEPENDENCIES_PER_SCAN) break;
+        coveredPackages.push(pkg);
+      }
       continue;
     }
     if (base === "pom.xml") {
@@ -3025,7 +3056,7 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   const unresolvedManifests = warnings.filter((warning) =>
     warning.includes("unresolved transitive dependencies"),
   );
-  return { packages: uniquePackages, warnings, unresolvedManifests, incomplete };
+  return { packages: uniquePackages, warnings, unresolvedManifests, incomplete, coveredPackages };
 }
 
 export async function runSca(options: ScaOptions): Promise<ScaResult> {
@@ -3037,6 +3068,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   // Git and remote-tarball sources are not registry packages: not queried.
   const queryPackages = pushUnique(uniquePackages.filter((pkg) => pkg.sourceUrl === undefined));
   const unresolvedManifests = collected.unresolvedManifests;
+  const coveredPackages = collected.coveredPackages;
 
   if (uniquePackages.length === 0) {
     return {
@@ -3047,6 +3079,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       vulnIds: [],
       unresolvedManifests,
       degraded: false,
+      ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
     };
   }
 
@@ -3062,6 +3095,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       vulnIds: [],
       unresolvedManifests,
       degraded: false,
+      ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
     };
   }
 
@@ -3196,5 +3230,6 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
     vulnIds,
     unresolvedManifests,
     degraded,
+    ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
   };
 }

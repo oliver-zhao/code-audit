@@ -604,6 +604,7 @@ guarantees are in [docs/security-model.md](docs/security-model.md).
 | `--vex-max-age <days>` | 365 | Warn about VEX statements older than this (0: never). |
 | `--trivy-terraform` | off | Also run Trivy's Terraform scanner (it downloads remote modules named in the scanned files). Refused with `--offline`, `--profile quick`, `--untrusted`. |
 | `--verify-secrets` | off | Let TruffleHog check found secrets with their providers (sends each secret to the provider). CLI only; refused with `--offline`, `--profile quick`, `--untrusted` and over MCP. |
+| `--typosquat-transitive` | off | Typosquatting check (`dep-typosquat`, offline, bundled list of popular npm, PyPI, crates.io, NuGet, Go and Maven names): also compare the transitive dependencies of lockfiles, not only the direct ones. See [docs/typosquat.md](docs/typosquat.md). |
 | `--diff-lines` | off | With `--since`: report only findings on lines added or changed since the ref (dependency and secret findings are kept per file; a file with unusual line breaks counts as changed in full). |
 | `--history[=<range>]` | off | Also scan the git history for secrets with Gitleaks, in an isolated clone (all refs, or `<ref>`, `<ref>..<ref>`, `<ref>...<ref>`). A shallow clone is scanned only partially: fetch the full history first (`fetch-depth: 0` in GitHub Actions). || `--ci` | off | CI output (annotations, Markdown summary). |
 | `--latest-link` | off | Also copy the reports to `<out>/latest/`. |

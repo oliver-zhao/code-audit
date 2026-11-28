@@ -829,6 +829,7 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     includePlaceholders: args.includePlaceholders === true,
     noIgnoreFile: args.noIgnoreFile === true,
     untrusted: args.untrusted === true,
+    ...(args.typosquatTransitive === true ? { typosquatTransitive: true } : {}),
     profile: args.profile === "quick" ? "quick" : "standard",
     since: typeof args.since === "string" && args.since.trim() ? args.since : undefined,
     diffLines: args.diffLines === true,
@@ -1435,6 +1436,12 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .optional()
           .describe(
             "Audit a repository that is not trusted: nothing the repository contains may lower the result. Implies noIgnoreFile, noBaseline, noInlineIgnore, includeTests, includeDev and includePlaceholders, and scans default-excluded directories.",
+          ),
+        typosquatTransitive: z
+          .boolean()
+          .optional()
+          .describe(
+            "Typosquatting check (dep-typosquat hotspots): also compare the transitive dependencies of lockfiles with popular package names, not only the direct ones.",
           ),
         profile: z
           .enum(["quick", "standard"])

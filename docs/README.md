@@ -12,6 +12,7 @@ Current for this version of the code.
 | [mcp.md](mcp.md) | The MCP server: tools, arguments, result shapes. |
 | [sbom-licenses.md](sbom-licenses.md) | `code-audit sbom` / `scan --sbom`: CycloneDX 1.6 and SPDX 2.3 SBOMs; the dependency license policy and its findings. |
 | [vex.md](vex.md) | VEX (OpenVEX v0.2.0, CycloneDX VEX): sources, matching, effect on dependency findings, limits. |
+| [typosquat.md](typosquat.md) | The typosquatting check (`dep-typosquat`): what is compared, matching, the popular-packages list and its sources, limits. |
 | [sarif-import.md](sarif-import.md) | `code-audit import` / `scan --import`: SARIF of other scanners as findings, mapping, limits, dedupe. |
 | [skill-scan.md](skill-scan.md) | `code-audit skill`: vetting a skill or plugin before install, verdicts, archive and git handling. |
 | [engines.md](engines.md) | Optional external engines; Trivy (misconfigurations and licenses): flags, offline and untrusted behaviour, dedupe with the built-in IaC rules. |

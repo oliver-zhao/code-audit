@@ -1,0 +1,10 @@
+{
+  "name": "typosquat-demo",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "lodahs": "^4.17.21",
+    "expresss": "^4.19.2",
+    "@typesx/node": "^20.0.0"
+  }
+}
