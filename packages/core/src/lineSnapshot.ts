@@ -178,7 +178,7 @@ export function buildLineSnapshot(
   const files: Record<string, LineSnapshotFile> = Object.create(null) as Record<string, LineSnapshotFile>;
   const wanted = new Set<string>();
   for (const record of records) {
-    if (record.category === "sca" || record.provenance.engine === "gitleaks-history") continue;
+    if (record.category === "sca" || record.category === "license" || record.provenance.engine === "gitleaks-history") continue;
     if (!record.file || path.isAbsolute(record.file) || record.file.split("/").includes("..")) continue;
     wanted.add(record.file);
   }

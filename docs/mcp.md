@@ -157,6 +157,9 @@ Starts a scan in the background and returns immediately.
 | `since` | string | none | Only findings in files changed since this git ref (`--since`). |
 | `diffLines` | boolean | false | With `since`: only findings on lines added or changed since the ref (`--diff-lines`); dependency and secret findings are kept per file. Refused (`INVALID_ARGUMENT`) without `since`. |
 | `latestLink` | boolean | false | Also copy the reports to `<root>/.audit/latest/` (`--latest-link`). |
+| `sbom` | `cyclonedx` \| `spdx` | none | Also write a software bill of materials of the parsed dependencies into the run: `sbom.cdx.json` (CycloneDX 1.6) or `sbom.spdx.json` (SPDX 2.3) (`--sbom`). See [sbom-licenses.md](sbom-licenses.md). |
+| `licenseFromInstalled` | boolean | false | Also read licenses from installed dependencies inside the root (`--license-from-installed`). |
+| `failOnLicense` | boolean | false | License policy findings count toward the exit code (`--fail-on-license`). The policy is the repository's `.code-audit-license.yml` (never read with `untrusted`). |
 | `history` | boolean \| string | none | Also scan the git history for secrets with Gitleaks (`--history[=<range>]`): `true` for every commit reachable from any ref, or a range `<ref>`, `<ref>..<ref>`, `<ref>...<ref>` (refs of `[A-Za-z0-9._/-]`, not starting with `-`; anything else is refused before the run starts). Skipped, not an error, when gitleaks is not installed. A shallow clone gives a `partial` history scan: fetch the full history first (`fetch-depth: 0` in GitHub Actions). See [security-model.md](security-model.md#git-history-scan---history). |
 | `strict_evidence` | boolean | false | Every `audit_verdict` of this run requires structured evidence (see [`audit_verdict`](#audit_verdict)). Stored in the run's `verdicts.json`; a later call cannot turn it off. No CLI flag. |
 | `import` | list of strings | none | SARIF 2.1.0 files of other scanners whose results are imported into the run (`--import`; at most 20). Every path must resolve inside the audit root, symbolic links followed (`PATH_OUTSIDE_ROOT` otherwise); a missing or oversized file is refused before the run starts (`SARIF_NOT_FOUND`, `SARIF_TOO_LARGE`), a file that is not SARIF makes the run fail with its code. There is no separate import tool. See [sarif-import.md](sarif-import.md). |
@@ -714,7 +717,7 @@ Renders the report with the current verdicts.
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `format` | `summary` \| `md` \| `json` \| `sarif` | Default `summary`. |
+| `format` | `summary` \| `md` \| `json` \| `sarif` \| `sbom` | Default `summary`. `sbom`: see below. |
 | `blind` | boolean | Only with `summary` (other formats are refused with `BLIND_FORMAT`): the summary without dismissals, review progress, reviewer labels and `triage`, with the headline counts as the scan left them. An independent reviewer should not call `audit_report` at all. |
 
 `summary` writes nothing and returns the review counts plus, in `text`, the
@@ -722,6 +725,14 @@ same JSON document as `audit_status`. `md`, `json` and `sarif` write that
 file into the run directory, refresh the other derived files from the same
 state, and return the text (cut to fit the response cap, with
 `truncated: true`; read the file at `path` for the whole report).
+
+`sbom` writes nothing and returns `path` (the run's `sbom.cdx.json`, or
+`sbom.spdx.json`), `files` (every SBOM file of the run with its size) and, in
+`text`, the run's `dependencies` block (package counts, license summary,
+policy, license finding counts) inside the untrusted-content markers
+(`untrusted_content: true`: license names come from the repository). The
+SBOM document itself is not returned; read it from `path`. A run scanned
+without `sbom` is refused with `SBOM_NOT_FOUND`.
 
 ```json
 {

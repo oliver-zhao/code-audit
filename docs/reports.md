@@ -19,6 +19,7 @@ A scan writes a run directory, `<project>/.audit/<run-id>/` by default or
 | `run.json` | Options, thresholds, counts and warnings of the run. |
 | `state.json` | Phase and progress (used by `status` and the MCP server while a scan runs). |
 | `lines.json` | A salted hash of every line of each file a finding or hotspot is reported in (no source text), for `verify-fix` (see [Fix verification](#fix-verification)). |
+| `sbom.cdx.json` / `sbom.spdx.json` | Software bill of materials of the parsed dependencies, with `--sbom cyclonedx` / `--sbom spdx` (see [sbom-licenses.md](sbom-licenses.md)). |
 | `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`; `verify-fix` appends its results to `verdicts.json` (`fixes`). |
 
 `<project>/.audit/index.json` lists the runs of a project. With
@@ -37,6 +38,7 @@ summary, MCP `audit_status` / `audit_report` and `run.summary` in
 | **Low-confidence candidates** | Active findings below `--min-confidence`. Listed in their own section, never part of the headline and never in the exit code at that threshold. |
 | **Hotspots** | Uses of dangerous APIs with no visible attacker input: a reading list for the reviewer. Never counted. |
 | **Suppressed / false positive** | Excluded from all of the above; both are always listed in the report: "Suppressed findings" and "Dismissed by review". |
+| **License policy findings** | `license-denied` / `license-review` / `license-unknown` (category `license`, see [sbom-licenses.md](sbom-licenses.md)). Never part of any number above; `summary.licenses` counts them, and they count toward the exit code only with `--fail-on-license`. Listed under "Dependencies and licenses". |
 
 - **Dependencies** are counted twice on purpose: as *advisories* (one finding per
   advisory per lockfile entry) and as *vulnerable packages* (distinct

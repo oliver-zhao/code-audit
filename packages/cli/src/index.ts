@@ -32,6 +32,11 @@ import {
   type Severity,
   initRunVerdicts,
   importIntoRun,
+  generateSbom,
+  writeFileAtomicNoFollow,
+  SBOM_FORMATS,
+  SBOM_RUN_FILE,
+  type SbomFormat,
 } from "@code-audit/core";
 import { runMcpServer } from "@code-audit/mcp";
 import fs from "node:fs";
@@ -68,6 +73,10 @@ Usage:
                         [--allow-sensitive-root]
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
                         [--import <sarif-file>]...
+                        [--sbom cyclonedx|spdx[=<file>]] [--license-policy <file>]
+                        [--license-from-installed] [--fail-on-license]
+  code-audit sbom <path> [--format cyclonedx|spdx] [--output <file>]
+                        [--license-from-installed] [--allow-sensitive-root]
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
                         [--tool-name <name>] [--max-sarif-mib <n>] [--json]
                         without --into: [--out <dir>] [--format md,json,sarif]
@@ -177,6 +186,19 @@ Scan options:
   --import <sarif-file>  also import the results of another scanner's SARIF 2.1.0
                          file (repeatable; at most 20 files, 64 MiB each and
                          50000 results); see docs/sarif-import.md
+  --sbom <fmt>[=<file>]  also write a software bill of materials of the parsed
+                         dependencies into the run (sbom.cdx.json for cyclonedx,
+                         CycloneDX 1.6; sbom.spdx.json for spdx, SPDX 2.3) and,
+                         with =<file>, a copy to <file>
+  --license-policy <file> license policy (allow/deny/review lists; default
+                         <path>/.code-audit-license.yml, never read with
+                         --untrusted); violations are license-denied /
+                         license-review / license-unknown findings, outside the
+                         security counts; see docs/sbom-licenses.md
+  --license-from-installed  also read licenses from installed dependencies
+                         (node_modules/*/package.json, .venv site-packages)
+  --fail-on-license      license findings count toward the exit code (same
+                         --fail-on and --min-confidence thresholds)
   --profile <name>       standard (default): every installed engine, OSV.dev lookups;
                          quick: built-in engines only, no network (same as
                          --no-external --offline; --engines still applies)
@@ -289,6 +311,23 @@ interface ScanArgs {
   history?: boolean | string;
   strictEvidence: boolean;
   imports: string[];
+  sbom?: { format: SbomFormat; file?: string };
+  licensePolicy?: string;
+  licenseFromInstalled: boolean;
+  failOnLicense: boolean;
+}
+
+/** `cyclonedx`, `spdx`, `cyclonedx=<file>` or `spdx=<file>`. */
+function parseSbomValue(value: string): { format: SbomFormat; file?: string } {
+  const equals = value.indexOf("=");
+  const format = (equals >= 0 ? value.slice(0, equals) : value).trim().toLowerCase();
+  if (!SBOM_FORMATS.includes(format as SbomFormat)) {
+    throw new CliError(`--sbom supports ${SBOM_FORMATS.join("|")}[=<file>], received ${value}`);
+  }
+  if (equals < 0) return { format: format as SbomFormat };
+  const file = value.slice(equals + 1);
+  if (!file) throw new CliError("--sbom <format>=<file> needs a file name");
+  return { format: format as SbomFormat, file };
 }
 
 function parseScanArgs(args: string[]): ScanArgs {
@@ -320,6 +359,10 @@ function parseScanArgs(args: string[]): ScanArgs {
   let history: boolean | string | undefined;
   let strictEvidence = false;
   const imports: string[] = [];
+  let sbom: { format: SbomFormat; file?: string } | undefined;
+  let licensePolicy: string | undefined;
+  let licenseFromInstalled = false;
+  let failOnLicense = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
@@ -439,6 +482,18 @@ function parseScanArgs(args: string[]): ScanArgs {
     } else if (arg === "--import") {
       imports.push(takeValue(args, index + 1, arg));
       index += 1;
+    } else if (arg === "--sbom") {
+      sbom = parseSbomValue(takeValue(args, index + 1, arg));
+      index += 1;
+    } else if (arg.startsWith("--sbom=")) {
+      sbom = parseSbomValue(arg.slice("--sbom=".length));
+    } else if (arg === "--license-policy") {
+      licensePolicy = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--license-from-installed") {
+      licenseFromInstalled = true;
+    } else if (arg === "--fail-on-license") {
+      failOnLicense = true;
     } else if (arg.startsWith("-")) {
       throw new CliError(`unknown argument: ${arg}`);
     } else if (!root) {
@@ -481,6 +536,10 @@ function parseScanArgs(args: string[]): ScanArgs {
     ...(history !== undefined ? { history } : {}),
     strictEvidence,
     imports,
+    ...(sbom ? { sbom } : {}),
+    ...(licensePolicy !== undefined ? { licensePolicy } : {}),
+    licenseFromInstalled,
+    failOnLicense,
   };
 }
 
@@ -527,7 +586,16 @@ async function runScan(args: string[]): Promise<number> {
     untrusted: parsed.untrusted,
     ...(parsed.history !== undefined ? { history: parsed.history } : {}),
     ...(parsed.imports.length > 0 ? { imports: parsed.imports } : {}),
+    ...(parsed.sbom ? { sbom: parsed.sbom.format } : {}),
+    ...(parsed.licensePolicy !== undefined ? { licensePolicy: parsed.licensePolicy } : {}),
+    ...(parsed.licenseFromInstalled ? { licenseFromInstalled: true } : {}),
+    ...(parsed.failOnLicense ? { failOnLicense: true } : {}),
   });
+  // `--sbom <format>=<file>`: a copy of the run's SBOM at the path named.
+  if (parsed.sbom?.file) {
+    const text = fs.readFileSync(path.join(result.runDir, SBOM_RUN_FILE[parsed.sbom.format]), "utf8");
+    writeFileAtomicNoFollow(path.resolve(parsed.sbom.file), text);
+  }
   // Every later verdict of this run needs structured evidence.
   if (parsed.strictEvidence) initRunVerdicts(result.runDir, result.runId, { strictEvidence: true });
 
@@ -599,6 +667,13 @@ async function runScan(args: string[]): Promise<number> {
         // Headline, low-confidence candidates, hotspots, suppressed (never
         // hidden) and the line that explains the exit code.
         ...renderSummaryText(summary),
+        ...(parsed.sbom
+          ? [
+              `SBOM: ${path.join(result.runDir, SBOM_RUN_FILE[parsed.sbom.format])}${
+                parsed.sbom.file ? ` (copy: ${path.resolve(parsed.sbom.file)})` : ""
+              }`,
+            ]
+          : []),
         `Duration: ${result.durationMs} ms`,
         `Report directory: ${result.runDir}`,
         "",
@@ -617,6 +692,62 @@ async function runScan(args: string[]): Promise<number> {
   // Active, severity >= --fail-on, confidence >= --min-confidence, and new
   // when a baseline is active: the number every report prints.
   return summary.exitCode.code;
+}
+
+/** `code-audit sbom <path> [--format cyclonedx|spdx] [--output <file>]`. */
+function runSbom(args: string[]): number {
+  let root: string | undefined;
+  let format: SbomFormat = "cyclonedx";
+  let output: string | undefined;
+  let licenseFromInstalled = false;
+  let allowSensitive = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--format") {
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      if (!SBOM_FORMATS.includes(value as SbomFormat)) {
+        throw new CliError(`sbom --format supports ${SBOM_FORMATS.join("|")}, received ${value}`);
+      }
+      format = value as SbomFormat;
+    } else if (arg === "--output" || arg === "-o") {
+      output = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--license-from-installed") {
+      licenseFromInstalled = true;
+    } else if (arg === "--allow-sensitive-root") {
+      allowSensitive = true;
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`unknown argument: ${arg}`);
+    } else if (!root) {
+      root = arg;
+    } else {
+      throw new CliError(`unexpected positional argument: ${arg}`);
+    }
+  }
+  if (!root) throw new CliError("sbom requires a target path");
+  if (allowSensitive) allowSensitiveRoot(root);
+  const result = generateSbom({ root, format, licenseFromInstalled });
+  for (const warning of result.warnings.slice(0, 20)) {
+    process.stderr.write(`warning: ${singleLine(warning)}\n`);
+  }
+  if (result.warnings.length > 20) {
+    process.stderr.write(`warning: ${result.warnings.length - 20} more warnings\n`);
+  }
+  if (output) {
+    const written = writeFileAtomicNoFollow(path.resolve(output), result.text);
+    process.stderr.write(
+      `code-audit sbom: ${result.summary.components} packages (${result.summary.licenses.declared} with a license) written to ${written}\n`,
+    );
+  } else {
+    process.stdout.write(result.text);
+  }
+  return 0;
+}
+
+function singleLine(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 500);
 }
 
 /** `code-audit import <sarif-file>... [--into <run>]`. */
@@ -1360,6 +1491,10 @@ async function main(): Promise<void> {
     }
     if (command === "scan") {
       process.exitCode = await runScan(argv.slice(1));
+      return;
+    }
+    if (command === "sbom") {
+      process.exitCode = runSbom(argv.slice(1));
       return;
     }
     if (command === "import") {

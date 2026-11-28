@@ -61,6 +61,11 @@ export interface ScaPackage {
    * Directory.Build.props): the first project that uses it.
    */
   via?: string;
+  /**
+   * License as the lockfile states it (package-lock.json `license`), when the
+   * format records one. See licenses.ts.
+   */
+  license?: string;
 }
 
 export interface ParsedDependencies {
@@ -215,6 +220,28 @@ function pushUnique(packages: ScaPackage[]): ScaPackage[] {
   return result;
 }
 
+/**
+ * Scope of a package-lock entry: npm marks packages only needed for
+ * development `dev`, optional ones `optional`, and ones that are both
+ * reachable only through dev and optional edges `devOptional` (taken as
+ * optional, the weaker lowering). Every other entry is a production package.
+ */
+function npmLockScope(entry: Record<string, unknown>): DependencyScope {
+  if (entry.dev === true) return "dev";
+  if (entry.optional === true || entry.devOptional === true) return "optional";
+  return "runtime";
+}
+
+/** The `license` of a package-lock entry: a string, or the legacy `{ type }` object. */
+function lockfileLicense(value: unknown): string | undefined {
+  if (typeof value === "string") return value.trim() ? value.slice(0, 1024) : undefined;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const type = (value as { type?: unknown }).type;
+    if (typeof type === "string" && type.trim()) return type.slice(0, 1024);
+  }
+  return undefined;
+}
+
 export function parsePackageLock(
   content: string,
   file: string,
@@ -248,6 +275,8 @@ export function parsePackageLock(
       const name = markerIndex >= 0 ? key.slice(markerIndex + marker.length) : key;
       if (!name) continue;
       const direct = key === `node_modules/${name}`;
+      const license = lockfileLicense(entry.license);
+      const scope = npmLockScope(entry);
       packages.push({
         name,
         version,
@@ -256,6 +285,9 @@ export function parsePackageLock(
         line: findLine(content, `"${key}"`),
         manager: "npm",
         direct,
+        scope,
+        ...(scope === "dev" ? { dev: true } : {}),
+        ...(license ? { license } : {}),
       });
     }
   }
@@ -266,6 +298,7 @@ export function parsePackageLock(
         if (!value || typeof value !== "object") continue;
         const entry = value as Record<string, unknown>;
         if (typeof entry.version === "string") {
+          const scope = npmLockScope(entry);
           packages.push({
             name,
             version: entry.version,
@@ -274,6 +307,8 @@ export function parsePackageLock(
             line: findLine(content, `"${name}"`),
             manager: "npm",
             direct,
+            scope,
+            ...(scope === "dev" ? { dev: true } : {}),
           });
         }
         if (entry.dependencies && typeof entry.dependencies === "object") {
@@ -2918,9 +2953,29 @@ export function buildScaFinding(input: {
   return createFinding(init);
 }
 
-export async function runSca(options: ScaOptions): Promise<ScaResult> {
+export interface CollectDependenciesOptions {
+  root: string;
+  inventory: InventoryResult;
+  /** Lockfile relative paths already covered by an external scanner. */
+  skipLockfiles?: string[];
+  /** Injectable dependency-file parser (tests); defaults to `parseLockfile`. */
+  parseLockfile?: typeof parseLockfile;
+}
+
+export interface CollectedDependencies {
+  /** One entry per (file, ecosystem, name, version). */
+  packages: ScaPackage[];
+  warnings: string[];
+  unresolvedManifests: string[];
+}
+
+/**
+ * Parse every dependency file of the inventory (the same parsers, caps and
+ * warnings as the dependency audit), without querying anything. Used by the
+ * advisory check, the SBOM and the license policy.
+ */
+export function collectDependencies(options: CollectDependenciesOptions): CollectedDependencies {
   const warnings = manifestHygieneWarnings(options.inventory);
-  const findings: Finding[] = [];
   const packages: ScaPackage[] = [];
   const skipLockfiles = new Set(options.skipLockfiles ?? []);
   const visitedRequirements = new Set<string>();
@@ -3006,13 +3061,22 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   }
 
   // Every (file, package, version) occurrence is kept so that each lockfile
-  // pinning a vulnerable release gets its own finding; OSV is queried once
-  // per distinct (ecosystem, name, version).
+  // pinning a vulnerable release gets its own finding.
   const uniquePackages = uniqueOccurrences(packages);
-  const queryPackages = pushUnique(uniquePackages);
   const unresolvedManifests = warnings.filter((warning) =>
     warning.includes("unresolved transitive dependencies"),
   );
+  return { packages: uniquePackages, warnings, unresolvedManifests };
+}
+
+export async function runSca(options: ScaOptions): Promise<ScaResult> {
+  const findings: Finding[] = [];
+  const collected = collectDependencies(options);
+  const warnings = collected.warnings;
+  const uniquePackages = collected.packages;
+  // OSV is queried once per distinct (ecosystem, name, version).
+  const queryPackages = pushUnique(uniquePackages);
+  const unresolvedManifests = collected.unresolvedManifests;
 
   if (uniquePackages.length === 0) {
     return {

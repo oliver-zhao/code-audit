@@ -72,6 +72,8 @@ export const FindingCategorySchema = z.enum([
   "secrets",
   "sca",
   "config",
+  // Dependency license policy (licenses.ts): never part of the security counts.
+  "license",
 ]);
 export type FindingCategory = z.infer<typeof FindingCategorySchema>;
 

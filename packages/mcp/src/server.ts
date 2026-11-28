@@ -32,6 +32,7 @@ import {
   isInsideCanonical,
   registerRunIndex,
   renderRunReport,
+  runSbomInfo,
   resolveInside,
   resolveWithinBase,
   runStatus,
@@ -763,6 +764,9 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     ...(history !== undefined ? { history } : {}),
     // Read again inside the root when the scan opens them (no swap to a link).
     ...(imports.length > 0 ? { imports, importsInsideRoot: true } : {}),
+    ...(args.sbom === "cyclonedx" || args.sbom === "spdx" ? { sbom: args.sbom } : {}),
+    ...(args.licenseFromInstalled === true ? { licenseFromInstalled: true } : {}),
+    ...(args.failOnLicense === true ? { failOnLicense: true } : {}),
   })
     .then((result) => {
       trackedRuns.set(runId, {
@@ -1112,10 +1116,45 @@ function addFindingTool(base: ServerBase, args: Record<string, unknown>): unknow
   );
 }
 
+/**
+ * `audit_report` format `sbom`: where the run's SBOM file is and the
+ * dependency and license summary, never the document itself (it can be
+ * large; read it from the path).
+ */
+function sbomReport(base: ServerBase, runId: string, args: Record<string, unknown>): unknown {
+  const info = runSbomInfo(runId, lookupOptions(base, runId, args));
+  if (info.files.length === 0) {
+    throw new ToolError(
+      "this run has no SBOM: start a scan with audit_start sbom \"cyclonedx\" or \"spdx\" (CLI: code-audit scan --sbom cyclonedx, or code-audit sbom <dir>)",
+      "SBOM_NOT_FOUND",
+    );
+  }
+  return {
+    run_id: info.runId,
+    run_dir: info.runDir,
+    format: "sbom",
+    path: (info.files[0] as { path: string }).path,
+    files: info.files,
+    // License names in the summary come from the audited repository.
+    untrusted_content: true,
+    note: TRUSTED_NOTE,
+    text: wrapContent(JSON.stringify({ dependencies: info.dependencies })),
+  };
+}
+
 function reportTool(base: ServerBase, args: Record<string, unknown>): unknown {
   const runId = String(args.run_id ?? "");
   const formatValue =
     typeof args.format === "string" ? args.format : "summary";
+  if (formatValue === "sbom") {
+    if (args.blind === true) {
+      throw new ToolError(
+        "blind mode renders only format summary: md, json and sarif carry every verdict. An independent reviewer does not call audit_report",
+        "BLIND_FORMAT",
+      );
+    }
+    return sbomReport(base, runId, args);
+  }
   const allowed: ReportOutputFormat[] = ["md", "json", "sarif", "summary"];
   if (!allowed.includes(formatValue as ReportOutputFormat)) {
     throw new Error(`format must be one of ${allowed.join(", ")}`);
@@ -1322,6 +1361,20 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .boolean()
           .optional()
           .describe("Also copy the report files to <root>/.audit/latest/."),
+        sbom: z
+          .enum(["cyclonedx", "spdx"])
+          .optional()
+          .describe(
+            "Also write a software bill of materials of the parsed dependencies into the run (sbom.cdx.json, CycloneDX 1.6, or sbom.spdx.json, SPDX 2.3); audit_report format sbom returns its path. The repository's .code-audit-license.yml (never with untrusted) adds license-denied / license-review / license-unknown findings, which are kept out of the security counts.",
+          ),
+        licenseFromInstalled: z
+          .boolean()
+          .optional()
+          .describe("Also read licenses from installed dependencies inside the root (node_modules/*/package.json, .venv site-packages)."),
+        failOnLicense: z
+          .boolean()
+          .optional()
+          .describe("License policy findings count toward the exit code (same failOn and minConfidence thresholds)."),
         history: z
           .union([z.boolean(), z.string()])
           .optional()
@@ -1588,9 +1641,9 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
       inputSchema: {
         ...runIdShape,
         format: z
-          .enum(["md", "json", "sarif", "summary"])
+          .enum(["md", "json", "sarif", "summary", "sbom"])
           .optional()
-          .describe("summary returns review counts and the counting summary (same numbers as audit_status and the report cover); md/json/sarif write files."),
+          .describe("summary returns review counts and the counting summary (same numbers as audit_status and the report cover); md/json/sarif write files; sbom returns the path of the run's SBOM (audit_start sbom) and the dependency and license summary, not the document."),
         blind: z
           .boolean()
           .optional()
