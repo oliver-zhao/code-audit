@@ -1,0 +1,372 @@
+{
+  "project": "node-express-shop",
+  "language": "javascript",
+  "framework": "Express",
+  "description": "Shop API: orders, products, accounts, admin tools.",
+  "findings": [
+    {
+      "file": "src/lib/auth.js",
+      "line": 24,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "hard-coded admin token",
+      "snippet": "return req.headers['x-admin-token'] === 'shop-admin-7731';"
+    },
+    {
+      "file": "src/lib/db.js",
+      "line": 21,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "status concatenated into SQL",
+      "snippet": "const sql = \"SELECT id, total, status FROM orders WHERE customer_id = $1 AND sta"
+    },
+    {
+      "file": "src/lib/db.js",
+      "line": 39,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "template literal builds SQL from a request value",
+      "snippet": "const result = await pool.query(`SELECT id, name FROM products WHERE category = "
+    },
+    {
+      "file": "src/lib/db.js",
+      "line": 45,
+      "cwe": "CWE-943",
+      "kind": "finding",
+      "note": "request value inside a $where JavaScript expression",
+      "snippet": "return col.find({ productId: filter.productId, $where: `this.rating >= ${filter."
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 33,
+      "cwe": "CWE-347",
+      "kind": "finding",
+      "note": "jwt.decode trusts an unverified token for identity",
+      "snippet": "const payload = jwt.decode(req.headers['x-legacy-token']);"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 45,
+      "cwe": "CWE-338",
+      "kind": "finding",
+      "note": "password reset code from Math.random",
+      "snippet": "const code = Math.random().toString(36).slice(2, 10);"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 51,
+      "cwe": [
+        "CWE-327",
+        "CWE-916",
+        "CWE-328"
+      ],
+      "kind": "finding",
+      "note": "MD5 for password comparison",
+      "snippet": "const md5 = crypto.createHash('md5').update(req.body.password).digest('hex');"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 63,
+      "cwe": [
+        "CWE-1321",
+        "CWE-915"
+      ],
+      "kind": "finding",
+      "note": "recursive merge of request JSON allows __proto__ pollution",
+      "snippet": "merge(profile, req.body);"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 18,
+      "cwe": "CWE-611",
+      "kind": "finding",
+      "note": "entity substitution enabled on uploaded XML",
+      "snippet": "const doc = libxmljs.parseXml(req.body.xml, { noent: true });"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 28,
+      "cwe": "CWE-502",
+      "kind": "finding",
+      "note": "node-serialize on request data runs embedded functions",
+      "snippet": "const cart = serialize.unserialize(req.body.state);"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 39,
+      "cwe": "CWE-94",
+      "kind": "finding",
+      "note": "admin-supplied text run in a vm context, which is not a sandbox",
+      "snippet": "const result = vm.runInContext(req.body.rule, context);"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 50,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "any file path from the query string",
+      "snippet": "fs.readFile(req.query.path, 'utf8', (err, text) => {"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 63,
+      "cwe": [
+        "CWE-1333",
+        "CWE-400"
+      ],
+      "kind": "finding",
+      "note": "user-controlled regular expression",
+      "snippet": "const pattern = new RegExp(req.query.match);"
+    },
+    {
+      "file": "src/routes/orders.js",
+      "line": 35,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "query value joined into the file path",
+      "snippet": "res.sendFile(file);",
+      "lines": [
+        34
+      ]
+    },
+    {
+      "file": "src/routes/orders.js",
+      "line": 45,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "request values in a shell command line",
+      "snippet": "exec(`label-printer --carrier ${carrier} --order ${req.params.id}`, (err, stdout"
+    },
+    {
+      "file": "src/routes/orders.js",
+      "line": 61,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "route parameter used as a directory name",
+      "snippet": "fs.writeFile(target, req.body.text, (err) => {",
+      "lines": [
+        60
+      ]
+    },
+    {
+      "file": "src/routes/orders.js",
+      "line": 68,
+      "cwe": "CWE-601",
+      "kind": "finding",
+      "note": "redirect to a URL from the query string",
+      "snippet": "res.redirect(req.query.carrierUrl);"
+    },
+    {
+      "file": "src/routes/products.js",
+      "line": 44,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "query value written into HTML",
+      "snippet": "res.send('<div class=\"widget\"><h2>' + title + '</h2></div>');"
+    },
+    {
+      "file": "src/routes/products.js",
+      "line": 54,
+      "cwe": "CWE-918",
+      "kind": "finding",
+      "note": "server fetches a client-chosen URL",
+      "snippet": "const upstream = await axios.get(req.query.src, { responseType: 'arraybuffer' })"
+    },
+    {
+      "file": "src/routes/products.js",
+      "line": 72,
+      "cwe": [
+        "CWE-94",
+        "CWE-95"
+      ],
+      "kind": "finding",
+      "note": "request text compiled as JavaScript",
+      "snippet": "const predicate = new Function('p', 'return ' + req.body.expression);"
+    },
+    {
+      "file": "src/server.js",
+      "line": 22,
+      "cwe": [
+        "CWE-942",
+        "CWE-346"
+      ],
+      "kind": "finding",
+      "note": "any origin is reflected and allowed to send credentials",
+      "snippet": "app.use(cors({ origin: true, credentials: true }));"
+    },
+    {
+      "file": "src/server.js",
+      "line": 27,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "hard-coded session secret",
+      "snippet": "secret: 'keyboard-cat-shop-2023',",
+      "lines": [
+        26
+      ]
+    },
+    {
+      "file": "src/server.js",
+      "line": 46,
+      "cwe": [
+        "CWE-209",
+        "CWE-200"
+      ],
+      "kind": "finding",
+      "note": "stack trace sent to the client",
+      "snippet": "res.status(500).send(`<h1>Error</h1><pre>${err.stack}</pre>`);"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "src/lib/auth.js",
+      "line": 17,
+      "reason": "constant-time comparison of digests",
+      "snippet": "if (expected.length !== digest.length || !crypto.timingSafeEqual(digest, expecte"
+    },
+    {
+      "file": "src/lib/db.js",
+      "line": 9,
+      "reason": "password from the environment",
+      "snippet": "password: process.env.PGPASSWORD,"
+    },
+    {
+      "file": "src/lib/db.js",
+      "line": 27,
+      "reason": "parameterized query",
+      "snippet": "const result = await pool.query('SELECT * FROM orders WHERE id = $1 AND customer"
+    },
+    {
+      "file": "src/lib/db.js",
+      "line": 34,
+      "reason": "ORDER BY from a fixed map, term bound",
+      "snippet": "const result = await pool.query(`SELECT id, name, price FROM products WHERE name"
+    },
+    {
+      "file": "src/lib/db.js",
+      "line": 50,
+      "reason": "value coerced to a string, no operator injection",
+      "snippet": "return col.find({ author: String(author) }).toArray();"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 10,
+      "reason": "secret from the environment",
+      "snippet": "const JWT_SECRET = process.env.JWT_SECRET;"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 13,
+      "reason": "bcrypt with cost 12",
+      "snippet": "const hash = await bcrypt.hash(req.body.password, 12);"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 23,
+      "reason": "secure cookie flags",
+      "snippet": "res.cookie('token', token, { httpOnly: true, secure: true, sameSite: 'strict' })"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 28,
+      "reason": "verified with a fixed algorithm",
+      "snippet": "const payload = jwt.verify(req.cookies.token, JWT_SECRET, { algorithms: ['HS256'"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 38,
+      "reason": "CSPRNG key",
+      "snippet": "const key = crypto.randomBytes(32).toString('hex');"
+    },
+    {
+      "file": "src/routes/account.js",
+      "line": 57,
+      "reason": "MD5 as a cache key, not a security use",
+      "snippet": "const key = crypto.createHash('md5').update(String(req.query.url)).digest('hex')"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 23,
+      "reason": "entities not substituted, no network",
+      "snippet": "const doc = libxmljs.parseXml(req.body.xml, { noent: false, nonet: true });"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 33,
+      "reason": "JSON.parse creates plain data",
+      "snippet": "const cart = JSON.parse(req.body.state);"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 44,
+      "reason": "resolved here and checked on the next line",
+      "snippet": "const requested = path.resolve(REPORT_DIR, req.params.name);"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 46,
+      "reason": "resolved path checked against the report directory",
+      "snippet": "fs.createReadStream(requested).pipe(res);"
+    },
+    {
+      "file": "src/routes/admin.js",
+      "line": 58,
+      "reason": "integer limit clamped before interpolation",
+      "snippet": "const { rows } = await pool.query(`SELECT id, email FROM customers ORDER BY id L"
+    },
+    {
+      "file": "src/routes/orders.js",
+      "line": 40,
+      "reason": "numeric id and sendFile root option",
+      "snippet": "res.sendFile(`${id}.pdf`, { root: INVOICE_DIR });"
+    },
+    {
+      "file": "src/routes/orders.js",
+      "line": 53,
+      "reason": "execFile with an argument array",
+      "snippet": "execFile('tar', ['-czf', path.join(INVOICE_DIR, `${id}.tgz`), '-C', INVOICE_DIR,"
+    },
+    {
+      "file": "src/routes/orders.js",
+      "line": 72,
+      "reason": "relative redirect inside the site",
+      "snippet": "res.redirect(`/orders/${encodeURIComponent(req.params.id)}`);"
+    },
+    {
+      "file": "src/routes/products.js",
+      "line": 49,
+      "reason": "value HTML-escaped first",
+      "snippet": "res.send(`<span class=\"badge\">${label}</span>`);"
+    },
+    {
+      "file": "src/routes/products.js",
+      "line": 63,
+      "reason": "constant upstream URL",
+      "snippet": "const rates = await axios.get(RATES_URL, { timeout: 2000 });"
+    },
+    {
+      "file": "src/routes/products.js",
+      "line": 79,
+      "reason": "property name from an allow list",
+      "snippet": "const sorted = [...req.app.locals.catalog].sort((a, b) => (a[field] > b[field] ?"
+    },
+    {
+      "file": "src/server.js",
+      "line": 23,
+      "reason": "fixed origin allow list",
+      "snippet": "app.use('/public-api', cors({ origin: ['https://shop.example.com', 'https://m.sh"
+    },
+    {
+      "file": "src/server.js",
+      "line": 30,
+      "reason": "cookie flags set",
+      "snippet": "cookie: { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSit"
+    },
+    {
+      "file": "src/server.js",
+      "line": 40,
+      "reason": "constant query",
+      "snippet": "const result = await pool.query('SELECT 1 AS ok');"
+    }
+  ]
+}

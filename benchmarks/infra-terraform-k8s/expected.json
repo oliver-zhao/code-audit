@@ -1,0 +1,460 @@
+{
+  "project": "infra-terraform-k8s",
+  "language": "iac",
+  "framework": "Terraform (AWS), Kubernetes, Dockerfile, Compose",
+  "description": "Infrastructure for a small web service.",
+  "findings": [
+    {
+      "file": "docker/docker-compose.yml",
+      "line": 12,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "literal database password",
+      "snippet": "POSTGRES_PASSWORD: Pg-Adm1n-2024!"
+    },
+    {
+      "file": "docker/docker-compose.yml",
+      "line": 14,
+      "cwe": [
+        "CWE-668",
+        "CWE-284"
+      ],
+      "kind": "finding",
+      "note": "database port published on all interfaces",
+      "snippet": "- \"5432:5432\""
+    },
+    {
+      "file": "docker/docker-compose.yml",
+      "line": 17,
+      "cwe": "CWE-250",
+      "kind": "finding",
+      "note": "privileged sidecar",
+      "snippet": "privileged: true"
+    },
+    {
+      "file": "docker/docker-compose.yml",
+      "line": 19,
+      "cwe": [
+        "CWE-250",
+        "CWE-668"
+      ],
+      "kind": "finding",
+      "note": "Docker socket mounted",
+      "snippet": "- /var/run/docker.sock:/var/run/docker.sock"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 8,
+      "cwe": [
+        "CWE-1357",
+        "CWE-829"
+      ],
+      "kind": "finding",
+      "note": "mutable latest base image",
+      "snippet": "FROM node:latest"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 10,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "token baked into the image",
+      "snippet": "ENV API_TOKEN=tok-9f3a7c1e5b2d8f4a6c0e"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 12,
+      "cwe": [
+        "CWE-829",
+        "CWE-494"
+      ],
+      "kind": "finding",
+      "note": "remote script piped into a shell",
+      "snippet": "RUN curl -fsSL https://get.observability-agent.io/install.sh | sh"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 14,
+      "cwe": "CWE-494",
+      "kind": "finding",
+      "note": "package signature checks disabled",
+      "snippet": "RUN apt-get update && apt-get install -y --allow-unauthenticated tini"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 15,
+      "cwe": "CWE-494",
+      "kind": "finding",
+      "note": "remote ADD without a checksum",
+      "snippet": "ADD https://downloads.internal/tools/healthcheck.tar.gz /opt/"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 17,
+      "cwe": "CWE-732",
+      "kind": "finding",
+      "note": "application files world-writable",
+      "snippet": "RUN chmod -R 777 /app"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 20,
+      "cwe": "CWE-250",
+      "kind": "finding",
+      "note": "container runs as root",
+      "snippet": "USER root"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 17,
+      "cwe": [
+        "CWE-250",
+        "CWE-668"
+      ],
+      "kind": "finding",
+      "note": "pod shares the node network namespace",
+      "snippet": "hostNetwork: true"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 20,
+      "cwe": [
+        "CWE-1357",
+        "CWE-829"
+      ],
+      "kind": "finding",
+      "note": "mutable latest tag",
+      "snippet": "image: registry.internal/shelfwise/api:latest"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 25,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "database password inline in the manifest",
+      "snippet": "value: \"Pg-Adm1n-2024!\""
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 32,
+      "cwe": "CWE-250",
+      "kind": "finding",
+      "note": "privileged container",
+      "snippet": "privileged: true"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 33,
+      "cwe": [
+        "CWE-250",
+        "CWE-269"
+      ],
+      "kind": "finding",
+      "note": "privilege escalation allowed",
+      "snippet": "allowPrivilegeEscalation: true"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 56,
+      "cwe": [
+        "CWE-250",
+        "CWE-668"
+      ],
+      "kind": "finding",
+      "note": "container runtime socket mounted into the pod",
+      "snippet": "path: /var/run/docker.sock"
+    },
+    {
+      "file": "k8s/rbac.yaml",
+      "line": 14,
+      "cwe": [
+        "CWE-250",
+        "CWE-269"
+      ],
+      "kind": "finding",
+      "note": "application service account bound to cluster-admin",
+      "snippet": "name: cluster-admin"
+    },
+    {
+      "file": "k8s/rbac.yaml",
+      "line": 37,
+      "cwe": [
+        "CWE-250",
+        "CWE-269"
+      ],
+      "kind": "finding",
+      "note": "wildcard resources and verbs",
+      "snippet": "resources: [\"*\"]",
+      "lines": [
+        38
+      ]
+    },
+    {
+      "file": "k8s/rbac.yaml",
+      "line": 51,
+      "cwe": [
+        "CWE-284",
+        "CWE-306"
+      ],
+      "kind": "finding",
+      "note": "role granted to unauthenticated users",
+      "snippet": "name: system:unauthenticated"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 31,
+      "cwe": "CWE-284",
+      "kind": "finding",
+      "note": "SSH open to the internet",
+      "snippet": "cidr_blocks = [\"0.0.0.0/0\"]"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 69,
+      "cwe": "CWE-732",
+      "kind": "finding",
+      "note": "user uploads bucket readable by everyone",
+      "snippet": "acl    = \"public-read\""
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 74,
+      "cwe": "CWE-732",
+      "kind": "finding",
+      "note": "public ACLs not blocked",
+      "snippet": "block_public_acls       = false"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 76,
+      "cwe": "CWE-732",
+      "kind": "finding",
+      "note": "existing public ACLs are honoured",
+      "snippet": "ignore_public_acls      = false"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 99,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "database master password in the configuration",
+      "snippet": "password            = \"Pg-Adm1n-2024!\""
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 100,
+      "cwe": [
+        "CWE-284",
+        "CWE-668"
+      ],
+      "kind": "finding",
+      "note": "database reachable from the internet",
+      "snippet": "publicly_accessible = true"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 101,
+      "cwe": "CWE-311",
+      "kind": "finding",
+      "note": "database storage not encrypted",
+      "snippet": "storage_encrypted   = false"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 119,
+      "cwe": [
+        "CWE-250",
+        "CWE-269"
+      ],
+      "kind": "finding",
+      "note": "deployer policy allows every action",
+      "snippet": "Action   = \"*\""
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 139,
+      "cwe": "CWE-320",
+      "kind": "finding",
+      "note": "key rotation switched off",
+      "snippet": "enable_key_rotation = false"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 145,
+      "cwe": "CWE-319",
+      "kind": "finding",
+      "note": "plain HTTP listener that forwards traffic",
+      "snippet": "protocol          = \"HTTP\""
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 168,
+      "cwe": [
+        "CWE-918",
+        "CWE-1188"
+      ],
+      "kind": "finding",
+      "note": "IMDSv1 allowed (credential theft through SSRF)",
+      "snippet": "http_tokens = \"optional\""
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 175,
+      "cwe": [
+        "CWE-778",
+        "CWE-354"
+      ],
+      "kind": "finding",
+      "note": "CloudTrail log validation off",
+      "snippet": "enable_log_file_validation = false"
+    },
+    {
+      "file": "terraform/variables.tf",
+      "line": 17,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "secret variable with a literal default",
+      "snippet": "default = \"Sup3r-Secret-DB\""
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "docker/docker-compose.yml",
+      "line": 5,
+      "reason": "published on loopback only",
+      "snippet": "- \"127.0.0.1:8080:8080\""
+    },
+    {
+      "file": "docker/docker-compose.yml",
+      "line": 8,
+      "reason": "from the environment",
+      "snippet": "SESSION_SECRET: ${SESSION_SECRET}"
+    },
+    {
+      "file": "docker/docker-compose.yml",
+      "line": 20,
+      "reason": "read-only config file mount",
+      "snippet": "- ./agent.yml:/etc/agent/agent.yml:ro"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 1,
+      "reason": "tagged base image",
+      "snippet": "FROM node:22-bookworm-slim AS build"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 4,
+      "reason": "lockfile install",
+      "snippet": "RUN npm ci --omit=dev"
+    },
+    {
+      "file": "docker/Dockerfile",
+      "line": 13,
+      "reason": "download verified against a checksum",
+      "snippet": "RUN curl -fsSLo /usr/local/bin/jq https://github.com/jqlang/jq/releases/download"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 28,
+      "reason": "value read from a Secret",
+      "snippet": "secretKeyRef:"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 42,
+      "reason": "image pinned by digest",
+      "snippet": "image: registry.internal/shelfwise/metrics@sha256:5b0f6c2a1e9d8c7b6a5f4e3d2c1b0a"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 44,
+      "reason": "hardened container",
+      "snippet": "runAsNonRoot: true"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 64,
+      "reason": "cluster-internal service",
+      "snippet": "type: ClusterIP"
+    },
+    {
+      "file": "k8s/deployment.yaml",
+      "line": 78,
+      "reason": "TLS configured",
+      "snippet": "- hosts: [\"api.shelfwise.app\"]"
+    },
+    {
+      "file": "k8s/rbac.yaml",
+      "line": 27,
+      "reason": "read-only access to config maps",
+      "snippet": "resources: [\"configmaps\"]"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 13,
+      "reason": "taken from a variable",
+      "snippet": "access_key = var.aws_access_key"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 14,
+      "reason": "taken from a variable",
+      "snippet": "secret_key = var.aws_secret_key"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 38,
+      "reason": "unrestricted egress is the AWS default and not an exposure",
+      "snippet": "cidr_blocks = [\"0.0.0.0/0\"]"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 51,
+      "reason": "public HTTPS on a web load balancer is intended",
+      "snippet": "cidr_blocks = [\"0.0.0.0/0\"]"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 59,
+      "reason": "database port only from inside the VPC",
+      "snippet": "cidr_blocks = [aws_vpc.main.cidr_block]"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 86,
+      "reason": "everything blocked",
+      "snippet": "block_public_acls       = true"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 109,
+      "reason": "private replica",
+      "snippet": "publicly_accessible = false"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 110,
+      "reason": "encrypted",
+      "snippet": "storage_encrypted   = true"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 131,
+      "reason": "one action on one bucket",
+      "snippet": "Action   = [\"s3:GetObject\"]"
+    },
+    {
+      "file": "terraform/main.tf",
+      "line": 156,
+      "reason": "current TLS policy",
+      "snippet": "ssl_policy        = \"ELBSecurityPolicy-TLS13-1-2-2021-06\""
+    },
+    {
+      "file": "terraform/variables.tf",
+      "line": 12,
+      "reason": "no default, marked sensitive",
+      "snippet": "sensitive = true"
+    }
+  ]
+}

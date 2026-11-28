@@ -1,0 +1,268 @@
+{
+  "project": "go-nethttp-files",
+  "language": "go",
+  "framework": "net/http",
+  "description": "File sharing daemon: listing, downloads, uploads, conversion, login.",
+  "findings": [
+    {
+      "file": "cmd/filesd/main.go",
+      "line": 8,
+      "cwe": [
+        "CWE-489",
+        "CWE-200"
+      ],
+      "kind": "finding",
+      "note": "pprof handlers registered on the default mux, which the public server serves",
+      "snippet": "_ \"net/http/pprof\""
+    },
+    {
+      "file": "cmd/filesd/main.go",
+      "line": 18,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "database password in the source",
+      "snippet": "const defaultDSN = \"postgres://filesd:F1lesd-2024-prod@db.internal/filesd?sslmod"
+    },
+    {
+      "file": "cmd/filesd/main.go",
+      "line": 49,
+      "cwe": "CWE-400",
+      "kind": "finding",
+      "note": "server without timeouts (slowloris)",
+      "snippet": "return http.ListenAndServe(addr, h)"
+    },
+    {
+      "file": "cmd/filesd/main.go",
+      "line": 57,
+      "cwe": [
+        "CWE-732",
+        "CWE-276"
+      ],
+      "kind": "finding",
+      "note": "private key written world-writable",
+      "snippet": "return os.WriteFile(path, key, 0o666)"
+    },
+    {
+      "file": "internal/store/store.go",
+      "line": 37,
+      "cwe": "CWE-377",
+      "kind": "finding",
+      "note": "predictable file name in the shared temp directory",
+      "snippet": "return os.Create(filepath.Join(\"/tmp\", name))"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 60,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "query parameter concatenated into SQL",
+      "snippet": "rows, err := s.DB.Query(\"SELECT name, size FROM files WHERE owner = '\" + owner +"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 82,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "fmt.Sprintf builds SQL from the query string",
+      "snippet": "_, err := s.DB.Exec(fmt.Sprintf(\"DELETE FROM files WHERE created_at < now() - in"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 90,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "request name joined into the served path",
+      "snippet": "http.ServeFile(w, r, filepath.Join(s.DataDir, name))"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 111,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "zip entry names are not checked (zip slip)",
+      "snippet": "target := filepath.Join(s.DataDir, f.Name)"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 126,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "query value in a sh -c command line",
+      "snippet": "cmd := exec.Command(\"sh\", \"-c\", \"pandoc \"+filepath.Join(s.DataDir, name)+\" -t \"+"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 147,
+      "cwe": "CWE-338",
+      "kind": "finding",
+      "note": "math/rand for share link tokens",
+      "snippet": "rand.Read(token)"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 154,
+      "cwe": "CWE-918",
+      "kind": "finding",
+      "note": "server fetches a URL from the request",
+      "snippet": "resp, err := http.Get(r.URL.Query().Get(\"url\"))"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 166,
+      "cwe": "CWE-295",
+      "kind": "finding",
+      "note": "certificate checks turned off",
+      "snippet": "Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 184,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "query value written into HTML",
+      "snippet": "fmt.Fprintf(w, \"<html><h1>%s</h1></html>\", title)"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 189,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "text/template does not escape HTML",
+      "snippet": "t.Execute(w, r.URL.Query().Get(\"msg\"))"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 193,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "request text converted to template.HTML",
+      "snippet": "frag := template.HTML(r.URL.Query().Get(\"frag\"))"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 200,
+      "cwe": [
+        "CWE-327",
+        "CWE-328",
+        "CWE-916"
+      ],
+      "kind": "finding",
+      "note": "MD5 password hash",
+      "snippet": "sum := md5.Sum([]byte(pass))"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 208,
+      "cwe": "CWE-601",
+      "kind": "finding",
+      "note": "redirect target from the query string",
+      "snippet": "http.Redirect(w, r, next, http.StatusFound)"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 222,
+      "cwe": "CWE-532",
+      "kind": "finding",
+      "note": "password written to the log",
+      "snippet": "s.Logger.Printf(\"login attempt user=%s password=%s\", r.FormValue(\"user\"), r.Form"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "cmd/filesd/main.go",
+      "line": 25,
+      "reason": "connection string from the environment",
+      "snippet": "dsn := os.Getenv(\"FILESD_DSN\")"
+    },
+    {
+      "file": "cmd/filesd/main.go",
+      "line": 43,
+      "reason": "header timeout set",
+      "snippet": "ReadHeaderTimeout: 10 * time.Second,"
+    },
+    {
+      "file": "cmd/filesd/main.go",
+      "line": 53,
+      "reason": "world-readable pid file is normal",
+      "snippet": "return os.WriteFile(path, []byte(\"1\"), 0o644)"
+    },
+    {
+      "file": "internal/store/store.go",
+      "line": 19,
+      "reason": "constant schema",
+      "snippet": "_, err := db.Exec(schema)"
+    },
+    {
+      "file": "internal/store/store.go",
+      "line": 25,
+      "reason": "crypto/rand",
+      "snippet": "if _, err := rand.Read(buf); err != nil {"
+    },
+    {
+      "file": "internal/store/store.go",
+      "line": 32,
+      "reason": "cleaned against a rooted path, then prefix-checked",
+      "snippet": "cleaned := filepath.Join(root, filepath.Clean(\"/\"+name))"
+    },
+    {
+      "file": "internal/store/store.go",
+      "line": 41,
+      "reason": "unique temp file",
+      "snippet": "return os.CreateTemp(\"\", \"upload-*\")"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 37,
+      "reason": "html/template escapes the values",
+      "snippet": "pageTmpl: template.Must(template.New(\"page\").Parse(`<h1>{{.Title}}</h1><p>{{.Bod"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 54,
+      "reason": "http.FileServer cleans the path",
+      "snippet": "mux.Handle(\"/static/\", http.StripPrefix(\"/static/\", http.FileServer(http.Dir(\"./"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 71,
+      "reason": "placeholder",
+      "snippet": "rows, err := s.DB.Query(\"SELECT name, size FROM files WHERE kind = $1\", kind)"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 95,
+      "reason": "filepath.Base keeps only the last element",
+      "snippet": "f, err := os.Open(filepath.Join(s.DataDir, name))"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 137,
+      "reason": "fixed program, argument vector, no shell",
+      "snippet": "out, err := exec.Command(\"sha256sum\", filepath.Join(s.DataDir, name)).Output()"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 173,
+      "reason": "verification on, TLS 1.2 minimum",
+      "snippet": "Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionT"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 213,
+      "reason": "constant redirect target",
+      "snippet": "http.Redirect(w, r, \"/login\", http.StatusFound)"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 217,
+      "reason": "SHA-256 for an ETag",
+      "snippet": "sum := sha256.Sum256(data)"
+    },
+    {
+      "file": "internal/web/handlers.go",
+      "line": 227,
+      "reason": "logs a file name, no secret",
+      "snippet": "s.Logger.Printf(\"download name=%q remote=%s\", r.URL.Query().Get(\"name\"), r.Remot"
+    }
+  ]
+}

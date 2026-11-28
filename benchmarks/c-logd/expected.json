@@ -1,0 +1,242 @@
+{
+  "project": "c-logd",
+  "language": "c",
+  "framework": "POSIX sockets / OpenSSL",
+  "description": "UDP log collector with a TLS forwarder.",
+  "findings": [
+    {
+      "file": "src/config.h",
+      "line": 8,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "forwarder password compiled into the binary",
+      "snippet": "#define FORWARD_PASSWORD \"fwd-Secr3t-2024\""
+    },
+    {
+      "file": "src/forward.c",
+      "line": 16,
+      "cwe": "CWE-295",
+      "kind": "finding",
+      "note": "peer certificate not verified",
+      "snippet": "SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 31,
+      "cwe": [
+        "CWE-327",
+        "CWE-328"
+      ],
+      "kind": "finding",
+      "note": "MD5 for the collector challenge response",
+      "snippet": "MD5((const unsigned char *)password, strlen(password), out);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 43,
+      "cwe": "CWE-327",
+      "kind": "finding",
+      "note": "single DES in ECB mode",
+      "snippet": "EVP_EncryptInit_ex(ctx, EVP_des_ecb(), NULL, key, NULL);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 81,
+      "cwe": [
+        "CWE-242",
+        "CWE-120"
+      ],
+      "kind": "finding",
+      "note": "gets() cannot bound the read",
+      "snippet": "gets(banner);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 91,
+      "cwe": [
+        "CWE-787",
+        "CWE-129"
+      ],
+      "kind": "finding",
+      "note": "index from the collector reply not checked",
+      "snippet": "window[n] = 1;"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 99,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "spool name in a shell command",
+      "snippet": "return system(cmd);",
+      "lines": [
+        98
+      ]
+    },
+    {
+      "file": "src/logd.c",
+      "line": 39,
+      "cwe": "CWE-120",
+      "kind": "finding",
+      "note": "facility length comes from the datagram, buffer is 16 bytes",
+      "snippet": "memcpy(rec->facility, buf, bar1 - buf);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 47,
+      "cwe": "CWE-120",
+      "kind": "finding",
+      "note": "unbounded copy of the message",
+      "snippet": "strcpy(rec->message, bar2 + 1);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 60,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "host name from the network used as a file name",
+      "snippet": "snprintf(path, sizeof(path), \"%s/%s.log\", LOG_DIR, rec->host);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 65,
+      "cwe": "CWE-134",
+      "kind": "finding",
+      "note": "message used as the format string",
+      "snippet": "fprintf(f, rec->message);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 79,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "message from the network inside a shell command",
+      "snippet": "system(cmd);",
+      "lines": [
+        78
+      ]
+    },
+    {
+      "file": "src/logd.c",
+      "line": 93,
+      "cwe": "CWE-190",
+      "kind": "finding",
+      "note": "count from the datagram multiplied without an overflow check",
+      "snippet": "char *out = malloc(count * HOST_LEN);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 119,
+      "cwe": [
+        "CWE-120",
+        "CWE-377"
+      ],
+      "kind": "finding",
+      "note": "host name formatted into a fixed buffer and a predictable temp path",
+      "snippet": "sprintf(tmp, \"/tmp/logd-%s.tmp\", host);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 139,
+      "cwe": "CWE-338",
+      "kind": "finding",
+      "note": "rand() seeded with the time for a session id",
+      "snippet": "return (unsigned)rand();"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 146,
+      "cwe": "CWE-416",
+      "kind": "finding",
+      "note": "rec used after free",
+      "snippet": "fprintf(stderr, \"dropped record from %s\\n\", rec->host);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 154,
+      "cwe": "CWE-120",
+      "kind": "finding",
+      "note": "argv copied into a fixed buffer",
+      "snippet": "strcpy(user_dir, argv[1]);"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "src/forward.c",
+      "line": 23,
+      "reason": "peer verification on",
+      "snippet": "SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 36,
+      "reason": "OpenSSL CSPRNG",
+      "snippet": "return RAND_bytes(key, len);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 52,
+      "reason": "AES-256-GCM",
+      "snippet": "EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, key, iv);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 65,
+      "reason": "fgets bounded by the buffer size",
+      "snippet": "while (fgets(line, sizeof(line), f)) {"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 70,
+      "reason": "constant format string",
+      "snippet": "printf(\"%s\", copy);"
+    },
+    {
+      "file": "src/forward.c",
+      "line": 104,
+      "reason": "constant command",
+      "snippet": "return system(\"rm -rf /var/spool/logd/tmp\");"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 45,
+      "reason": "length checked against the destination above",
+      "snippet": "memcpy(rec->host, bar1 + 1, host_len);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 53,
+      "reason": "field widths bound every conversion",
+      "snippet": "int n = sscanf(buf, \"%15[^|]|%63[^|]|%1023[^\\n]\", rec->facility, rec->host, rec-"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 72,
+      "reason": "constant format string",
+      "snippet": "syslog(LOG_INFO, \"%s: %s\", rec->host, rec->message);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 86,
+      "reason": "execl with separate arguments, no shell",
+      "snippet": "execl(ALERT_HOOK, ALERT_HOOK, rec->message, (char *)NULL);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 106,
+      "reason": "calloc checks the multiplication",
+      "snippet": "char *out = calloc(count, HOST_LEN);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 129,
+      "reason": "mkstemp creates a unique file",
+      "snippet": "int fd = mkstemp(tmpl);"
+    },
+    {
+      "file": "src/logd.c",
+      "line": 167,
+      "reason": "one byte left for the terminator",
+      "snippet": "ssize_t n = recv(sock, buf, MAX_DATAGRAM, 0);"
+    }
+  ]
+}

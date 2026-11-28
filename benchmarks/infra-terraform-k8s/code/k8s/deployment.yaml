@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shelfwise-api
+  namespace: shelfwise
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: shelfwise-api
+  template:
+    metadata:
+      labels:
+        app: shelfwise-api
+    spec:
+      serviceAccountName: shelfwise-api
+      hostNetwork: true
+      containers:
+        - name: api
+          image: registry.internal/shelfwise/api:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: DATABASE_PASSWORD
+              value: "Pg-Adm1n-2024!"
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: smtp
+                  key: password
+          securityContext:
+            privileged: true
+            allowPrivilegeEscalation: true
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: docker-sock
+              mountPath: /var/run/docker.sock
+        - name: metrics
+          image: registry.internal/shelfwise/metrics@sha256:5b0f6c2a1e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: docker-sock
+          hostPath:
+            path: /var/run/docker.sock
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shelfwise-api
+  namespace: shelfwise
+spec:
+  type: ClusterIP
+  selector:
+    app: shelfwise-api
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shelfwise-api
+  namespace: shelfwise
+spec:
+  tls:
+    - hosts: ["api.shelfwise.app"]
+      secretName: api-tls
+  rules:
+    - host: api.shelfwise.app
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: shelfwise-api
+                port:
+                  number: 80

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<form method="post" action="{{ url_for('login', next=request.args.get('next', '/')) }}">
+  <label>User <input name="username" autocomplete="username"></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit">Sign in</button>
+</form>
+{% autoescape false %}
+<p class="hint">{{ request.args.get('hint', '') }}</p>
+{% endautoescape %}
+{% endblock %}

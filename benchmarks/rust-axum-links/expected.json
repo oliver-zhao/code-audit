@@ -1,0 +1,199 @@
+{
+  "project": "rust-axum-links",
+  "language": "rust",
+  "framework": "axum",
+  "description": "URL shortener: search, redirects, assets, previews, backups, tokens.",
+  "findings": [
+    {
+      "file": "src/main.rs",
+      "line": 17,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "database password in the source",
+      "snippet": "const DATABASE_URL: &str = \"postgres://links:L1nks-Prod-pass@db.internal/links\";"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 52,
+      "cwe": "CWE-942",
+      "kind": "finding",
+      "note": "any origin may call the API",
+      "snippet": ".layer(CorsLayer::new().allow_origin(Any).allow_headers(Any))"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 64,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "format! builds SQL from the query string",
+      "snippet": "let rows = sqlx::query(&sql).fetch_all(&state.db).await.map_err(|_| StatusCode::",
+      "lines": [
+        63
+      ]
+    },
+    {
+      "file": "src/main.rs",
+      "line": 110,
+      "cwe": "CWE-601",
+      "kind": "finding",
+      "note": "redirect to the next parameter",
+      "snippet": "Redirect::to(&q.next.unwrap_or_else(|| \"/\".into()))"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 115,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "query value joined to the asset directory",
+      "snippet": "tokio::fs::read(path).await.map_err(|_| StatusCode::NOT_FOUND)",
+      "lines": [
+        114
+      ]
+    },
+    {
+      "file": "src/main.rs",
+      "line": 129,
+      "cwe": "CWE-918",
+      "kind": "finding",
+      "note": "server fetches a client-supplied URL",
+      "snippet": "let body = reqwest::get(&target).await.map_err(|_| StatusCode::BAD_GATEWAY)?.tex"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 134,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "query value inserted into HTML",
+      "snippet": "Html(format!(\"<h1>{}</h1>\", q.title.unwrap_or_default()))"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 149,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "request text in a sh -c command",
+      "snippet": ".arg(format!(\"pg_dump links > /backups/{}.sql\", body.label))",
+      "lines": [
+        148
+      ]
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 19,
+      "cwe": [
+        "CWE-798",
+        "CWE-321"
+      ],
+      "kind": "finding",
+      "note": "hard-coded JWT signing secret",
+      "snippet": "const SIGNING_SECRET: &[u8] = b\"links-signing-secret-2024\";"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 28,
+      "cwe": "CWE-347",
+      "kind": "finding",
+      "note": "signature validation turned off",
+      "snippet": "validation.insecure_disable_signature_validation();"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 38,
+      "cwe": [
+        "CWE-327",
+        "CWE-328",
+        "CWE-916"
+      ],
+      "kind": "finding",
+      "note": "MD5 password hash",
+      "snippet": "let mut hasher = Md5::new();"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 46,
+      "cwe": "CWE-732",
+      "kind": "finding",
+      "note": "key file made world-writable",
+      "snippet": "fs::set_permissions(path, fs::Permissions::from_mode(0o777))"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 63,
+      "cwe": [
+        "CWE-120",
+        "CWE-787"
+      ],
+      "kind": "finding",
+      "note": "length from the frame header is not checked against src",
+      "snippet": "std::ptr::copy_nonoverlapping(src.as_ptr(), out.as_mut_ptr(), len);"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "src/main.rs",
+      "line": 37,
+      "reason": "environment first; the literal is reported on its own line",
+      "snippet": "let url = std::env::var(\"DATABASE_URL\").unwrap_or_else(|_| DATABASE_URL.to_strin"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 74,
+      "reason": "column from fixed literals",
+      "snippet": "let sql = format!(\"SELECT code FROM links ORDER BY {}\", column);"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 80,
+      "reason": "bound parameter",
+      "snippet": "let row = sqlx::query(\"SELECT target FROM links WHERE code = $1\")"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 95,
+      "reason": "thread_rng is a CSPRNG (ChaCha) in rand 0.8",
+      "snippet": "let code: String = rand::thread_rng()"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 121,
+      "reason": "canonical path checked against the directory",
+      "snippet": "if !candidate.starts_with(&state.asset_dir) {"
+    },
+    {
+      "file": "src/main.rs",
+      "line": 138,
+      "reason": "HTML-escaped",
+      "snippet": "Html(format!(\"<h1>{}</h1>\", html_escape::encode_text(&q.title.unwrap_or_default("
+    },
+    {
+      "file": "src/main.rs",
+      "line": 159,
+      "reason": "no shell, sanitised label",
+      "snippet": "let status = Command::new(\"pg_dump\").arg(\"--file\").arg(format!(\"/backups/{label}"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 22,
+      "reason": "signature and expiry validated",
+      "snippet": "let validation = Validation::new(Algorithm::HS256);"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 34,
+      "reason": "Argon2 with a random salt",
+      "snippet": "Argon2::default().hash_password(password.as_bytes(), &salt).unwrap().to_string()"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 52,
+      "reason": "owner-only permissions",
+      "snippet": "fs::set_permissions(path, fs::Permissions::from_mode(0o600))"
+    },
+    {
+      "file": "src/tokens.rs",
+      "line": 70,
+      "reason": "bounds-checked slice",
+      "snippet": "src.get(..len).map(|slice| slice.to_vec())"
+    }
+  ]
+}

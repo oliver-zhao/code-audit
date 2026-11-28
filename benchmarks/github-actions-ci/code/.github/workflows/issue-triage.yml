@@ -1,0 +1,26 @@
+name: Issue triage
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions: write-all
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label from title
+        run: |
+          TITLE="${{ github.event.issue.title }}"
+          if [[ "$TITLE" == *bug* ]]; then gh issue edit ${{ github.event.issue.number }} --add-label bug; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Save comment author
+        run: echo "AUTHOR=${{ github.event.comment.body }}" >> "$GITHUB_ENV"
+      - name: Safe echo
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: printf '%s\n' "$BODY" | head -c 200

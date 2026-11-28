@@ -1,0 +1,342 @@
+{
+  "project": "java-spring-library",
+  "language": "java",
+  "framework": "Spring Boot",
+  "description": "Library catalogue API: books, covers, members, security configuration.",
+  "findings": [
+    {
+      "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+      "line": 21,
+      "cwe": "CWE-352",
+      "kind": "finding",
+      "note": "CSRF protection disabled for a cookie-session application",
+      "snippet": "http.csrf(csrf -> csrf.disable())"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+      "line": 37,
+      "cwe": "CWE-942",
+      "kind": "finding",
+      "note": "every origin allowed together with credentials",
+      "snippet": "cors.addAllowedOriginPattern(\"*\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+      "line": 53,
+      "cwe": "CWE-295",
+      "kind": "finding",
+      "note": "trust manager accepts every certificate",
+      "snippet": "public void checkServerTrusted(X509Certificate[] chain, String authType) {}",
+      "lines": [
+        51
+      ]
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+      "line": 63,
+      "cwe": [
+        "CWE-295",
+        "CWE-297"
+      ],
+      "kind": "finding",
+      "note": "hostname verifier accepts any host",
+      "snippet": "return (hostname, session) -> true;"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 38,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "JPQL built by concatenation",
+      "snippet": "Query query = em.createQuery(\"SELECT b FROM Book b WHERE b.genre = '\" + genre + "
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 50,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "String.format builds the UPDATE statement",
+      "snippet": "return jdbc.update(sql);",
+      "lines": [
+        49
+      ]
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 55,
+      "cwe": "CWE-90",
+      "kind": "finding",
+      "note": "LDAP filter built from the member id",
+      "snippet": "return ldap.search(\"ou=members,dc=library,dc=example\", filter, new SearchControl",
+      "lines": [
+        54
+      ]
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 63,
+      "cwe": "CWE-917",
+      "kind": "finding",
+      "note": "SpEL expression parsed from caller text",
+      "snippet": "Expression expression = parser.parseExpression(formula);"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 29,
+      "cwe": [
+        "CWE-798",
+        "CWE-321"
+      ],
+      "kind": "finding",
+      "note": "hard-coded AES key",
+      "snippet": "private static final byte[] EXPORT_KEY = \"library-export-k\".getBytes();"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 34,
+      "cwe": "CWE-918",
+      "kind": "finding",
+      "note": "opens any URL the caller passes",
+      "snippet": "try (InputStream in = new URL(url).openStream()) {"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 45,
+      "cwe": "CWE-611",
+      "kind": "finding",
+      "note": "parser factory used without disabling DTDs or external entities",
+      "snippet": "DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 59,
+      "cwe": "CWE-502",
+      "kind": "finding",
+      "note": "Java deserialization of cookie data",
+      "snippet": "try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(raw))"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 70,
+      "cwe": [
+        "CWE-327",
+        "CWE-328",
+        "CWE-916"
+      ],
+      "kind": "finding",
+      "note": "SHA-1 for password storage",
+      "snippet": "MessageDigest digest = MessageDigest.getInstance(\"SHA-1\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 75,
+      "cwe": "CWE-327",
+      "kind": "finding",
+      "note": "ECB mode",
+      "snippet": "Cipher cipher = Cipher.getInstance(\"AES/ECB/PKCS5Padding\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 89,
+      "cwe": [
+        "CWE-338",
+        "CWE-330"
+      ],
+      "kind": "finding",
+      "note": "java.util.Random for a loan pickup code",
+      "snippet": "Random random = new Random();"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 44,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "request parameter concatenated into SQL",
+      "snippet": "return jdbc.queryForList(\"SELECT id, title, author FROM books WHERE title LIKE '"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 69,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "file name from the request appended to a path",
+      "snippet": "return new FileSystemResource(new File(\"/srv/library/covers/\" + file));"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 89,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "request value passed to sh -c",
+      "snippet": "Runtime.getRuntime().exec(\"sh -c convert /srv/library/covers/\" + id + \".jpg -res"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 104,
+      "cwe": "CWE-601",
+      "kind": "finding",
+      "note": "redirect target from the request",
+      "snippet": "response.sendRedirect(next);"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 114,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "request value returned as HTML",
+      "snippet": "return \"<html><body><h1>\" + heading + \"</h1></body></html>\";"
+    },
+    {
+      "file": "src/main/resources/application.properties",
+      "line": 5,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "database password committed in the properties file",
+      "snippet": "spring.datasource.password=L1brary-Prod-2024"
+    },
+    {
+      "file": "src/main/resources/application.properties",
+      "line": 7,
+      "cwe": "CWE-200",
+      "kind": "finding",
+      "note": "every actuator endpoint exposed (env, heapdump)",
+      "snippet": "management.endpoints.web.exposure.include=*"
+    },
+    {
+      "file": "src/main/resources/application.properties",
+      "line": 9,
+      "cwe": "CWE-209",
+      "kind": "finding",
+      "note": "stack traces in error responses",
+      "snippet": "server.error.include-stacktrace=always"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+      "line": 31,
+      "reason": "bcrypt password encoder",
+      "snippet": "return new BCryptPasswordEncoder(12);"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+      "line": 45,
+      "reason": "one fixed origin",
+      "snippet": "cors.addAllowedOrigin(\"https://library.example.org\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+      "line": 67,
+      "reason": "default trust managers, TLS 1.3",
+      "snippet": "SSLContext context = SSLContext.getInstance(\"TLSv1.3\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 34,
+      "reason": "bound parameter",
+      "snippet": "return jdbc.queryForMap(\"SELECT * FROM books WHERE id = ?\", id);"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 43,
+      "reason": "named parameter",
+      "snippet": "return em.createQuery(\"SELECT b FROM Book b WHERE b.publisher = :publisher\")"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 59,
+      "reason": "filter arguments are escaped by JNDI",
+      "snippet": "return ldap.search(\"ou=members,dc=library,dc=example\", \"(&(objectClass=person)(u"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+      "line": 69,
+      "reason": "letters only, read-only evaluation context",
+      "snippet": "return expression.getValue(SimpleEvaluationContext.forReadOnlyDataBinding().buil"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 40,
+      "reason": "fixed host, encoded query value",
+      "snippet": "HttpRequest request = HttpRequest.newBuilder(URI.create(CATALOG_URL + \"?isbn=\" +"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 51,
+      "reason": "DTDs disallowed on the next line",
+      "snippet": "DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 65,
+      "reason": "SHA-256 content fingerprint",
+      "snippet": "MessageDigest digest = MessageDigest.getInstance(\"SHA-256\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 81,
+      "reason": "authenticated mode with a supplied key",
+      "snippet": "Cipher cipher = Cipher.getInstance(\"AES/GCM/NoPadding\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+      "line": 94,
+      "reason": "random shelf for a display carousel",
+      "snippet": "return new Random().nextInt(shelves);"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 49,
+      "reason": "bound parameter",
+      "snippet": "return jdbc.queryForList(\"SELECT id, title FROM books WHERE author = ?\", author)"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 64,
+      "reason": "column picked from fixed literals",
+      "snippet": "return jdbc.queryForList(\"SELECT id, title FROM books ORDER BY \" + column);"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 75,
+      "reason": "normalized path checked against the root",
+      "snippet": "if (!target.startsWith(COVER_ROOT)) {"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 83,
+      "reason": "file name built from the numeric id",
+      "snippet": "Path target = COVER_ROOT.resolve(id + \".jpg\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 94,
+      "reason": "argument list, no shell, no request text",
+      "snippet": "new ProcessBuilder(\"convert\", COVER_ROOT.resolve(id + \".jpg\").toString(), \"-resi"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 109,
+      "reason": "constant redirect",
+      "snippet": "response.sendRedirect(\"/library/index.html\");"
+    },
+    {
+      "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+      "line": 120,
+      "reason": "only placeholders concatenated",
+      "snippet": "return jdbc.update(\"DELETE FROM books WHERE id IN (\" + marks + \")\", ids.toArray("
+    },
+    {
+      "file": "src/main/resources/application.properties",
+      "line": 6,
+      "reason": "placeholder resolved from the environment",
+      "snippet": "spring.mail.password=${MAIL_PASSWORD}"
+    },
+    {
+      "file": "src/main/resources/application.properties",
+      "line": 10,
+      "reason": "secure session cookie",
+      "snippet": "server.servlet.session.cookie.secure=true"
+    }
+  ]
+}

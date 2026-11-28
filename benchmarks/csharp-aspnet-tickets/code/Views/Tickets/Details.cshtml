@@ -1,0 +1,6 @@
+@model Tickets.Services.Ticket
+<article>
+  <h1>@Model.Title</h1>
+  <div class="body">@Html.Raw(Model.Body)</div>
+  <p>Queue: @Model.Queue</p>
+</article>
