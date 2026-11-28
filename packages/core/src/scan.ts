@@ -64,7 +64,7 @@ import {
   type RuleScanResult,
   type RuleSet,
 } from "./rules.js";
-import { isCredentialFinding, redactText, splitLines } from "./redact.js";
+import { isCredentialFinding, redactText, scrubValues, splitLines } from "./redact.js";
 import {
   prepareRunOutput,
   registerRunIndex,
@@ -108,6 +108,8 @@ import {
   runGitleaksHistory,
   runTrufflehog,
   mergeSecretsByValue,
+  maskTokenRuns,
+  secretPieces,
   verifySecretsRefusal,
   isHistoryEngine,
   TRUFFLEHOG_HISTORY_ENGINE,
@@ -728,17 +730,28 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       : emptyRuleScan();
     // Files recognised as the tool's own output are not matched against rules
     // but still go through the secret detectors.
-    // SHA-256 of each secret value, in memory, for the run's line snapshot.
-    const secretValueHashes = new Map<string, string>();
-    // The values themselves, in memory only, for fragment hashes.
-    const secretValues = new Map<string, string>();
+    // Secret values by (rule, file, line), in memory only: their SHA-256 for
+    // the run's line snapshot and the values for fragment hashes. One key can
+    // hold several values (two secrets of one detector on one line); each is
+    // kept, by hash.
+    const secretValuesByKey = new Map<string, Map<string, string | undefined>>();
+    const rememberSecret = (key: string, hash: string, value?: string): void => {
+      const values = secretValuesByKey.get(key) ?? new Map<string, string | undefined>();
+      if (value !== undefined || !values.has(hash)) values.set(hash, value ?? values.get(hash));
+      secretValuesByKey.set(key, values);
+    };
+    /** The one value of a key; undefined when there is none or several. */
+    const singleSecretValue = (key: string): string | undefined => {
+      const values = secretValuesByKey.get(key);
+      if (!values || values.size !== 1) return undefined;
+      return values.values().next().value;
+    };
     const secretScan = builtinEnabled
       ? scanSecrets([...inv.files, ...inv.toolOutput], {
           lineRedactions: (file) => ruleScan.redactions.get(file),
           onValue: (finding, value) => {
             if (value !== undefined) {
-              secretValueHashes.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), secretHash(value));
-              secretValues.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), value);
+              rememberSecret(secretValueKey(finding.ruleId, finding.file, finding.startLine), secretHash(value), value);
             }
           },
         })
@@ -1070,7 +1083,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         root: validated.root,
         toolPath: info.path,
         version: info.version,
-        onSecret: (finding, value) => secretValues.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), value),
+        onSecret: (finding, value) =>
+          rememberSecret(secretValueKey(finding.ruleId, finding.file, finding.startLine), secretHash(value), value),
       });
       const durationMs = Date.now() - startedAt;
       const base = { name: "gitleaks", enabled: true, durationMs };
@@ -1197,9 +1211,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           const hash = outcome.secretHashes?.get(finding);
           const value = outcome.secretValues?.get(finding);
           if (hash !== undefined && value !== undefined) {
-            const key = secretValueKey(finding.ruleId, finding.file, finding.startLine);
-            secretValueHashes.set(key, hash);
-            secretValues.set(key, value);
+            rememberSecret(secretValueKey(finding.ruleId, finding.file, finding.startLine), hash, value);
             indexValue(finding.file, hash, { list: "th", index: trufflehogSecrets.length });
           }
           trufflehogSecrets.push({
@@ -1215,7 +1227,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       } else {
         for (const finding of outcome.findings) {
           const hash = outcome.secretHashes?.get(finding);
-          if (hash !== undefined) secretValueHashes.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), hash);
+          if (hash !== undefined) rememberSecret(secretValueKey(finding.ruleId, finding.file, finding.startLine), hash);
           if (hash !== undefined) {
             const key = `${finding.ruleId}\0${finding.file}\0${hash}`;
             const list = currentSecretIndex.get(key) ?? [];
@@ -1501,17 +1513,38 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       [...ruleFindings, ...secretScan.findings, ...externalSastSecrets],
       (finding) =>
         finding.category === "secrets"
-          ? secretValues.get(secretValueKey(finding.ruleId, finding.file, finding.startLine))
+          ? singleSecretValue(secretValueKey(finding.ruleId, finding.file, finding.startLine))
           : undefined,
       trufflehogSecrets,
     );
+    // A finding TruffleHog took part in: every TruffleHog value of its file
+    // and every token-like run are masked in its evidence too (the evidence
+    // may be another engine's, which knew only its own value).
+    const trufflehogPieces = new Map<string, string[]>();
+    for (const entry of trufflehogSecrets) {
+      if (entry.value === undefined) continue;
+      const list = trufflehogPieces.get(entry.finding.file) ?? [];
+      for (const piece of secretPieces([entry.value])) list.push(piece);
+      trufflehogPieces.set(entry.finding.file, list);
+    }
+    // Any other finding of such a file: TruffleHog's values are masked in it
+    // as well (a second secret on its line that only TruffleHog reported).
+    const withTrufflehogMasking = (finding: Finding): Finding => {
+      const pieces = trufflehogPieces.get(finding.file);
+      if (!pieces) return finding;
+      let evidence = scrubValues(finding.evidence, pieces);
+      if (finding.provenance.engine === "trufflehog" || finding.provenance.engines?.includes("trufflehog")) {
+        evidence = maskTokenRuns(evidence);
+      }
+      return evidence === finding.evidence ? finding : { ...finding, evidence };
+    };
     let mergedSastSecrets = [
       ...crossEngineDedupe([
         ...byValue.findings.slice(0, ruleCount),
         ...byValue.findings.slice(ruleCount).map(withPlaceholderPolicy),
       ]),
       ...byValue.unmatched.map((entry) => withPlaceholderPolicy(entry.finding)),
-    ];
+    ].map(withTrufflehogMasking);
     // Imported results among themselves now; into the code-audit findings
     // after the ignore file is applied (below), with the rule of
     // `import --into`: a suppressed finding takes in only a result that
@@ -1984,6 +2017,22 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // Line hashes of the files with findings and salted secret value hashes,
     // for `verify-fix` (no source text, no secret). The tool configuration
     // and a digest of what was reported go into run.json.
+    // A key with one value: its hash and fragments. A key with several (two
+    // secrets of one rule on one line): no whole-value hash, since which
+    // finding holds which value is not known (verify-fix is then
+    // inconclusive), and the fragments of every value (conservative).
+    const secretValueHashes = new Map<string, string>();
+    const secretValues = new Map<string, string>();
+    for (const [key, values] of secretValuesByKey) {
+      if (values.size === 1) {
+        const [hash, value] = values.entries().next().value as [string, string | undefined];
+        secretValueHashes.set(key, hash);
+        if (value !== undefined) secretValues.set(key, value);
+      } else {
+        const known = [...values.values()].filter((value): value is string => value !== undefined);
+        if (known.length > 0) secretValues.set(key, known.join("\n"));
+      }
+    }
     const snapshotText = `${JSON.stringify(buildLineSnapshot(validated.root, [...findings, ...hotspots], secretValueHashes, undefined, secretValues, inv.files))}\n`;
     run.toolConfig = toolConfigHashes(validated.root, [
       ...(explicitIgnoreFile !== undefined ? [explicitIgnoreFile] : []),

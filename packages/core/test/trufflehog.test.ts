@@ -10,6 +10,7 @@ import {
   resetTrufflehogProbeCache,
   runTrufflehog,
   sweepStaleTempEntries,
+  trufflehogEvidence,
   trufflehogFindings,
   trufflehogRangeArgs,
   trufflehogRuleSlug,
@@ -253,7 +254,7 @@ describe("merging TruffleHog with the other secret engines by value", () => {
       provenance: { engine },
     });
 
-  it("merges the same value, a contained value and an unknown value on the same lines; keeps different values apart", () => {
+  it("merges the same value, a contained value and an unknown value on overlapping lines only; keeps the rest apart", () => {
     const builtin = make("a.js", 3, "builtin-secrets", "secret-a");
     const gitleaks = make("a.js", 3, "gitleaks", "gitleaks-b");
     const key = make("k.pem", 1, "builtin-secrets", "secret-private-key");
@@ -261,25 +262,43 @@ describe("merging TruffleHog with the other secret engines by value", () => {
       [builtin, "abcdefgh12345678"],
       [gitleaks, "zzzzzzzz99999999"],
     ]);
-    const extra = (file: string, line: number, value?: string) => ({
-      finding: { ...make(file, line, "trufflehog", "trufflehog-x"), secretVerification: "verified" as const },
+    const extra = (file: string, line: number, value?: string, verification?: "verified" | "unverified") => ({
+      finding: { ...make(file, line, "trufflehog", "trufflehog-x"), ...(verification ? { secretVerification: verification } : {}) },
       ...(value ? { value } : {}),
     });
     const result = mergeSecretsByValue([builtin, gitleaks, key], (finding) => values.get(finding), [
-      extra("a.js", 9, "abcdefgh12345678"), // same value, another line
-      extra("a.js", 3, "https://u:zzzzzzzz99999999@h"), // contains the Gitleaks value
-      extra("k.pem", 1, "-----BEGIN KEY-----"), // the other value is unknown
+      extra("a.js", 3, "abcdefgh12345678", "verified"), // same value, same line: merged, verified carried
+      extra("a.js", 9, "abcdefgh12345678"), // same value, another line: its own finding
+      extra("a.js", 3, "https://u:zzzzzzzz99999999@h", "unverified"), // contains the Gitleaks value, same line
+      extra("k.pem", 1, "-----BEGIN KEY-----"), // the other value is unknown, same line
       extra("a.js", 3, "qqqqqqqq77777777"), // a different value on the same line
       extra("b.js", 3, "abcdefgh12345678"), // the same value in another file
     ]);
     expect(result.merged).toBe(3);
-    expect(result.unmatched.map((entry) => entry.finding.file)).toEqual(["a.js", "b.js"]);
+    expect(result.unmatched.map((entry) => `${entry.finding.file}:${entry.finding.startLine}`)).toEqual(["a.js:9", "a.js:3", "b.js:3"]);
     const merged = result.findings[0] as Finding;
     expect(merged.provenance.engines?.sort()).toEqual(["builtin-secrets", "trufflehog"]);
     expect(merged.secretVerification).toBe("verified");
     expect(merged.confidence).toBe("high");
+    // Containment: merged, but no verification state carried over.
     expect(result.findings[1]?.provenance.engines?.sort()).toEqual(["gitleaks", "trufflehog"]);
+    expect(result.findings[1]?.secretVerification).toBeUndefined();
     expect(result.findings[2]?.provenance.engines?.sort()).toEqual(["builtin-secrets", "trufflehog"]);
+  });
+
+  it("never carries a verified state into a finding of another value (reviewer input: line 2 / line 10)", () => {
+    const token = ["ghp", "_", "Zq8Lk2Mv9Xw3Pn7Rt4Bc6Hd1Fs5Gj0Ky2Ue"].join("");
+    const builtinLine2 = make("src/a.js", 2, "builtin-secrets", "secret-github-token");
+    const thLine10 = { ...make("src/a.js", 10, "trufflehog", "trufflehog-genericapikey"), secretVerification: "verified" as const };
+    const result = mergeSecretsByValue([builtinLine2], () => token, [{ finding: thLine10, value: `Q9${token}Q9` }]);
+    expect(result.merged).toBe(0);
+    expect(result.findings[0]?.secretVerification).toBeUndefined();
+    expect(result.unmatched[0]?.finding.startLine).toBe(10);
+    // Same line, contained value, verified: still not merged.
+    const sameLine = { ...thLine10, startLine: 2, endLine: 2 };
+    const again = mergeSecretsByValue([builtinLine2], () => token, [{ finding: sameLine, value: `Q9${token}Q9` }]);
+    expect(again.merged).toBe(0);
+    expect(again.findings[0]?.secretVerification).toBeUndefined();
   });
 
   it("keeps the strongest verification state", () => {
@@ -429,7 +448,7 @@ describe("scan with the trufflehog engine", () => {
     }
   });
 
-  it("with --verify-secrets marks a verified secret, keeps it high in a test path and shows it in the reports", async () => {
+  it("with --verify-secrets marks a verified secret; path context still lowers it; shown in the reports", async () => {
     const root = makeProject("scan-verify");
     fs.mkdirSync(path.join(root, "test"), { recursive: true });
     fs.renameSync(path.join(root, "src", "client.js"), path.join(root, "test", "client.js"));
@@ -447,7 +466,10 @@ describe("scan with the trufflehog engine", () => {
     expect(calls[0]?.args).not.toContain("--no-verification");
     const verified = result.findings.find((finding) => finding.secretVerification === "verified");
     expect(verified?.file).toBe("test/client.js");
-    expect(verified?.confidence).toBe("high");
+    // High from the verification, one step down for the test path, as any
+    // other finding there: verification does not change what counts.
+    expect(verified?.confidenceOriginal).toBe("high");
+    expect(verified?.confidence).toBe("medium");
     expect(verified?.pathContext).toBe("test");
     const run = JSON.parse(fs.readFileSync(path.join(result.runDir, "run.json"), "utf8")) as { args: { verifySecrets?: boolean } };
     expect(run.args.verifySecrets).toBe(true);
@@ -639,4 +661,231 @@ describe("verify-fix of a TruffleHog finding", () => {
     }
     expectNoSecret(readAllOutputFiles(result.runDir));
   }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// Review inputs (F11 review): synthetic credentials, built at run time.
+
+const R_KEYID = ["AKIA", "ZQ7RM2XW9PLK4TN3"].join("");
+const R_SECRET = ["zq8Fk2Lm", "Vx9Wc3Rt", "Bn6Hy1Ju", "Ki7Ol4Pe", "Ds5Ga0Qw"].join("");
+const R_KEYID2 = ["AKIA", "YP3QN8VB2MC6XZ1L"].join("");
+const R_SECRET2 = ["Hx4Tj9Ka", "Wq2Zm7Lp", "Ec5Rv0Nb", "Uy8Io3Gf", "Sd6Kj1Xa"].join("");
+const R_SID = ["AC", "7f3e9a1c5b2d8f4e6a0c9b3d7e1f5a2c"].join("");
+const R_TWKEY = ["Rq7Tn", "2Wx9Lk", "4Vm8Bc", "1Zp6Hd3Ys5Ju"].join("");
+const R_TOK_A = ["Zx9Qw", "2Er7Ty", "4Ui1Op", "8As3Df"].join("");
+const R_TOK_B = ["Mn5Bv", "8Cx2Za", "6Lk9Jh", "3Gf7Ds"].join("");
+const REVIEW_SECRETS = [R_KEYID, R_SECRET, R_KEYID2, R_SECRET2, R_SID, R_TWKEY, R_TOK_A, R_TOK_B];
+
+/** Every 8-character piece of every review secret. */
+function fragments(values: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const value of values) for (let at = 0; at + 8 <= value.length; at += 1) out.add(value.slice(at, at + 8));
+  return [...out];
+}
+
+function expectNoFragment(text: string, label: string): void {
+  const leaked = fragments(REVIEW_SECRETS).filter((fragment) => text.includes(fragment));
+  expect(leaked, label).toEqual([]);
+}
+
+function thLine(file: string, line: number, detector: string, raw: string, rawV2 = "", extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    SourceMetadata: { Data: { Filesystem: { file, line } } },
+    DetectorName: detector,
+    DecoderName: "PLAIN",
+    Verified: false,
+    Raw: raw,
+    RawV2: rawV2,
+    ...extra,
+  });
+}
+
+/** The review's project: multi-part credentials, CSV, two tokens on a line, JSON. */
+function makeReviewProject(name: string): { root: string; output: string } {
+  const root = path.join(temp, name);
+  fs.mkdirSync(path.join(root, "config"), { recursive: true });
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "config", "creds.csv"), `profile,key,secret\ndefault,${R_KEYID},${R_SECRET}\n`);
+  fs.writeFileSync(path.join(root, "src", "tw.txt"), `twilio ${R_SID} ${R_TWKEY}\n`);
+  fs.writeFileSync(path.join(root, "src", "two.txt"), `k ${R_TOK_A} ${R_TOK_B}\n`);
+  fs.writeFileSync(path.join(root, "config", "aws.json"), `{"id":"${R_KEYID2}","secret":"${R_SECRET2}"}\n`);
+  const real = fs.realpathSync(root);
+  const output = [
+    thLine(`${real}/config/creds.csv`, 2, "AWS", R_KEYID, `${R_KEYID}:${R_SECRET}`),
+    thLine(`${real}/src/tw.txt`, 1, "Twilio", R_SID, `${R_SID}${R_TWKEY}`),
+    thLine(`${real}/src/two.txt`, 1, "GenericToken", R_TOK_A),
+    thLine(`${real}/src/two.txt`, 1, "GenericToken", R_TOK_B),
+    thLine(`${real}/config/aws.json`, 1, "AWS", R_KEYID2, `${R_KEYID2}${R_SECRET2}`),
+  ].join("\n");
+  return { root: real, output: writeOutput(`${name}-output`, `${output}\n`) };
+}
+
+describe("review HIGH-1: no fragment of any secret in any output", () => {
+  for (const engines of [["trufflehog"], ["builtin", "trufflehog"]] as const) {
+    it(`engines ${engines.join(",")}: findings.json, report.md, results.sarif`, async () => {
+      const { root, output } = makeReviewProject(`leak-${engines.length}`);
+      const dir = path.join(temp, `bin-leak-${engines.length}`);
+      fakeTrufflehog(dir, { output });
+      const result = await scanProject({
+        root,
+        offline: true,
+        engines: [...engines],
+        pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter),
+      });
+      const th = result.findings.filter(
+        (finding) => finding.provenance.engine === "trufflehog" || finding.provenance.engines?.includes("trufflehog"),
+      );
+      // Every reported value is a finding (two tokens on one line: two).
+      expect(th.filter((finding) => finding.file === "src/two.txt").length).toBeGreaterThanOrEqual(engines.length === 1 ? 2 : 1);
+      for (const name of ["findings.json", "report.md", "results.sarif"]) {
+        expectNoFragment(fs.readFileSync(path.join(result.runDir, name), "utf8"), name);
+      }
+      expectNoFragment(readAllOutputFiles(result.runDir), "run directory");
+    });
+  }
+
+  it("masks a multi-part credential's other part, and any long token, on the evidence line", () => {
+    const record: TrufflehogRecord = {
+      detector: "AWS", decoder: "PLAIN", file: "f", line: 1, verified: false, verificationError: false,
+      secret: R_KEYID, secretAlt: `${R_KEYID}${R_SECRET}`,
+    };
+    // RawV2 joined without a separator: the second layer masks the secret part.
+    const evidence = trufflehogEvidence(record, `default,${R_KEYID},${R_SECRET} other=${R_TOK_A}`, "creds.csv");
+    expectNoFragment(evidence, "evidence");
+    // A path or dotted name stays readable.
+    expect(trufflehogEvidence(record, `x=${R_KEYID} file=src/components/button-group.js`, "a.txt")).toContain("src/components/button-group.js");
+  });
+});
+
+describe("review MEDIUM-1: a different value on another line stays its own finding", () => {
+  it("line 2 (built-in) and line 10 (TruffleHog, verified, containing it) are two findings; only line 10 is verified", async () => {
+    const token = ["ghp", "_", "Zq8Lk2Mv9Xw3Pn7Rt4Bc6Hd1Fs5Gj0Ky2Ue"].join("");
+    const root = path.join(temp, "contain");
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    const lines = ["// a", `const token = "${token}";`, ...Array.from({ length: 7 }, (_, index) => `// ${index}`), `const other = "Q9${token}Q9";`];
+    fs.writeFileSync(path.join(root, "src", "a.js"), `${lines.join("\n")}\n`);
+    const real = fs.realpathSync(root);
+    const output = writeOutput("contain-output", `${thLine(`${real}/src/a.js`, 10, "GenericApiKey", `Q9${token}Q9`, "", { Verified: true })}\n`);
+    const dir = path.join(temp, "bin-contain");
+    fakeTrufflehog(dir, { output });
+    const result = await scanProject({
+      root: real,
+      engines: ["builtin", "trufflehog"],
+      verifySecrets: true,
+      pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter),
+      http: { postJson: async () => ({ results: [] }), getJson: async () => ({}) },
+    });
+    const inFile = result.findings.filter((finding) => finding.file === "src/a.js");
+    const line10 = inFile.find((finding) => finding.startLine === 10);
+    expect(line10?.secretVerification).toBe("verified");
+    for (const finding of inFile.filter((candidate) => candidate.startLine !== 10)) {
+      expect(finding.secretVerification).toBeUndefined();
+    }
+    expect(inFile.some((finding) => finding.startLine === 2)).toBe(true);
+    expect(readAllOutputFiles(result.runDir)).not.toContain(token);
+  });
+});
+
+describe("review LOW findings", () => {
+  it("LOW-1/LOW-2: drops file:// paths and results in .git/ and default-excluded directories (kept with --untrusted, except .git/)", () => {
+    const root = path.join(temp, "low12");
+    for (const dir of [".git", "node_modules/pkg", "src"]) fs.mkdirSync(path.join(root, dir), { recursive: true });
+    for (const file of [".git/config", "node_modules/pkg/index.js", "src/a.js"]) fs.writeFileSync(path.join(root, file), `x = "${R_TOK_A}"\n`);
+    const real = fs.realpathSync(root);
+    const records = parseTrufflehogOutput(
+      [
+        thLine(`file://${real}/src/a.js`, 1, "T", R_TOK_A),
+        thLine(`${real}/.git/config`, 1, "T", R_TOK_A),
+        thLine(`${real}/node_modules/pkg/index.js`, 1, "T", R_TOK_A),
+        thLine(`${real}/src/a.js`, 1, "T", R_TOK_A),
+      ].join("\n"),
+      "filesystem",
+    ).records;
+    const normal = trufflehogFindings(records, { root: real, verify: false });
+    expect(normal.findings.map((finding) => finding.file)).toEqual(["src/a.js"]);
+    expect(normal.warnings.join("\n")).toMatch(/unusable file path/);
+    expect(normal.warnings.join("\n")).toMatch(/\.git\/ or in directories the scan excludes/);
+    const untrusted = trufflehogFindings(records, { root: real, verify: false, untrusted: true });
+    expect(untrusted.findings.map((finding) => finding.file).sort()).toEqual(["node_modules/pkg/index.js", "src/a.js"]);
+  });
+
+  it("LOW-2: with --verify-secrets TruffleHog gets an exclude file for .git/ and the default-excluded directories", async () => {
+    const root = makeProject("low2-verify");
+    const dir = path.join(temp, "bin-low2");
+    const tool = fakeTrufflehog(dir, { output: writeOutput("low2", recordedFilesystem(root)) });
+    // The fake copies the exclude file next to its call log before it is removed.
+    const source = fs.readFileSync(`${tool}.cjs`, "utf8").replace(
+      "const exitCode =",
+      `const ex = args.find((a) => a.startsWith("--exclude-paths=")); if (ex) fs.copyFileSync(ex.slice(16), ${JSON.stringify(path.join(dir, "exclude-copy.txt"))});\nconst exitCode =`,
+    );
+    fs.writeFileSync(`${tool}.cjs`, source);
+    await runTrufflehog({ root, toolPath: tool });
+    expect(readCalls(dir)[0]?.args.some((arg) => arg.startsWith("--exclude-paths"))).toBe(false);
+    await runTrufflehog({ root, toolPath: tool, verify: true });
+    const call = readCalls(dir)[1];
+    const flag = call?.args.find((arg) => arg.startsWith("--exclude-paths=")) as string;
+    expect(path.dirname(flag.slice("--exclude-paths=".length))).toBe(call?.tmpdir);
+    const patterns = fs.readFileSync(path.join(dir, "exclude-copy.txt"), "utf8").split("\n").filter(Boolean);
+    expect(patterns).toContain("(?i)(^|/)\\.git/");
+    expect(patterns).toContain("(?i)(^|/)node_modules/");
+    const matches = (file: string) => patterns.some((pattern) => new RegExp(pattern.replace("(?i)", ""), "i").test(file));
+    expect(matches(`${root}/.git/config`)).toBe(true);
+    expect(matches(`${root}/node_modules/pkg/index.js`)).toBe(true);
+    expect(matches(`${root}/src/client.js`)).toBe(false);
+  });
+
+  it("LOW-3: two values of one detector on one line keep their own values (no whole-value hash taken from the other)", async () => {
+    const { root, output } = makeReviewProject("low3");
+    const dir = path.join(temp, "bin-low3");
+    fakeTrufflehog(dir, { output });
+    const result = await scanProject({ root, offline: true, engines: ["trufflehog"], pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter) });
+    const two = result.findings.filter((finding) => finding.file === "src/two.txt");
+    expect(two).toHaveLength(2);
+    const snapshot = JSON.parse(fs.readFileSync(path.join(result.runDir, "lines.json"), "utf8")) as {
+      secrets?: Record<string, string>;
+      fragments?: Record<string, string>;
+    };
+    for (const finding of two) {
+      expect(snapshot.secrets?.[finding.fingerprint]).toBeUndefined();
+      expect(snapshot.fragments?.[finding.fingerprint]).toBeDefined();
+    }
+    // A line with one value keeps its whole-value hash.
+    const csv = result.findings.find((finding) => finding.file === "config/creds.csv");
+    expect(snapshot.secrets?.[csv?.fingerprint as string]).toBeDefined();
+  });
+
+  it(
+    "LOW-4: refs other than branches and tags make the TruffleHog history part partial, naming them",
+    async () => {
+      const repo = newRepo(temp, "history-refs");
+      write(repo, "a.txt", "one\n");
+      const first = commitAll(repo, "one");
+      git(["update-ref", "refs/pull/1/head", first], repo);
+      git(["update-ref", "refs/notes/commits", first], repo);
+      const dir = path.join(temp, "bin-history-refs");
+      fakeTrufflehog(dir, {});
+      const result = await scanProject({
+        root: repo,
+        offline: true,
+        engines: ["builtin", "trufflehog"],
+        history: true,
+        pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter),
+      });
+      const engine = result.coverage.engines.find((entry) => entry.name === TRUFFLEHOG_HISTORY_ENGINE);
+      expect(engine?.status).toBe("partial");
+      expect(engine?.detail).toMatch(/refs\/notes\/\*.*refs\/pull\/\*/);
+      expect(result.coverage.history?.status).toBe("partial");
+      expect(result.coverage.warnings.join("\n")).toMatch(/refs other than branches and tags \(refs\/notes\/\*, refs\/pull\/\*\)/);
+    },
+    60_000,
+  );
+
+  it("LOW-5: unverified changes nothing; verified only sets high before path context", () => {
+    const root = makeProject("low5");
+    const records = parseTrufflehogOutput(recordedFilesystem(root, false), "filesystem").records;
+    const off = trufflehogFindings(records, { root, verify: false });
+    const on = trufflehogFindings(records, { root, verify: true });
+    expect(on.findings.map((finding) => finding.confidence)).toEqual(off.findings.map((finding) => finding.confidence));
+    expect(on.findings.every((finding) => finding.secretVerification === "unverified")).toBe(true);
+  });
 });

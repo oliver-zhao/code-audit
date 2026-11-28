@@ -211,7 +211,8 @@ lowered finding says so itself:
 - **TruffleHog results** (`trufflehog-<detector>`, engine `trufflehog`):
   medium confidence, `low` for a placeholder value. With `--verify-secrets`
   each one carries `secretVerification`: `verified` (the provider accepted
-  the credential; confidence `high`, never lowered by path context, and a
+  the credential; confidence `high`, lowered by path context like any other
+  finding, and a
   "Secret verification" line in `report.md`, SARIF
   `properties.secretVerification`, MCP `secret_verification`) or
   `unverified` (checked, not confirmed; confidence unchanged). A TruffleHog

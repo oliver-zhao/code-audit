@@ -1006,6 +1006,11 @@ interface ToolPart {
   records: TrufflehogRecord[];
   results: number;
   partialReasons: string[];
+  /**
+   * Gaps of this tool alone that another tool of the scan covers (refs
+   * TruffleHog's clone lacks, when Gitleaks scanned the copy).
+   */
+  coveredReasons?: string[];
   warnings: string[];
   timedOut: boolean;
 }
@@ -1189,7 +1194,7 @@ const TRUFFLEHOG_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
 async function runTrufflehogOnCopy(
   options: HistoryScanOptions,
   toolPath: string,
-  context: CopyContext,
+  context: CopyContext & { otherRefKinds: string[] },
 ): Promise<ToolPart> {
   const part: ToolPart = {
     name: "trufflehog",
@@ -1249,6 +1254,15 @@ async function runTrufflehogOnCopy(
   }
   if (parsed.truncated) part.partialReasons.push(`only the first ${parsed.records.length} of ${parsed.results} TruffleHog results were read`);
   if (run.truncated) part.partialReasons.push("the TruffleHog output size limit was reached");
+  if (context.otherRefKinds.length > 0) {
+    const kinds = context.otherRefKinds.join(", ");
+    (options.toolPath ? (part.coveredReasons ??= []) : part.partialReasons).push(
+      `TruffleHog scanned branches and tags only; commits reachable only from ${kinds} were not scanned by it${options.toolPath ? " (Gitleaks scanned them)" : ""}`,
+    );
+    part.warnings.push(
+      `history: the repository has refs other than branches and tags (${kinds}); TruffleHog does not scan commits reachable only from them${options.toolPath ? ", Gitleaks does" : "; install gitleaks for a complete history scan"}`,
+    );
+  }
   if (!run.timedOut && TRUFFLEHOG_ERROR_LINE.test(run.stderr)) {
     part.partialReasons.push("TruffleHog reported an error while scanning the copy; some commits may be missing");
   }
@@ -1257,9 +1271,10 @@ async function runTrufflehogOnCopy(
       `TruffleHog timed out after ${Math.round((options.timeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS) / 1000)} s`,
     );
   }
-  if (part.partialReasons.length > 0) {
+  const ownGaps = [...part.partialReasons, ...(part.coveredReasons ?? [])];
+  if (ownGaps.length > 0) {
     part.status = "partial";
-    part.detail = part.partialReasons.join("; ");
+    part.detail = ownGaps.join("; ");
   }
   return part;
 }
@@ -1372,6 +1387,26 @@ async function scanHistory(options: HistoryScanOptions): Promise<HistoryScanResu
     }
     fs.rmSync(path.join(mirror, "info", "grafts"), { force: true });
 
+    // TruffleHog scans its own clone of the copy, which carries branches and
+    // tags only: commits reachable only from other refs (pull requests,
+    // notes, stash, custom refs) are scanned by Gitleaks alone.
+    let otherRefKinds: string[] = [];
+    if (options.trufflehog) {
+      const refs = await runHistoryGit(
+        ["-C", mirror, "for-each-ref", "--format=%(refname)"],
+        { ...gitOptions, timeoutMs: remaining(), maxOutputBytes: 16 * 1024 * 1024 },
+      );
+      const kinds = new Set<string>();
+      for (const ref of refs.stdout.split("\n")) {
+        if (!ref.startsWith("refs/") || ref.startsWith("refs/heads/") || ref.startsWith("refs/tags/")) continue;
+        const parts = ref.split("/");
+        kinds.add(parts.length > 2 ? `${parts[0]}/${parts[1]}/*` : ref);
+        if (kinds.size >= 20) break;
+      }
+      if (refs.exitCode !== 0) kinds.add("(refs could not be listed)");
+      otherRefKinds = [...kinds].sort();
+    }
+
     // 3. The commits of the range must be in the copy: a pseudo-ref or a ref
     // outside refs/ resolves in the audited repository to a commit the clone
     // does not have.
@@ -1439,6 +1474,7 @@ async function scanHistory(options: HistoryScanOptions): Promise<HistoryScanResu
         ? runTrufflehogOnCopy(options, options.trufflehog.toolPath, {
             tmp,
             mirror,
+            otherRefKinds,
             maxCommits,
             timeoutMs: Math.max(1, remaining() - reserveMs),
             cleanup,
@@ -1510,6 +1546,11 @@ async function scanHistory(options: HistoryScanOptions): Promise<HistoryScanResu
       partialReasons.push("the time limit was reached while fingerprinting; some secrets are not reported");
     }
     for (const part of parts) for (const reason of part.partialReasons) partialReasons.push(reason);
+    // A gap of TruffleHog's that Gitleaks was to cover counts when Gitleaks failed.
+    const gitleaksCovered = gitleaksPart !== undefined && gitleaksPart.status !== "failed";
+    if (!gitleaksCovered) {
+      for (const part of parts) for (const reason of part.coveredReasons ?? []) partialReasons.push(reason);
+    }
     for (const part of parts) if (part.status === "failed") partialReasons.push(part.detail);
     const scanned = Math.min(commits, maxCommits);
     return {

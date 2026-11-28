@@ -111,6 +111,7 @@ import {
 import { compareBaseline, readBaseline } from "./baseline.js";
 import { IGNORE_FILE_NAME, loadIgnoreFile, matchIgnoreEntry } from "./ignore.js";
 import { crossEngineDedupe, mergeImportedInto } from "./external/merge.js";
+import { maskTokenRuns } from "./external/trufflehog.js";
 import {
   defaultImportLineRedactor,
   importSarifFiles,
@@ -1159,6 +1160,28 @@ class SourceRedactor {
 
 function sourceRedactor(run: LoadedRun): SourceRedactor {
   return new SourceRedactor(runRuleSet(run));
+}
+
+/**
+ * Lines of the project on which the run reported a secret: there every
+ * token-like run is masked as well (`maskTokenRuns`), because the rule-based
+ * line redaction does not know the value, and a credential reported only in
+ * part (an id whose secret follows unquoted) or a second secret next to it
+ * would otherwise be read in clear.
+ */
+function secretLineMasker(run: LoadedRun): (file: string, lineIndex: number, text: string) => string {
+  const byFile = new Map<string, Array<[number, number]>>();
+  for (const record of [...run.findings, ...run.hotspots]) {
+    if (record.category !== "secrets") continue;
+    const list = byFile.get(record.file) ?? [];
+    list.push([record.startLine, Math.min(record.endLine, record.startLine + 400)]);
+    byFile.set(record.file, list);
+  }
+  return (file, lineIndex, text) => {
+    const ranges = byFile.get(file);
+    const line = lineIndex + 1;
+    return ranges?.some(([from, to]) => line >= from && line <= to) ? maskTokenRuns(text) : text;
+  };
 }
 
 function recordedRootOf(run: Record<string, unknown>): string | undefined {
@@ -2540,6 +2563,7 @@ export function readSnippet(
   const allLines = splitLines(text);
   const totalLines = allLines.length;
   const redact = sourceRedactor(run).forFile(entry, allLines);
+  const maskSecretLine = secretLineMasker(run);
   const start = Math.max(1, Math.trunc(startLine));
   if (start > totalLines) {
     throw new RunStoreError(
@@ -2556,7 +2580,7 @@ export function readSnippet(
   const truncated = cappedEnd < Math.min(totalLines, requestedEnd);
   const lines: Array<{ number: number; text: string }> = [];
   for (let index = start; index <= cappedEnd; index += 1) {
-    lines.push({ number: index, text: redact(index - 1) });
+    lines.push({ number: index, text: maskSecretLine(entry.relPath, index - 1, redact(index - 1)) });
   }
   return {
     file: entry.relPath,
@@ -2779,6 +2803,7 @@ export function searchCode(
   const inv = loadInventoryForRun(root);
   const matches: SearchMatch[] = [];
   const redactor = sourceRedactor(run);
+  const maskSecretLine = secretLineMasker(run);
   const stats = { overLong: 0 };
   let truncated = false;
   let searchedFiles = 0;
@@ -2826,7 +2851,7 @@ export function searchCode(
         file: entry.relPath,
         line: index + 1,
         column: column + 1,
-        text: redact(index, { evidence: true, column }),
+        text: maskSecretLine(entry.relPath, index, redact(index, { evidence: true, column })),
       });
       if (matches.length >= maxResults) {
         truncated = true;

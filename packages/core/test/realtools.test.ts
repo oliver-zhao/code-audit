@@ -514,4 +514,61 @@ describe.skipIf(!trufflehog)("real trufflehog", () => {
     const outputs = fs.readdirSync(result.runDir).map((name) => fs.readFileSync(path.join(result.runDir, name), "utf8")).join("\n");
     expect(outputs).not.toContain(token);
   }, 300_000);
+
+  // Review LOW-4: TruffleHog alone (no gitleaks on PATH).
+  const trufflehogOnlyPath = (): string => {
+    const dir = path.join(temp, "trufflehog-only-bin");
+    fs.mkdirSync(dir, { recursive: true });
+    const link = path.join(dir, "trufflehog");
+    if (!fs.existsSync(link)) fs.symlinkSync(trufflehog as string, link);
+    return [dir, process.env.PATH ?? ""].join(path.delimiter);
+  };
+
+  it("--history=<sha>: TruffleHog scans from a commit id (--branch=<sha>) and finds a secret added before it", async () => {
+    const repo = newHistoryRepo(temp, "trufflehog-sha");
+    write(repo, "config/client.js", `const token = "${token}";\n`);
+    commitAll(repo, "add");
+    fs.rmSync(path.join(repo, "config/client.js"));
+    write(repo, "README.md", "clean\n");
+    const head = commitAll(repo, "remove");
+    const result = await scanProject({
+      root: repo, offline: true, engines: ["builtin", "trufflehog"], history: head, pathEnv: trufflehogOnlyPath(),
+    });
+    expect(result.coverage.engines.find((entry) => entry.name === TRUFFLEHOG_HISTORY_ENGINE)?.status).toBe("ok");
+    const found = result.findings.filter((finding) => finding.file === "config/client.js");
+    expect(found).toHaveLength(1);
+    expect(found[0]?.provenance.engine).toBe(TRUFFLEHOG_HISTORY_ENGINE);
+  }, 300_000);
+
+  it("all refs: a secret only on another branch is found; one only under refs/pull/* makes the TruffleHog part partial", async () => {
+    const repo = newHistoryRepo(temp, "trufflehog-refs");
+    write(repo, "README.md", "main\n");
+    const base = commitAll(repo, "main");
+    spawnSync("git", ["checkout", "-q", "-b", "side"], { cwd: repo, env: GIT_TEST_ENV });
+    write(repo, "side/client.js", `const token = "${token}";\n`);
+    commitAll(repo, "side");
+    spawnSync("git", ["checkout", "-q", "main"], { cwd: repo, env: GIT_TEST_ENV });
+    const result = await scanProject({
+      root: repo, offline: true, engines: ["builtin", "trufflehog"], history: true, pathEnv: trufflehogOnlyPath(),
+    });
+    expect(result.coverage.engines.find((entry) => entry.name === TRUFFLEHOG_HISTORY_ENGINE)?.status).toBe("ok");
+    expect(result.findings.some((finding) => finding.file === "side/client.js")).toBe(true);
+    // The same secret only under refs/pull/1/head.
+    const pull = newHistoryRepo(temp, "trufflehog-pull");
+    write(pull, "README.md", "main\n");
+    commitAll(pull, "main");
+    spawnSync("git", ["checkout", "-q", "-b", "pr"], { cwd: pull, env: GIT_TEST_ENV });
+    write(pull, "pr/client.js", `const token = "${token}";\n`);
+    const prCommit = commitAll(pull, "pr");
+    spawnSync("git", ["checkout", "-q", "main"], { cwd: pull, env: GIT_TEST_ENV });
+    spawnSync("git", ["update-ref", "refs/pull/1/head", prCommit], { cwd: pull, env: GIT_TEST_ENV });
+    spawnSync("git", ["branch", "-q", "-D", "pr"], { cwd: pull, env: GIT_TEST_ENV });
+    const partial = await scanProject({
+      root: pull, offline: true, engines: ["builtin", "trufflehog"], history: true, pathEnv: trufflehogOnlyPath(),
+    });
+    const engine = partial.coverage.engines.find((entry) => entry.name === TRUFFLEHOG_HISTORY_ENGINE);
+    expect(engine?.status).toBe("partial");
+    expect(engine?.detail).toContain("refs/pull/*");
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
+  }, 300_000);
 });

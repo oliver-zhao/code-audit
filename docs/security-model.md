@@ -575,13 +575,28 @@ trufflehog filesystem <root> --json --no-update --no-verification [--no-ignore-t
   line in the file, to mask it in the evidence, and for the placeholder
   check. `VerificationError`, `ExtraData`, `Redacted` and `SecretParts` are
   never used. A result TruffleHog found through a decoder (base64, UTF-16,
-  escapes) has the fixed evidence `[redacted secret]`.
+  escapes) has the fixed evidence `[redacted secret]`. A `file` that is a URL
+  (`file://...`) is dropped, and so is every result in `.git/` and (unless
+  `--untrusted`) in the directories the scan excludes by default
+  (`node_modules/`, `vendor/`, `dist/`, ...).
+- Evidence is masked in two layers. First every value TruffleHog reported
+  on that line - `Raw`, `RawV2`, and every part of six or more characters
+  when they are split on `:` `,` `;` `|` `=`, quotes and white space (a
+  multi-part credential such as an AWS key id and secret) - is masked
+  wherever it occurs, together with every string literal. Then every
+  token-like run of 16 or more characters (`[A-Za-z0-9+/_.-]`, with `=` padding) is masked,
+  except a path, dotted or snake_case name or single-case word made of letters (`src/app/main.js`, `aws_access_key_id`). Findings
+  of other engines in the same file have TruffleHog's values masked too; a
+  finding TruffleHog was merged into gets the second layer as well.
 - Results are merged with the built-in detectors and Gitleaks **by secret
-  value**, not by line: the same value in the same file (by hash, or one
-  value containing the other) is one finding listing every engine; a
-  different value on the same line stays a separate finding. Only when the
-  other finding's value is unknown (a private-key block, a built-in rule
-  about a hard-coded credential) do overlapping lines decide.
+  value on overlapping lines**: the same value (by hash) on the same lines
+  is one finding listing every engine; one value containing the other merges
+  too, but only on overlapping lines; the same value on another line, or a
+  different value on the same line, stays a separate finding. When the other
+  finding's value is unknown (a private-key block, a built-in rule about a
+  hard-coded credential), overlapping lines decide. A verification state is
+  only carried into a finding of the identical value: a verified result
+  whose value differs stays a finding of its own.
 
 `--verify-secrets` sends every credential TruffleHog finds to the service it
 belongs to (and, for some detectors, to TruffleHog's own endpoints). It is
@@ -591,11 +606,15 @@ could plant credentials whose verification reaches hosts it chooses), and
 over MCP in any form (the MCP server always scans with
 `--no-verification`). The CLI prints a notice every time it is used. Proxy
 variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) are forwarded to
-TruffleHog only in this mode. A result TruffleHog verified is marked
-`secretVerification: "verified"`, gets confidence `high` and is not lowered
-by path context; one it checked without confirming is marked `unverified`
-and keeps its confidence; neither changes whether it counts. A merged finding
-keeps the strongest state. The history scan never verifies.
+TruffleHog only in this mode, and TruffleHog gets an `--exclude-paths` file
+(in its private temporary directory) for `.git/` and every default-excluded
+directory, so nothing the scan does not inventory is read and sent for
+verification. A result TruffleHog verified is marked
+`secretVerification: "verified"` and gets confidence `high`; path context
+lowers it like any other finding (a verified secret in `tests/` is
+`medium`), so verification never decides on its own what counts. One it
+checked without confirming is marked `unverified` and nothing else changes.
+A merged finding keeps the strongest state. The history scan never verifies.
 
 `--history` with TruffleHog: when `trufflehog` is installed and selected it
 scans the same isolated mirror as Gitleaks, at the same time:
@@ -616,7 +635,12 @@ are deduplicated by value (file and secret hash); a merged history finding
 lists `gitleaks-history` and `trufflehog-history`, and keeps the earliest
 commit either tool saw. Without gitleaks, TruffleHog alone scans the history
 (engine `trufflehog-history`). When one tool fails, the history scan is
-`partial` with the other's results.
+`partial` with the other's results. TruffleHog scans its own clone of the
+mirror, which holds branches and tags only: when the repository has other
+refs (`refs/pull/*`, `refs/notes/*`, `refs/stash`, custom refs) the
+`trufflehog-history` engine is `partial` and the run warns, naming the ref
+kinds. Gitleaks, which scans the mirror itself, remains the complete history
+engine; without it the whole history scan is `partial` in that case.
 
 ## Run directories are not trusted
 

@@ -227,11 +227,9 @@ export interface PathContextFile {
  */
 export function pathContextExemption(
   finding: Pick<Finding, "ruleId" | "category" | "file" | "provenance"> &
-    Partial<Pick<Finding, "severity" | "confidence" | "secretVerification">>,
+    Partial<Pick<Finding, "severity" | "confidence">>,
   file: PathContextFile | undefined,
 ): string | undefined {
-  // The provider confirmed the credential works: wherever it is, it is live.
-  if (finding.secretVerification === "verified") return "verified-secret";
   const rules = (finding.provenance as { rules?: unknown }).rules;
   const ruleIds = [
     finding.ruleId,

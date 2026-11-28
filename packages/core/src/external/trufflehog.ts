@@ -26,13 +26,15 @@ import os from "node:os";
 import path from "node:path";
 import {
   ADJUSTMENT_PLACEHOLDER,
+  computeFingerprint,
   createFinding,
   lowerConfidence,
   type Confidence,
   type Finding,
 } from "../finding.js";
 import { isPlaceholderSecret } from "../placeholder.js";
-import { redactEvidence, scrubValues, splitLines } from "../redact.js";
+import { maskSecret, redactEvidence, scrubValues, splitLines } from "../redact.js";
+import { DEFAULT_EXCLUDED_DIRS } from "../inventory.js";
 import { PathJailError, resolveInside, toPosixRelative } from "../pathJail.js";
 import { registerCleanup } from "./cleanup.js";
 import { safeLine } from "./lines.js";
@@ -210,43 +212,103 @@ export function isTrufflehogPlaceholder(secret: string): boolean {
   return isPlaceholderSecret(secret);
 }
 
-/** Pieces of a secret to mask wherever they appear (the value, its lines). */
-function secretPieces(record: TrufflehogRecord): string[] {
-  const values = [record.secret, record.secretAlt].filter(
-    (value): value is string => typeof value === "string" && value.length > 0,
-  );
-  const pieces: string[] = [];
+/** Separators a multi-part credential is joined with (`id:secret`, CSV, ...). */
+const PIECE_SEPARATORS = /[:,;|=\s"'`]+/;
+/** Shortest part of a value that is masked wherever it occurs. */
+const MIN_PIECE = 6;
+
+/**
+ * Pieces of secret values to mask wherever they appear: each value whole,
+ * its lines, and every part of at least six characters when it is split on
+ * the separators multi-part credentials use (TruffleHog's `RawV2` joins an
+ * id and its secret, for example).
+ */
+export function secretPieces(values: readonly (string | undefined)[]): string[] {
+  const pieces = new Set<string>();
   for (const value of values) {
-    pieces.push(value);
+    if (typeof value !== "string" || value.length === 0) continue;
+    if (value.trim().length >= 4) pieces.add(value);
     for (const line of value.split(/\r?\n/)) {
       const trimmed = line.trim();
-      if (trimmed.length >= 4) pieces.push(trimmed);
+      if (trimmed.length >= 4) pieces.add(trimmed);
+    }
+    for (const part of value.split(PIECE_SEPARATORS)) {
+      if (part.length >= MIN_PIECE) pieces.add(part);
     }
   }
-  return pieces.filter((piece) => piece.length >= 4);
+  return [...pieces];
+}
+
+/** A run of token characters long enough to be a credential. */
+const TOKEN_RUN = /[A-Za-z0-9+/_.-]{16,}={0,2}/g;
+
+/**
+ * True for a run that is recognisably not a secret: a path, a dotted,
+ * dashed or snake_case name, or a single-case word, made of letters only
+ * (`src/components/button.js`, `aws_access_key_id`).
+ */
+function isNonSecretRun(run: string): boolean {
+  if (!/^[A-Za-z._/-]+$/.test(run)) return false;
+  // A name with separators (snake_case, a path, a dotted name), or one word
+  // in a single case.
+  if (!/[._/-]/.test(run) && run !== run.toLowerCase() && run !== run.toUpperCase()) return false;
+  return run.split(/[./_-]+/).every((segment) => segment.length <= 20);
 }
 
 /**
- * Evidence of a result: its source line with the secret (and every string
- * literal) masked. A result TruffleHog found through a decoder (base64,
- * UTF-16, escapes) is not visible on the line as such: its evidence is a
- * fixed text.
+ * The second layer of TruffleHog evidence redaction: every token-like run of
+ * 16 or more characters is masked, except a path or dotted name without
+ * digits. A credential TruffleHog reported only in part, or another secret
+ * on the same line, is masked this way even when no value names it.
+ */
+export function maskTokenRuns(text: string): string {
+  return text.replace(TOKEN_RUN, (run) => (isNonSecretRun(run) ? run : maskSecret(run)));
+}
+
+/**
+ * Evidence of a result: its source line with every known secret value of
+ * that line (`pieces`: this result's and every other result's on the line)
+ * masked, then every string literal, then every token-like run. A result
+ * TruffleHog found through a decoder (base64, UTF-16, escapes) is not visible
+ * on the line as such: its evidence is a fixed text.
  */
 export function trufflehogEvidence(
   record: TrufflehogRecord,
   sourceLine: string | undefined,
   file: string,
+  linePieces: readonly string[] = [],
 ): string {
   const plain = record.decoder === "" || record.decoder.toUpperCase() === "PLAIN";
   if (!plain || sourceLine === undefined || record.secret === undefined) return "[redacted secret]";
-  const pieces = secretPieces(record);
-  // The value is masked on the whole line first: a cut of a long line must
-  // never leave a piece of it.
+  const pieces = [...new Set([...secretPieces([record.secret, record.secretAlt]), ...linePieces])];
+  // The values are masked on the whole line first: a cut of a long line must
+  // never leave a piece of them.
   const scrubbed = scrubValues(sourceLine, pieces);
-  const evidence = scrubValues(redactEvidence(scrubbed, { file, maskAllStrings: true }), pieces);
-  return pieces.some((piece) => piece.length >= 8 && evidence.includes(piece))
+  const evidence = maskTokenRuns(scrubValues(redactEvidence(scrubbed, { file, maskAllStrings: true }), pieces));
+  return pieces.some((piece) => piece.length >= MIN_PIECE && evidence.includes(piece))
     ? "[redacted secret]"
     : evidence;
+}
+
+/** Directories whose results are dropped (`.git` always; the rest unless untrusted). */
+export function trufflehogExcludedPath(relative: string, untrusted: boolean): boolean {
+  const directories = relative.split("/").slice(0, -1).map((segment) => segment.toLowerCase());
+  if (directories.includes(".git")) return true;
+  if (untrusted) return false;
+  const excluded = new Set(DEFAULT_EXCLUDED_DIRS.map((name) => name.toLowerCase()));
+  return directories.some(
+    (segment, index) => excluded.has(segment) && !(segment === "bin" && directories[index - 1] === "src"),
+  );
+}
+
+/**
+ * Regular expressions (one per line) for TruffleHog's `--exclude-paths`:
+ * `.git` and the scan's default-excluded directories, so that nothing the
+ * scan does not inventory is ever read for verification.
+ */
+export function trufflehogExcludePatterns(): string {
+  const names = [...new Set([".git", ...DEFAULT_EXCLUDED_DIRS])];
+  return `${names.map((name) => `(?i)(^|/)${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`).join("\n")}\n`;
 }
 
 /**
@@ -306,6 +368,8 @@ export function trufflehogFindings(
     root: string;
     version?: string;
     verify: boolean;
+    /** `--untrusted`: default-excluded directories are not dropped (`.git` always is). */
+    untrusted?: boolean;
     readLines?: (absolute: string) => readonly string[] | undefined;
   },
 ): TrufflehogFindings {
@@ -335,10 +399,28 @@ export function trufflehogFindings(
   };
   let outside = 0;
   let withoutFile = 0;
+  let unusable = 0;
+  let excludedResults = 0;
 
+  // First pass: where each result is. Every secret value of a line is masked
+  // in the evidence of every result on that line.
+  interface Placed {
+    record: TrufflehogRecord;
+    resolved: string;
+    relative: string;
+    startLine: number;
+    endLine: number;
+  }
+  const placed: Placed[] = [];
+  const piecesByLine = new Map<string, Set<string>>();
   for (const record of records) {
     if (!record.file) {
       withoutFile += 1;
+      continue;
+    }
+    // A URL (`file://...`) or anything else that is not a plain path.
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(record.file) || record.file.includes("\0")) {
+      unusable += 1;
       continue;
     }
     let resolved: string;
@@ -356,8 +438,22 @@ export function trufflehogFindings(
       outside += 1;
       continue;
     }
+    if (trufflehogExcludedPath(relative, options.untrusted === true)) {
+      excludedResults += 1;
+      continue;
+    }
+    const { startLine, endLine } = locateTrufflehogResult(record, linesOf(resolved));
+    placed.push({ record, resolved, relative, startLine, endLine });
+    for (let line = startLine; line <= endLine && line - startLine < 50; line += 1) {
+      const key = `${relative}\0${line}`;
+      const set = piecesByLine.get(key) ?? new Set<string>();
+      for (const piece of secretPieces([record.secret, record.secretAlt])) set.add(piece);
+      piecesByLine.set(key, set);
+    }
+  }
+
+  for (const { record, resolved, relative, startLine, endLine } of placed) {
     const lines = linesOf(resolved);
-    const { startLine, endLine } = locateTrufflehogResult(record, lines);
     const slug = trufflehogRuleSlug(record.detector);
     const ruleId = `trufflehog-${slug}`;
     const label = detectorLabel(record.detector);
@@ -380,7 +476,9 @@ export function trufflehogFindings(
       file: relative,
       startLine,
       endLine,
-      evidence: trufflehogEvidence(record, lines?.[startLine - 1], relative),
+      evidence: trufflehogEvidence(record, lines?.[startLine - 1], relative, [
+        ...(piecesByLine.get(`${relative}\0${startLine}`) ?? []),
+      ]),
       message,
       remediation:
         "Revoke and rotate the credential, move it to a secrets manager, and purge it from version control history.",
@@ -392,12 +490,24 @@ export function trufflehogFindings(
       },
       ...(secretVerification ? { secretVerification } : {}),
     });
+    // The evidence masks every value of the line, so two secrets of one
+    // detector on one line would have the same fingerprint: the masked form
+    // of the value (its length and, from 16 characters, its first and last
+    // two characters, as the evidence of other engines shows) tells them apart.
+    const identified: Finding =
+      record.secret !== undefined
+        ? {
+            ...finding,
+            fingerprint: computeFingerprint(ruleId, relative, `${finding.evidence}\n${maskSecret(record.secret)}`),
+          }
+        : finding;
     const placeholder =
       !verified && record.secret !== undefined && isTrufflehogPlaceholder(record.secret);
-    const result = placeholder ? lowerConfidence(finding, ADJUSTMENT_PLACEHOLDER, "low") : finding;
+    const result = placeholder ? lowerConfidence(identified, ADJUSTMENT_PLACEHOLDER, "low") : identified;
     const hash = record.secret !== undefined ? secretHash(record.secret) : undefined;
-    // One finding per value and file (or per rule, file and line without a value).
-    const key = hash ? `${relative}\0${hash}` : `${ruleId}\0${relative}\0${startLine}`;
+    // One finding per value, file and line (or per rule, file and line
+    // without a value): two detectors reporting the same value there.
+    const key = hash ? `${relative}\0${startLine}\0${hash}` : `${ruleId}\0${relative}\0${startLine}`;
     const existing = byKey.get(key);
     if (existing !== undefined) {
       const before = findings[existing] as Finding;
@@ -420,6 +530,12 @@ export function trufflehogFindings(
   }
   if (outside > 0) warnings.add(`${outside} TruffleHog result(s) outside the audit root were dropped`);
   if (withoutFile > 0) warnings.add(`${withoutFile} TruffleHog result(s) without a file path were dropped`);
+  if (unusable > 0) warnings.add(`${unusable} TruffleHog result(s) with an unusable file path (a URL) were dropped`);
+  if (excludedResults > 0) {
+    warnings.add(
+      `${excludedResults} TruffleHog result(s) in .git/ or in directories the scan excludes by default were dropped${options.untrusted ? "" : " (--untrusted reports the excluded directories, never .git/)"}`,
+    );
+  }
   return { findings, secretHashes, secretValues, warnings: [...warnings] };
 }
 
@@ -490,17 +606,26 @@ export async function runTrufflehog(options: {
       );
     }
   }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-trufflehog-"));
+  fs.chmodSync(tmp, 0o700);
+  const cleanup = registerCleanup([tmp]);
+  // With verification nothing outside what the scan inventories (`.git/`,
+  // default-excluded directories such as node_modules/) may be read, so
+  // nothing there is ever sent to a provider.
+  let excludeFile: string | undefined;
+  if (verify) {
+    excludeFile = path.join(tmp, "exclude-paths.txt");
+    fs.writeFileSync(excludeFile, trufflehogExcludePatterns(), { mode: 0o600 });
+  }
   const args = [
     "filesystem",
     options.root,
     "--json",
     "--no-update",
     ...(verify ? [] : ["--no-verification"]),
+    ...(excludeFile ? [`--exclude-paths=${excludeFile}`] : []),
     ...(ignoreTagsOff ? ["--no-ignore-tag"] : []),
   ];
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-trufflehog-"));
-  fs.chmodSync(tmp, 0o700);
-  const cleanup = registerCleanup([tmp]);
   const proxy: Record<string, string | undefined> = {};
   if (verify) for (const key of PROXY_ENV_KEYS) proxy[key] = process.env[key];
   let run: Awaited<ReturnType<typeof runTool>>;
@@ -539,6 +664,7 @@ export async function runTrufflehog(options: {
     root: options.root,
     version: options.version,
     verify,
+    untrusted: options.untrusted === true,
   });
   const results = parsed.results;
   const partial: string[] = [];
@@ -576,14 +702,16 @@ const MIN_CONTAINED_VALUE = 8;
 
 /**
  * Fold TruffleHog findings into the findings of the other secret engines
- * (built-in detectors, Gitleaks) by the secret VALUE, not by line: two
- * different secrets on one line stay two findings, and the same secret on a
- * line TruffleHog reports differently is one. A TruffleHog finding merges
- * into a finding of the same file whose value is the same (by SHA-256), or
- * where one value contains the other (a URL with a password, a key reported
- * with its prefix); when the other finding's value is not known (a private
- * key block, say) or the TruffleHog result carried none, overlapping lines
- * decide. What does not merge is returned in `unmatched`, to be reported on
+ * (built-in detectors, Gitleaks) by the secret VALUE on the same lines: two
+ * different secrets on one line stay two findings, and the same value on
+ * another line is another occurrence. A TruffleHog finding merges into a
+ * finding of the same file whose lines overlap and whose value is the same
+ * (by SHA-256), or where one value contains the other (a URL with a
+ * password, a key reported with its prefix); when the other finding's value
+ * is not known (a private key block, say) or the TruffleHog result carried
+ * none, the overlapping lines alone decide. A verification state is carried
+ * only into a finding of the identical value: a verified result whose value
+ * is not identical stays its own finding. What does not merge is returned in `unmatched`, to be reported on
  * its own (never merged by line with a finding of a known, different value).
  * Targets are secret findings and other findings for CWE-798 (a built-in
  * rule about a hard-coded credential, whose value is never known).
@@ -611,8 +739,14 @@ export function mergeSecretsByValue(
   const unmatched: ValuedFinding[] = [];
   let merged = 0;
   for (const extra of extras) {
-    const entries = byFile.get(extra.finding.file) ?? [];
+    // Only findings on overlapping lines: the same value elsewhere in the
+    // file is another occurrence, reported on its own line.
+    const entries = (byFile.get(extra.finding.file) ?? []).filter((entry) => {
+      const existing = findings[entry.index] as Finding;
+      return existing.startLine <= extra.finding.endLine && extra.finding.startLine <= existing.endLine;
+    });
     let target: Entry | undefined;
+    let identical = false;
     if (extra.value !== undefined) {
       const hash = secretHash(extra.value);
       target = entries.find((entry) => {
@@ -620,6 +754,7 @@ export function mergeSecretsByValue(
         entry.hash ??= secretHash(entry.value);
         return entry.hash === hash;
       });
+      identical = target !== undefined;
       target ??= entries.find(
         (entry) =>
           entry.value !== undefined &&
@@ -627,16 +762,19 @@ export function mergeSecretsByValue(
           (entry.value.includes(extra.value as string) || (extra.value as string).includes(entry.value)),
       );
     }
-    target ??= entries.find((entry) => {
-      if (entry.value !== undefined && extra.value !== undefined) return false;
-      const existing = findings[entry.index] as Finding;
-      return existing.startLine <= extra.finding.endLine && extra.finding.startLine <= existing.endLine;
-    });
-    if (!target) {
+    target ??= entries.find((entry) => entry.value === undefined || extra.value === undefined);
+    // A verification result belongs to the value that was verified: a
+    // verified result is merged only into a finding of the same value.
+    if (!target || (!identical && extra.finding.secretVerification === "verified")) {
       unmatched.push(extra);
       continue;
     }
-    findings[target.index] = mergeFindingPair(findings[target.index] as Finding, extra.finding);
+    let incoming = extra.finding;
+    if (!identical && incoming.secretVerification !== undefined) {
+      const { secretVerification: _dropped, ...rest } = incoming;
+      incoming = rest as Finding;
+    }
+    findings[target.index] = mergeFindingPair(findings[target.index] as Finding, incoming);
     merged += 1;
   }
   return { findings, unmatched, merged };
