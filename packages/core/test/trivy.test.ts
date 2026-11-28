@@ -23,6 +23,7 @@ import {
 import { createFinding, type Finding } from "../src/finding.js";
 import { loadRules } from "../src/rules.js";
 import { scanProject } from "../src/scan.js";
+import { externalLicenseInputs } from "../src/dependencies.js";
 import { REPO_ROOT, RULES_DIR, cleanup, makeTempDir, writeFile } from "./helpers.js";
 
 const temp = makeTempDir("trivy");
@@ -1138,4 +1139,67 @@ describe("trivy review inputs", () => {
     expect(probe.env).not.toContain("TRIVY_CODE_AUDIT_TEST");
     expect(probe.env).toContain("TRIVY_DISABLE_TELEMETRY");
   });
+});
+
+describe("Trivy licenses in the F10 license model", () => {
+  const pathFor = (fake: { dir: string }): string => [fake.dir, path.dirname(process.execPath)].join(path.delimiter);
+
+  it("turns the recorded license results into LicenseInput records with source trivy", () => {
+    const root = makeProject("lic-inputs");
+    const parsed = parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_067, "utf8")), { root });
+    const inputs = externalLicenseInputs(parsed.licenses);
+    expect(inputs.every((input) => input.source === "trivy")).toBe(true);
+    expect(inputs.map((input) => `${input.ecosystem}:${input.name}:${input.license}`).sort()).toEqual([
+      "npm:debug:MIT",
+      "npm:gpl-thing:Apache-2.0",
+      "npm:gpl-thing:GPL-3.0-only",
+      "npm:left-pad:WTFPL",
+      "npm:lodash:MIT",
+    ]);
+    // OS packages (musl) and the loose LICENSE file are not dependencies.
+    expect(inputs.some((input) => input.name === "musl")).toBe(false);
+  });
+
+  it("fills in packages whose lockfile gives no license, records the source, and the policy applies", async () => {
+    const root = makeProject("lic-scan");
+    // lodash has a license in the lockfile: Trivy's statement is not used for it.
+    const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8")) as {
+      packages: Record<string, Record<string, unknown>>;
+    };
+    (lock.packages["node_modules/lodash"] as Record<string, unknown>).license = "0BSD";
+    writeFile(root, "package-lock.json", JSON.stringify(lock, null, 2));
+    writeFile(root, ".code-audit-license.yml", "allow: [MIT, Apache-2.0, 0BSD]\ndeny: [GPL-*]\nunknown: review\n");
+    const fake = fakeTrivy("fake-lic-scan", RECORDED_067);
+    const result = await scanProject({
+      root,
+      out: path.join(temp, "lic-scan-out"),
+      offline: true,
+      formats: ["json"],
+      engines: ["builtin", "trivy"],
+      pathEnv: pathFor(fake),
+      sbom: "cyclonedx",
+    });
+    expect(result.externalLicenses.length).toBe(6);
+    const license = result.findings.filter((finding) => finding.category === "license");
+    const gpl = license.find((finding) => finding.package === "gpl-thing");
+    expect(gpl).toMatchObject({ ruleId: "license-denied", severity: "high" });
+    expect(gpl?.message).toContain("License source: trivy");
+    // debug@4.3.4 and debug@2.6.9: Trivy names no version, both get MIT.
+    expect(license.some((finding) => finding.package === "debug")).toBe(false);
+    expect(license.some((finding) => finding.package === "lodash")).toBe(false);
+    const sbom = JSON.parse(fs.readFileSync(path.join(result.runDir, "sbom.cdx.json"), "utf8")) as {
+      components: Array<{ name: string; version: string; licenses?: unknown[]; properties: Array<{ name: string; value: string }> }>;
+    };
+    const component = (name: string, version?: string) =>
+      sbom.components.find((entry) => entry.name === name && (version === undefined || entry.version === version));
+    const sources = (name: string, version?: string) =>
+      component(name, version)?.properties.filter((p) => p.name === "code-audit:license-source").map((p) => p.value);
+    expect(sources("lodash")).toEqual(["lockfile"]);
+    expect(component("lodash")?.licenses).toEqual([{ license: { id: "0BSD", acknowledgement: "declared" } }]);
+    expect(sources("debug", "4.3.4")).toEqual(["trivy"]);
+    expect(sources("debug", "2.6.9")).toEqual(["trivy"]);
+    expect(sources("gpl-thing")).toEqual(["trivy"]);
+    // Trivy's own findings keep their behaviour.
+    expect(result.findings.some((finding) => finding.provenance.engine === "trivy" || (finding.provenance.engines ?? []).includes("trivy"))).toBe(true);
+  }, 60_000);
 });

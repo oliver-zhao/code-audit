@@ -594,6 +594,16 @@ guarantees are in [docs/security-model.md](docs/security-model.md).
 | `--strict-evidence` | off | Every verdict of this run needs structured evidence: a trace with a source and a sink for `confirmed`, a sink for `likely`, a control for `false_positive`, `missing` for `proof_gap` (see [docs/mcp.md](docs/mcp.md)). |
 | `--since <git-ref>` | off | Report only findings in files changed since the ref. |
 | `--import <sarif>` | off | Also import a SARIF 2.1.0 file from another scanner (CodeQL, Semgrep, Trivy, Checkov, Snyk, ...): its results join the run, deduplicated against code-audit's own, with evidence read from the files and redacted. Repeatable; paths must be inside the root. See [docs/sarif-import.md](docs/sarif-import.md). |
+| `--sbom cyclonedx\|spdx[=<file>]` | off | Also write a software bill of materials of the parsed dependencies (CycloneDX 1.6 or SPDX 2.3) into the run, or to `<file>`. Lockfiles in test, fixture and example paths are left out unless `--sbom-include-tests` or `--untrusted`. Also `code-audit sbom <path>`. See [docs/sbom-licenses.md](docs/sbom-licenses.md). |
+| `--sbom-include-tests` | off | Include lockfiles in test, fixture, example and docs paths in the SBOM and the license policy. |
+| `--license-policy <file>` | `<path>/.code-audit-license.yml` | Dependency license policy (allow, deny, review, unknown; SPDX expressions). Under `--untrusted` only a file outside the repository is used. |
+| `--license-from-installed` | off | Also read licenses from installed dependencies inside the root (`node_modules`, Python environments). |
+| `--fail-on-license` | off | License policy findings count toward the exit code. |
+| `--vex <file>` | off | Apply an OpenVEX or CycloneDX VEX document to dependency findings: `not_affected` suppresses (listed, not counted). Repeatable. `vex.json` and `.vex/*.json` of the target are read too, never with `--untrusted`. See [docs/vex.md](docs/vex.md). |
+| `--no-repo-vex` | off | Do not read the target's `vex.json` and `.vex/*.json`. |
+| `--vex-max-age <days>` | 365 | Warn about VEX statements older than this (0: never). |
+| `--trivy-terraform` | off | Also run Trivy's Terraform scanner (it downloads remote modules named in the scanned files). Refused with `--offline`, `--profile quick`, `--untrusted`. |
+| `--verify-secrets` | off | Let TruffleHog check found secrets with their providers (sends each secret to the provider). CLI only; refused with `--offline`, `--profile quick`, `--untrusted` and over MCP. |
 | `--diff-lines` | off | With `--since`: report only findings on lines added or changed since the ref (dependency and secret findings are kept per file; a file with unusual line breaks counts as changed in full). |
 | `--history[=<range>]` | off | Also scan the git history for secrets with Gitleaks, in an isolated clone (all refs, or `<ref>`, `<ref>..<ref>`, `<ref>...<ref>`). A shallow clone is scanned only partially: fetch the full history first (`fetch-depth: 0` in GitHub Actions). || `--ci` | off | CI output (annotations, Markdown summary). |
 | `--latest-link` | off | Also copy the reports to `<out>/latest/`. |

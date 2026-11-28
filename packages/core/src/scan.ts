@@ -75,7 +75,7 @@ import {
   writeRunState,
   assertRunFilesFit,
 } from "./runstore.js";
-import { runSca, manifestLockfileIssues, type HttpClient, type ScaResult } from "./sca.js";
+import { collectDependencies, runSca, manifestLockfileIssues, type HttpClient, type ScaResult } from "./sca.js";
 import { scanSecrets } from "./secrets.js";
 import {
   loadIgnoreFile,
@@ -132,6 +132,10 @@ import {
 } from "./external/index.js";
 
 import { SarifImportError, importSarifFiles, importedToken } from "./sarifImport.js";
+import { classifyPath } from "./pathContext.js";
+import { analyzeDependencies, externalLicenseInputs, loadLicensePolicy, type DependencyAnalysis } from "./dependencies.js";
+import { LICENSE_ENGINE, type LicenseInput } from "./licenses.js";
+import { SBOM_FORMATS, type SbomFormat } from "./sbom.js";
 import {
   DEFAULT_VEX_MAX_AGE_DAYS,
   applyVex,
@@ -274,6 +278,27 @@ export interface ScanOptions {
   importsInsideRoot?: boolean;
   /** Bytes of all imported SARIF files together (CLI `--max-sarif-mib`). */
   importMaxTotalBytes?: number;
+  /**
+   * Write a software bill of materials of the parsed dependencies into the
+   * run directory (`sbom.cdx.json` / `sbom.spdx.json`); see sbom.ts.
+   */
+  sbom?: SbomFormat;
+  /**
+   * License policy file (`--license-policy`). Without it the audited
+   * repository's `.code-audit-license.yml` is used (never with `untrusted`).
+   */
+  licensePolicy?: string;
+  /** Read license metadata of installed dependencies (`--license-from-installed`). */
+  licenseFromInstalled?: boolean;
+  /** License policy findings count toward the exit code (`--fail-on-license`). */
+  failOnLicense?: boolean;
+  /** License statements of other engines (Trivy), see `LicenseInput`. */
+  licenseInputs?: LicenseInput[];
+  /**
+   * Keep lockfiles in test, example and docs paths in the SBOM and the
+   * license policy (`--sbom-include-tests`; implied by `untrusted`).
+   */
+  sbomIncludeTests?: boolean;
   /**
    * VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) named by whoever runs
    * the scan (`--vex`, repeatable). A relative path is taken from the root.
@@ -665,28 +690,28 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const operatorFilesGiven =
     explicitIgnoreFile !== undefined || explicitBaseline !== undefined || explicitVex.length > 0;
   const operatorFileNotes: string[] = [];
-  const workTree =
-    untrusted && operatorFilesGiven
-      ? await gitWorkTreeRoot(validated.root, { pathEnv: options.pathEnv })
+  const explicitLicensePolicy =
+    typeof options.licensePolicy === "string" && options.licensePolicy !== ""
+      ? options.licensePolicy
       : undefined;
+  // The repository boundary is needed for every operator file named under
+  // `--untrusted` (`--license-policy` too).
+  const boundaryNeeded = untrusted && (operatorFilesGiven || explicitLicensePolicy !== undefined);
+  const workTree = boundaryNeeded
+    ? await gitWorkTreeRoot(validated.root, { pathEnv: options.pathEnv })
+    : undefined;
   // A `.git` FILE (a gitfile: linked worktree, submodule, or one pointing at
   // any other repository) between the root and its work tree's top level
   // makes the repository boundary unknowable: refuse operator files.
-  const gitFileAt =
-    untrusted && operatorFilesGiven
-      ? gitFileBetween(validated.root, workTree)
-      : undefined;
-  if (gitFileAt !== undefined) {
+  const gitFileAt = boundaryNeeded ? gitFileBetween(validated.root, workTree) : undefined;
+  if (gitFileAt !== undefined && operatorFilesGiven) {
     operatorFileNotes.push(
       `--ignore-file, --baseline and --vex are not applied with --untrusted: ${gitFileAt} is a file (a gitfile), not a directory, so the boundary of the audited repository cannot be determined`,
     );
   }
   // Paths are compared in canonical form (real path with the file system's
   // spelling); on a case-insensitive file system also without case.
-  const caseInsensitive =
-    untrusted && operatorFilesGiven
-      ? isCaseInsensitiveFileSystem(validated.root)
-      : false;
+  const caseInsensitive = boundaryNeeded ? isCaseInsensitiveFileSystem(validated.root) : false;
   const outsideRepository = (file: string): boolean =>
     gitFileAt === undefined &&
     path.isAbsolute(file) &&
@@ -721,6 +746,16 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   }
   if (operatorBaseline && explicitBaseline !== undefined) {
     assertReadable(path.resolve(explicitBaseline), "--baseline");
+  }
+  // The license policy, read (and checked) before anything is written.
+  const licensePolicy = loadLicensePolicy({
+    root: validated.root,
+    ...(explicitLicensePolicy !== undefined ? { explicit: explicitLicensePolicy } : {}),
+    untrusted,
+    isOutsideRepository: outsideRepository,
+  });
+  if (options.sbom !== undefined && !SBOM_FORMATS.includes(options.sbom)) {
+    throw new Error(`unknown SBOM format: ${String(options.sbom)} (supported: ${SBOM_FORMATS.join(", ")})`);
   }
   // `--vex <file>`: VEX documents named by whoever runs the scan. With
   // `--untrusted` only a file outside the repository (absolute path) is
@@ -1707,6 +1742,64 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
               : ""),
     });
 
+    // ---- Dependencies and licenses: policy findings and the SBOM ----
+    // Computed from code-audit's own lockfile parsers (never from an external
+    // tool), so the result is the same with or without osv-scanner.
+    let dependencyAnalysis: DependencyAnalysis | undefined;
+    if (
+      options.sbom !== undefined ||
+      licensePolicy.policy !== undefined ||
+      options.licenseFromInstalled === true ||
+      (options.licenseInputs?.length ?? 0) > 0
+    ) {
+      // Parsed again without the files osv-scanner covered: the SBOM and
+      // the policy see every dependency file.
+      const collected = collectDependencies({ root: validated.root, inventory: inv });
+      const packages = collected.packages;
+      const known = new Set(warnings);
+      for (const warning of collected.warnings) if (!known.has(warning)) warnings.push(warning);
+      const contexts = new Map(inv.files.map((file) => [file.relPath, file.pathContext] as const));
+      const dependencyStarted = Date.now();
+      dependencyAnalysis = analyzeDependencies({
+        root: validated.root,
+        packages,
+        ...(licensePolicy.policy ? { policy: licensePolicy.policy } : {}),
+        licenseFromInstalled: options.licenseFromInstalled === true,
+        licenseInputs: [...(options.licenseInputs ?? []), ...externalLicenseInputs(externalLicenses)],
+        ...(options.sbom ? { sbom: options.sbom } : {}),
+        timestamp: started,
+        incomplete: collected.incomplete,
+        pathContextOf: (file) => (contexts.has(file) ? contexts.get(file) : classifyPath(file)),
+        includeTests: untrusted || options.sbomIncludeTests === true,
+      });
+      for (const warning of dependencyAnalysis.warnings) warnings.push(warning);
+      engines.push({
+        name: LICENSE_ENGINE,
+        enabled: dependencyAnalysis.licenses !== undefined,
+        status: dependencyAnalysis.licenses !== undefined ? "ok" : "disabled",
+        detail:
+          dependencyAnalysis.licenses !== undefined
+            ? `license policy (${licensePolicy.policy?.source?.origin ?? "?"}): ${dependencyAnalysis.summary.components} packages, ${dependencyAnalysis.summary.licenses.declared} with a license`
+            : "no license policy",
+        durationMs: Math.max(0, Date.now() - dependencyStarted),
+      });
+    }
+    for (const warning of licensePolicy.warnings) warnings.push(warning);
+    if (options.failOnLicense === true && licensePolicy.policy === undefined) {
+      warnings.push(
+        untrusted
+          ? "--fail-on-license: no license policy is in force (with --untrusted the repository's .code-audit-license.yml is not read; name one outside the repository with --license-policy), so no license finding can count"
+          : "--fail-on-license: no license policy is in force (no .code-audit-license.yml and no --license-policy), so no license finding can count",
+      );
+    } else if (options.failOnLicense === true && dependencyAnalysis && !dependencyAnalysis.summary.complete) {
+      warnings.push(
+        `--fail-on-license: the dependency inventory is incomplete (${dependencyAnalysis.summary.incomplete.length} dependency file(s) missing or partly read, e.g. ${dependencyAnalysis.summary.incomplete
+          .slice(0, 3)
+          .map((item) => item.file)
+          .join(", ")}); packages missing from it were not checked against the license policy`,
+      );
+    }
+
     // ---- Confidence adjustments (never drop, always say why) ----
     // Path context: what the inventory knows about each file. A file reported
     // only by an external engine (the inventory skipped it) is classified by
@@ -1887,6 +1980,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ...trivyMerge.remaining,
         ...historyFindings.map(withPlaceholderPolicy),
         ...mergedSca,
+        ...(dependencyAnalysis?.licenses?.findings ?? []),
         ...inlineSuppressedFindings,
       ]),
     ).map((finding) => withPathContext(finding));
@@ -2077,7 +2171,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           // Dependencies and secrets: per file (a manifest or lockfile line
           // is rarely where the risk is introduced; a secret must never be
           // dropped because a neighbouring line changed).
-          if (finding.category === "sca" || isCredentialFinding(finding)) return true;
+          if (finding.category === "sca" || finding.category === "license" || isCredentialFinding(finding)) return true;
           const change = lineChanges.get(canonical(finding.file));
           // In scope without a line diff (submodule or nested repository).
           if (!change?.lines) return true;
@@ -2282,6 +2376,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           ? { operatorBaseline: path.resolve(explicitBaseline) }
           : {}),
         ...(options.diffLines === true ? { diffLines: true } : {}),
+        ...(options.failOnLicense === true ? { failOnLicense: true } : {}),
+        ...(options.licenseFromInstalled === true ? { licenseFromInstalled: true } : {}),
+        ...(options.sbomIncludeTests === true ? { sbomIncludeTests: true } : {}),
+        ...(options.sbom ? { sbom: options.sbom } : {}),
+        ...(licensePolicy.policy?.source ? { licensePolicy: licensePolicy.policy.source } : {}),
         // VEX files that were read (explicit and from the repository).
         ...(vexSources.length > 0
           ? {
@@ -2315,6 +2414,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         unresolvedManifests: scaResult.unresolvedManifests,
         degraded: scaResult.degraded,
       },
+      ...(dependencyAnalysis ? { dependencies: dependencyAnalysis.summary } : {}),
       ...(baselineDoc && baselinePath && baselineCounts
         ? {
             baseline: {
@@ -2384,6 +2484,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     run.toolConfig = toolConfigHashes(validated.root, [
       ...(explicitIgnoreFile !== undefined ? [explicitIgnoreFile] : []),
       ...(explicitBaseline !== undefined ? [explicitBaseline] : []),
+      ...(licensePolicy.file !== undefined ? [licensePolicy.file] : []),
       // Explicit VEX files outside the root by absolute path; those inside by
       // their relative path (the repository ones are listed by toolConfigHashes).
       ...vexSources.filter((source) => source.origin === "operator" || path.isAbsolute(source.display)).map((source) => source.abs),
@@ -2405,6 +2506,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     ];
     if (formats.includes("md")) runFiles.push(["report.md", renderMarkdown(reportContext)]);
     if (formats.includes("sarif")) runFiles.push(["results.sarif", renderSarif(reportContext)]);
+    if (dependencyAnalysis?.sbom) runFiles.push([dependencyAnalysis.sbom.file, dependencyAnalysis.sbom.text]);
     if (imported) {
       try {
         assertRunFilesFit(runFiles, { readBack: false });

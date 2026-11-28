@@ -332,7 +332,9 @@ function sameEcosystem(a: string | undefined, b: string | undefined): boolean {
 export function vexPackageKey(ecosystem: string | undefined, name: string): string {
   const eco = (ecosystem ?? "").toLowerCase();
   const normalized = normalizePackageName(name, ecosystem);
-  if (eco === "npm" || eco === "packagist" || eco === "nuget") return `${eco}\u0000${normalized.toLowerCase()}`;
+  // Go: the purl golang type lower-cases module paths (code-audit's SBOM
+  // writes them so), so a VEX made from it must match a mixed-case module.
+  if (eco === "npm" || eco === "packagist" || eco === "nuget" || eco === "go") return `${eco}\u0000${normalized.toLowerCase()}`;
   return `${eco}\u0000${normalized}`;
 }
 

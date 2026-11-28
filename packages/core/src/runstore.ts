@@ -4157,3 +4157,43 @@ function importIntoLoadedRun(
     notices: run.notices,
   };
 }
+
+// ---------------------------------------------------------------------------
+// SBOM of a run (`scan --sbom`, MCP `audit_report` format `sbom`)
+
+export interface RunSbomInfo {
+  runId: string;
+  runDir: string;
+  /** SBOM files of the run directory (regular files, never through a link). */
+  files: Array<{ format: "cyclonedx" | "spdx"; path: string; bytes: number }>;
+  /** run.json `dependencies`: counts, license summary, policy; null for runs without it. */
+  dependencies: Record<string, unknown> | null;
+}
+
+/** Where the SBOM of a run is and its summary; the document itself is not read. */
+export function runSbomInfo(ref: string, options: ResolveRunOptions = {}): RunSbomInfo {
+  const run = loadRun(ref, options);
+  const files: RunSbomInfo["files"] = [];
+  for (const [format, name] of [
+    ["cyclonedx", "sbom.cdx.json"],
+    ["spdx", "sbom.spdx.json"],
+  ] as const) {
+    const file = path.join(run.runDir, name);
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isFile()) files.push({ format, path: file, bytes: stat.size });
+    } catch {
+      // not written by this run
+    }
+  }
+  const dependencies = run.run.dependencies;
+  return {
+    runId: run.runId,
+    runDir: run.runDir,
+    files,
+    dependencies:
+      dependencies && typeof dependencies === "object" && !Array.isArray(dependencies)
+        ? (dependencies as Record<string, unknown>)
+        : null,
+  };
+}

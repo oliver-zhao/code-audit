@@ -243,7 +243,7 @@ export function pathContextExemption(
   }
   if (isCiFile(finding.file)) return "ci-file";
   if (file?.language === "dockerfile" || isDockerfilePath(finding.file)) return "dockerfile";
-  if (finding.category === "sca" || file?.kind === "lockfile" || file?.kind === "manifest") {
+  if (finding.category === "sca" || finding.category === "license" || file?.kind === "lockfile" || file?.kind === "manifest") {
     return "dependency-manifest";
   }
   if (isAgentInstructionFile(finding.file)) return "agent-instruction-file";

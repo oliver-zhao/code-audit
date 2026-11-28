@@ -18,6 +18,8 @@ import {
   toPosixRelative,
   validateAuditRoot,
 } from "./pathJail.js";
+import { parsePomXml } from "./pom.js";
+import { mergeScope, parsePackageLock, parsePnpmLock, parseYarnLock, workspacePatterns } from "./jsLockfiles.js";
 import { parseTomlSubset, type TomlTable, type TomlValue } from "./toml.js";
 import { compileGlob } from "./glob.js";
 import {
@@ -61,6 +63,18 @@ export interface ScaPackage {
    * Directory.Build.props): the first project that uses it.
    */
   via?: string;
+  /**
+   * License as the lockfile states it (package-lock.json `license`), when the
+   * format records one. See licenses.ts.
+   */
+  license?: string;
+  /** npm: the package-lock key (`node_modules/a/node_modules/b`), where it is installed. */
+  installPath?: string;
+  /**
+   * A git or remote-tarball source (yarn): not a registry package, so it is
+   * not checked against OSV; the SBOM records the source.
+   */
+  sourceUrl?: string;
 }
 
 export interface ParsedDependencies {
@@ -170,8 +184,8 @@ function packageKey(pkg: { name: string; version: string; ecosystem: string }): 
 /**
  * One entry per (file, ecosystem, name, version). When the same declaration
  * is reached more than once (a NuGet central version used by several
- * projects), the kept entry is direct if any occurrence is, and takes the
- * strongest scope, so nothing used at run time is labelled dev.
+ * projects), the kept entry is direct if any occurrence is, and its scope is
+ * merged with `mergeScope`, so nothing used at run time is labelled dev.
  */
 function uniqueOccurrences(packages: ScaPackage[]): ScaPackage[] {
   const seen = new Map<string, number>();
@@ -186,9 +200,11 @@ function uniqueOccurrences(packages: ScaPackage[]): ScaPackage[] {
     }
     const kept = result[index] as ScaPackage;
     const direct = kept.direct || pkg.direct;
+    // dev only when every copy is dev, optional only when every copy is
+    // optional; otherwise used at run time (see `mergeScope`).
     const scope =
       kept.scope !== undefined && pkg.scope !== undefined
-        ? betterScope(kept.scope, pkg.scope)
+        ? mergeScope(kept.scope, pkg.scope)
         : kept.scope;
     if (direct !== kept.direct || scope !== kept.scope) {
       const merged: ScaPackage = { ...kept, direct };
@@ -203,6 +219,8 @@ function uniqueOccurrences(packages: ScaPackage[]): ScaPackage[] {
   return result;
 }
 
+export { parsePackageLock, parsePnpmLock, parseYarnLock } from "./jsLockfiles.js";
+
 function pushUnique(packages: ScaPackage[]): ScaPackage[] {
   const seen = new Set<string>();
   const result: ScaPackage[] = [];
@@ -213,135 +231,6 @@ function pushUnique(packages: ScaPackage[]): ScaPackage[] {
     result.push(pkg);
   }
   return result;
-}
-
-export function parsePackageLock(
-  content: string,
-  file: string,
-): ParsedDependencies {
-  const warnings: string[] = [];
-  let document: Record<string, unknown>;
-  try {
-    document = JSON.parse(content) as Record<string, unknown>;
-  } catch (error) {
-    return {
-      packages: [],
-      warnings: [
-        `package-lock.json parse failed (${file}): ${error instanceof Error ? error.message : String(error)}`,
-      ],
-    };
-  }
-
-  const packages: ScaPackage[] = [];
-  const packagesSection = document.packages;
-  if (packagesSection && typeof packagesSection === "object") {
-    for (const [key, value] of Object.entries(
-      packagesSection as Record<string, unknown>,
-    )) {
-      if (!key) continue;
-      if (!value || typeof value !== "object") continue;
-      const entry = value as Record<string, unknown>;
-      const version = entry.version;
-      if (typeof version !== "string") continue;
-      const marker = "node_modules/";
-      const markerIndex = key.lastIndexOf(marker);
-      const name = markerIndex >= 0 ? key.slice(markerIndex + marker.length) : key;
-      if (!name) continue;
-      const direct = key === `node_modules/${name}`;
-      packages.push({
-        name,
-        version,
-        ecosystem: "npm",
-        file,
-        line: findLine(content, `"${key}"`),
-        manager: "npm",
-        direct,
-      });
-    }
-  }
-
-  if (packages.length === 0 && document.dependencies && typeof document.dependencies === "object") {
-    const walk = (deps: Record<string, unknown>, direct: boolean): void => {
-      for (const [name, value] of Object.entries(deps)) {
-        if (!value || typeof value !== "object") continue;
-        const entry = value as Record<string, unknown>;
-        if (typeof entry.version === "string") {
-          packages.push({
-            name,
-            version: entry.version,
-            ecosystem: "npm",
-            file,
-            line: findLine(content, `"${name}"`),
-            manager: "npm",
-            direct,
-          });
-        }
-        if (entry.dependencies && typeof entry.dependencies === "object") {
-          walk(entry.dependencies as Record<string, unknown>, false);
-        }
-      }
-    };
-    walk(document.dependencies as Record<string, unknown>, true);
-  }
-
-  if (packages.length === 0) {
-    warnings.push(`${file}: no parseable package-lock dependencies found`);
-  }
-  return { packages: pushUnique(packages), warnings };
-}
-
-export function parsePnpmLock(content: string, file: string): ParsedDependencies {
-  const warnings: string[] = [];
-  let document: Record<string, unknown>;
-  try {
-    document = (parseYaml(content) ?? {}) as Record<string, unknown>;
-  } catch (error) {
-    return {
-      packages: [],
-      warnings: [
-        `pnpm-lock.yaml parse failed (${file}): ${error instanceof Error ? error.message : String(error)}`,
-      ],
-    };
-  }
-
-  const packages: ScaPackage[] = [];
-  for (const sectionName of ["packages", "snapshots"]) {
-    const section = document[sectionName];
-    if (!section || typeof section !== "object") continue;
-    for (const rawKey of Object.keys(section as Record<string, unknown>)) {
-      let key = rawKey.startsWith("/") ? rawKey.slice(1) : rawKey;
-      const peerIndex = key.indexOf("(");
-      if (peerIndex >= 0) key = key.slice(0, peerIndex);
-      let name = "";
-      let version = "";
-      const atIndex = key.lastIndexOf("@");
-      if (atIndex > 0) {
-        name = key.slice(0, atIndex);
-        version = key.slice(atIndex + 1);
-      } else {
-        // Older pnpm lockfiles use /name/version keys.
-        const slashIndex = key.lastIndexOf("/");
-        if (slashIndex <= 0) continue;
-        name = key.slice(0, slashIndex);
-        version = key.slice(slashIndex + 1);
-      }
-      if (!name || !/^[0-9]/.test(version)) continue;
-      packages.push({
-        name,
-        version,
-        ecosystem: "npm",
-        file,
-        line: findLine(content, rawKey),
-        manager: "pnpm",
-        direct: true,
-      });
-    }
-  }
-
-  if (packages.length === 0) {
-    warnings.push(`${file}: no parseable pnpm dependencies found`);
-  }
-  return { packages: pushUnique(packages), warnings };
 }
 
 /** Remove a UTF-8 byte order mark. */
@@ -1278,39 +1167,7 @@ export function parseGoMod(content: string, file: string): ParsedDependencies {
   return { packages: pushUnique(packages), warnings };
 }
 
-export function parsePomXml(content: string, file: string): ParsedDependencies {
-  const warnings: string[] = [
-    `${file}: pom.xml parsing is limited to direct dependencies with literal versions; unresolved transitive dependencies`,
-  ];
-  const packages: ScaPackage[] = [];
-
-  const withoutManagement = content.replace(
-    /<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g,
-    (match) => "\n".repeat((match.match(/\n/g) ?? []).length),
-  );
-
-  const dependencyPattern = /<dependency\b[^>]*>([\s\S]*?)<\/dependency>/g;
-  let match: RegExpExecArray | null;
-  while ((match = dependencyPattern.exec(withoutManagement)) !== null) {
-    const body = match[1] ?? "";
-    const groupId = /<groupId>([^<]+)<\/groupId>/.exec(body)?.[1]?.trim();
-    const artifactId = /<artifactId>([^<]+)<\/artifactId>/.exec(body)?.[1]?.trim();
-    const version = /<version>([^<]+)<\/version>/.exec(body)?.[1]?.trim();
-    if (!groupId || !artifactId) continue;
-    if (!version || version.includes("${")) continue;
-    packages.push({
-      name: `${groupId}:${artifactId}`,
-      version,
-      ecosystem: "Maven",
-      file,
-      line: lineAt(withoutManagement, match.index),
-      manager: "maven",
-      direct: true,
-    });
-  }
-
-  return { packages: pushUnique(packages), warnings };
-}
+export { parsePomXml } from "./pom.js";
 
 /**
  * Parse a NuGet packages.lock.json; see `parseNuGetLock`. `direct` carries the
@@ -2080,8 +1937,9 @@ export function parseLockfile(
       return parsePackagesLock(content, relPath, options.directNames);
     case "Cargo.lock":
       return parseCargoLock(content, relPath, options.directNames);
-    case "go.sum":
     case "yarn.lock":
+      return parseYarnLock(content, relPath, options.root ? readYarnManifests(options.root, relPath) : []);
+    case "go.sum":
       return { packages: [], warnings: [] };
     default:
       if (NUGET_PROJECT_FILE.test(base)) return parseNuGetProjectFile(relPath, content, options);
@@ -2950,9 +2808,75 @@ export function buildScaFinding(input: {
   return createFinding(init);
 }
 
-export async function runSca(options: ScaOptions): Promise<ScaResult> {
+export interface CollectDependenciesOptions {
+  root: string;
+  inventory: InventoryResult;
+  /** Lockfile relative paths already covered by an external scanner. */
+  skipLockfiles?: string[];
+  /** Injectable dependency-file parser (tests); defaults to `parseLockfile`. */
+  parseLockfile?: typeof parseLockfile;
+}
+
+export interface CollectedDependencies {
+  /** One entry per (file, ecosystem, name, version). */
+  packages: ScaPackage[];
+  warnings: string[];
+  unresolvedManifests: string[];
+  /**
+   * Dependency files whose dependencies are missing or only partly read: a
+   * manifest without a lockfile, a file that yielded nothing, a pom.xml
+   * (direct dependencies only). The SBOM and the license check say so.
+   */
+  incomplete: Array<{ file: string; reason: string }>;
+}
+
+/** The package.json next to a yarn.lock and those of its (classic) workspaces. */
+function readYarnManifests(root: string, lockfileRel: string): unknown[] {
+  const dir = dirOf(lockfileRel);
+  const rel = (name: string): string => (dir === "." ? name : `${dir}/${name}`);
+  const parse = (file: string): unknown => {
+    const read = readJailedFile(root, file);
+    if ("error" in read) return undefined;
+    try {
+      return JSON.parse(read.content) as unknown;
+    } catch {
+      return undefined;
+    }
+  };
+  const rootManifest = parse(rel("package.json"));
+  if (rootManifest === undefined) return [];
+  const manifests: unknown[] = [rootManifest];
+  let budget = 1000;
+  for (const pattern of workspacePatterns(rootManifest)) {
+    const dirs: string[] = [];
+    if (pattern.endsWith("/*") && !pattern.slice(0, -2).includes("*")) {
+      const parent = pattern.slice(0, -2);
+      try {
+        const abs = resolveInside(validateAuditRoot(root).root, rel(parent));
+        for (const entry of fs.readdirSync(abs).sort()) dirs.push(`${parent}/${entry}`);
+      } catch {
+        continue;
+      }
+    } else if (!pattern.includes("*")) {
+      dirs.push(pattern);
+    }
+    for (const member of dirs) {
+      if (budget <= 0) break;
+      budget -= 1;
+      const manifest = parse(rel(`${member}/package.json`));
+      if (manifest !== undefined) manifests.push(manifest);
+    }
+  }
+  return manifests;
+}
+
+/**
+ * Parse every dependency file of the inventory (the same parsers, caps and
+ * warnings as the dependency audit), without querying anything. Used by the
+ * advisory check, the SBOM and the license policy.
+ */
+export function collectDependencies(options: CollectDependenciesOptions): CollectedDependencies {
   const warnings = manifestHygieneWarnings(options.inventory);
-  const findings: Finding[] = [];
   const packages: ScaPackage[] = [];
   const skipLockfiles = new Set(options.skipLockfiles ?? []);
   const visitedRequirements = new Set<string>();
@@ -2964,10 +2888,51 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   const nugetCache: NuGetCache = new Map();
   const nugetLocks = nugetLockStates(options.root, options.inventory, nugetCache);
 
-  for (const lockfile of options.inventory.lockfiles) {
+  const incomplete: CollectedDependencies["incomplete"] = [];
+  const incompleteFiles = new Set<string>();
+  const markIncomplete = (file: string, reason: string): void => {
+    if (incompleteFiles.has(file) || incomplete.length >= 1000) return;
+    incompleteFiles.add(file);
+    incomplete.push({ file, reason });
+  };
+  // A workspace member's package.json is covered by the JS lockfile of an
+  // enclosing directory (npm, pnpm and yarn workspaces).
+  const jsLockDirs = new Set(
+    options.inventory.lockfiles
+      .map((entry) => entry.relPath)
+      .filter((rel) => ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"].includes(path.posix.basename(rel)))
+      .map(dirOf),
+  );
+  const coveredByAncestorLock = (manifest: string): boolean => {
+    if (path.posix.basename(manifest) !== "package.json") return false;
+    let dir = dirOf(manifest);
+    for (let depth = 0; depth < 100; depth += 1) {
+      if (jsLockDirs.has(dir)) return true;
+      if (dir === "." || dir === "") return false;
+      dir = dirOf(dir);
+    }
+    return false;
+  };
+  for (const warning of warnings) {
+    const at = warning.indexOf(": no matching lockfile found");
+    if (at > 0 && coveredByAncestorLock(warning.slice(0, at))) continue;
+    // A pom.xml is read itself (below).
+    if (at > 0 && path.posix.basename(warning.slice(0, at)) !== "pom.xml") {
+      markIncomplete(warning.slice(0, at), "manifest without a lockfile: its dependencies are not listed");
+    }
+  }
+  // Lockfiles, and the pom.xml manifests (Maven has no lockfile).
+  const dependencyFiles = [
+    ...options.inventory.lockfiles,
+    ...options.inventory.manifests.filter((manifest) => path.posix.basename(manifest.relPath) === "pom.xml"),
+  ];
+  const seenFiles = new Set<string>();
+  for (const lockfile of dependencyFiles) {
+    if (seenFiles.has(lockfile.relPath)) continue;
+    seenFiles.add(lockfile.relPath);
     if (skipLockfiles.has(lockfile.relPath)) continue;
     const base = path.basename(lockfile.relPath);
-    if (base === "go.sum" || base === "yarn.lock") continue;
+    if (base === "go.sum") continue;
     // Directory.Build.props and friends are read through the projects.
     if (isNuGetImportedFile(base)) continue;
     const abs = path.join(options.root, lockfile.relPath);
@@ -2978,6 +2943,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       warnings.push(
         `${lockfile.relPath}: cannot read lockfile (${error instanceof Error ? error.message : String(error)})`,
       );
+      markIncomplete(lockfile.relPath, "could not be read");
       continue;
     }
     // One hostile or broken dependency file must never abort the scan: any
@@ -3002,7 +2968,23 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
           error instanceof Error ? error.message : String(error)
         })`,
       );
+      markIncomplete(lockfile.relPath, "could not be parsed");
       continue;
+    }
+    if (base === "pom.xml") {
+      markIncomplete(lockfile.relPath, "Maven: direct dependencies of this pom.xml only (no parent POM, BOM import or transitive resolution)");
+    } else if (
+      parsed.packages.length === 0 &&
+      !isNuGetImportedFile(base) &&
+      // A NuGet project covered by its lockfile is read from the lockfile.
+      !(NUGET_PROJECT_FILE.test(base) && nugetLocks.get(lockfile.relPath)?.names)
+    ) {
+      const note = `${lockfile.relPath}: no dependencies were read from this file; it is not in the SBOM or the license check`;
+      if (!seenWarnings.has(note)) {
+        seenWarnings.add(note);
+        warnings.push(note);
+      }
+      markIncomplete(lockfile.relPath, "no dependencies were read");
     }
     // Caps are counted per declaring file (an `-r` include is its own file).
     for (const pkg of parsed.packages) {
@@ -3038,13 +3020,23 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   }
 
   // Every (file, package, version) occurrence is kept so that each lockfile
-  // pinning a vulnerable release gets its own finding; OSV is queried once
-  // per distinct (ecosystem, name, version).
+  // pinning a vulnerable release gets its own finding.
   const uniquePackages = uniqueOccurrences(packages);
-  const queryPackages = pushUnique(uniquePackages);
   const unresolvedManifests = warnings.filter((warning) =>
     warning.includes("unresolved transitive dependencies"),
   );
+  return { packages: uniquePackages, warnings, unresolvedManifests, incomplete };
+}
+
+export async function runSca(options: ScaOptions): Promise<ScaResult> {
+  const findings: Finding[] = [];
+  const collected = collectDependencies(options);
+  const warnings = collected.warnings;
+  const uniquePackages = collected.packages;
+  // OSV is queried once per distinct (ecosystem, name, version).
+  // Git and remote-tarball sources are not registry packages: not queried.
+  const queryPackages = pushUnique(uniquePackages.filter((pkg) => pkg.sourceUrl === undefined));
+  const unresolvedManifests = collected.unresolvedManifests;
 
   if (uniquePackages.length === 0) {
     return {

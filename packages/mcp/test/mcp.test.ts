@@ -883,3 +883,69 @@ describe("MCP stdio entrypoint", () => {
     await stdioClient.close();
   });
 });
+
+describe("MCP SBOM and license policy (F10)", () => {
+  it("writes an SBOM on audit_start sbom and returns its path, not the document", async () => {
+    const root = path.join(temp, "sbom-project");
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "package-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          "node_modules/left-pad": { version: "1.3.0", license: "WTFPL" },
+          "node_modules/ok": { version: "1.0.0", license: "MIT" },
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(root, ".code-audit-license.yml"), "allow: [MIT]\ndeny: [WTFPL]\n");
+    const tools = await client.listTools();
+    const start = tools.tools.find((tool) => tool.name === "audit_start");
+    const properties = Object.keys((start?.inputSchema as { properties?: object }).properties ?? {});
+    expect(properties).toEqual(expect.arrayContaining(["sbom", "licenseFromInstalled", "failOnLicense"]));
+
+    const plain = await call("audit_start", { root, offline: true, engines: ["builtin"] });
+    await waitForCompletion(String(plain.run_id));
+    const missing = await callError("audit_report", { run_id: plain.run_id, root, format: "sbom" });
+    expect(missing.code).toBe("SBOM_NOT_FOUND");
+
+    const started = await call("audit_start", { root, offline: true, engines: ["builtin"], sbom: "cyclonedx", failOnLicense: true });
+    const status = await waitForCompletion(String(started.run_id));
+    expect(status.phase).toBe("complete");
+    const report = await call("audit_report", { run_id: started.run_id, root, format: "sbom" });
+    expect(report.format).toBe("sbom");
+    expect(String(report.path)).toMatch(/sbom\.cdx\.json$/);
+    expect(fs.existsSync(String(report.path))).toBe(true);
+    expect(report.untrusted_content).toBe(true);
+    expect(String(report.text)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
+    expect(String(report.text)).toContain('"components":2');
+    expect(String(report.text)).not.toContain("bomFormat");
+    const blind = await callError("audit_report", { run_id: started.run_id, root, format: "sbom", blind: true });
+    expect(blind.code).toBe("BLIND_FORMAT");
+    const summary = await call("audit_report", { run_id: started.run_id, root, format: "summary" });
+    const inner = JSON.parse(String(summary.text)) as { summary?: { licenses?: { counting: number }; exitCode: { code: number } } };
+    expect(inner.summary?.licenses?.counting).toBe(1);
+    expect(inner.summary?.exitCode.code).toBe(1);
+  }, 60_000);
+});
+
+describe("MCP licensePolicy (F10 review L8)", () => {
+  it("accepts a policy inside the root and refuses it with untrusted or outside the root", async () => {
+    const root = path.join(temp, "policy-project");
+    fs.mkdirSync(path.join(root, "policies"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "package-lock.json"),
+      JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { a: "1" } }, "node_modules/a": { version: "1.0.0", license: "GPL-3.0-only" } } }),
+    );
+    fs.writeFileSync(path.join(root, "policies/licenses.yml"), "deny: [GPL-*]\n");
+    const started = await call("audit_start", { root, offline: true, engines: ["builtin"], licensePolicy: "policies/licenses.yml", failOnLicense: true });
+    const status = await waitForCompletion(String(started.run_id));
+    expect(status.phase).toBe("complete");
+    const summary = await call("audit_report", { run_id: started.run_id, root, format: "summary" });
+    expect((JSON.parse(String(summary.text)) as { summary: { licenses: { counting: number } } }).summary.licenses.counting).toBe(1);
+    const untrusted = await callError("audit_start", { root, offline: true, untrusted: true, licensePolicy: "policies/licenses.yml" });
+    expect(untrusted.code).toBe("INVALID_ARGUMENT");
+    const escape = await callError("audit_start", { root, offline: true, licensePolicy: "../outside.yml" });
+    expect(escape.message).toMatch(/escapes|outside/);
+  }, 60_000);
+});

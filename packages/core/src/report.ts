@@ -1,3 +1,4 @@
+import type { DependencySummary } from "./dependencies.js";
 import {
   CONFIDENCES,
   CONFIDENCE_ORDER,
@@ -29,6 +30,10 @@ import {
 export type ReportLang = "zh" | "en";
 
 export interface ReportContext {
+  /** `--fail-on-license` of the run. */
+  failOnLicense?: boolean;
+  /** run.json `dependencies` (dependencies and licenses), when the scan built it. */
+  dependencies?: DependencySummary;
   runId: string;
   target: string;
   startedAt: string;
@@ -854,6 +859,146 @@ function tableRow(values: string[]): string {
   return `| ${values.join(" | ")} |`;
 }
 
+const LICENSE_ROWS_SHOWN = 200;
+
+const DEPENDENCY_LABELS = {
+  en: {
+    heading: "Dependencies and licenses",
+    note: "Built by code-audit from the lockfiles it parses (no external tool). License policy findings are not part of the security counts above; they count toward the exit code only with `--fail-on-license`.",
+    packages: "Packages",
+    packagesText: "{components} distinct ({occurrences} lockfile entries); direct {direct}, transitive {transitive}",
+    ecosystems: "Ecosystems",
+    scopes: "Scopes",
+    licenses: "Licenses",
+    licensesText: "declared for {declared}, missing for {missing}, not an SPDX expression for {unparsed}",
+    sources: "License sources",
+    policy: "License policy",
+    noPolicy: "none (no `.code-audit-license.yml` and no `--license-policy`)",
+    sbom: "SBOM",
+    topLicenses: "Most common licenses",
+    license: "License",
+    findings: "License policy findings",
+    noFindings: "No license policy findings.",
+    rule: "Rule",
+    pkg: "Package",
+    more: "{n} more license findings are in findings.json.",
+    counting: "{n} count toward the exit code (`--fail-on-license`).",
+  },
+  zh: {
+    heading: "依赖与许可证",
+    note: "由 code-audit 根据自身解析的锁文件生成（不调用外部工具）。许可证策略发现不计入上文的安全统计；仅在使用 `--fail-on-license` 时计入退出码。",
+    packages: "依赖包",
+    packagesText: "{components} 个不同的包（锁文件条目 {occurrences} 个）；直接依赖 {direct}，传递依赖 {transitive}",
+    ecosystems: "生态",
+    scopes: "范围",
+    licenses: "许可证",
+    licensesText: "已声明 {declared} 个，缺失 {missing} 个，非 SPDX 表达式 {unparsed} 个",
+    sources: "许可证来源",
+    policy: "许可证策略",
+    noPolicy: "无（没有 `.code-audit-license.yml`，也没有 `--license-policy`）",
+    sbom: "SBOM",
+    topLicenses: "最常见的许可证",
+    license: "许可证",
+    findings: "许可证策略发现",
+    noFindings: "没有许可证策略发现。",
+    rule: "规则",
+    pkg: "包",
+    more: "另有 {n} 条许可证发现，见 findings.json。",
+    counting: "其中 {n} 条计入退出码（`--fail-on-license`）。",
+  },
+} as const;
+
+function fillText(template: string, values: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (_match, key: string) => String(values[key] ?? ""));
+}
+
+function countsText(counts: Record<string, number>): string {
+  const entries = Object.entries(counts).filter(([, value]) => value > 0);
+  return entries.length === 0
+    ? "—"
+    : entries.map(([key, value]) => `${escapeMarkdown(key, 60)} ${value}`).join(", ");
+}
+
+/** The "Dependencies and licenses" section of the Markdown report. */
+function renderDependencyLicenseSection(
+  lines: string[],
+  section: (text: string) => void,
+  context: ReportContext,
+  licenseRecords: readonly Finding[],
+  summary: FindingSummary,
+): void {
+  const t = DEPENDENCY_LABELS[context.lang];
+  const deps = context.dependencies;
+  section(t.heading);
+  lines.push(`> ${t.note}`, "");
+  if (deps) {
+    lines.push(tableRow(["", ""]), tableRow(["---", "---"]));
+    lines.push(tableRow([t.packages, fillText(t.packagesText, { components: deps.components, occurrences: deps.occurrences, direct: deps.direct, transitive: deps.transitive })]));
+    lines.push(tableRow([t.ecosystems, countsText(deps.byEcosystem)]));
+    lines.push(tableRow([t.scopes, countsText(deps.byScope)]));
+    lines.push(tableRow([t.licenses, fillText(t.licensesText, { declared: deps.licenses.declared, missing: deps.licenses.missing, unparsed: deps.licenses.unparsed })]));
+    lines.push(tableRow([t.sources, countsText(deps.licenses.bySource)]));
+    lines.push(
+      tableRow([
+        t.policy,
+        deps.policy
+          ? `${deps.policy.origin === "cli" ? "--license-policy" : "repository"}: ${escapeMarkdown(deps.policy.file, 200)} (sha256 ${escapeMarkdown(deps.policy.sha256.slice(0, 12), 12)})`
+          : t.noPolicy,
+      ]),
+    );
+    if (deps.sbom) {
+      lines.push(
+        tableRow([t.sbom, `${escapeMarkdown(deps.sbom.file, 60)} (${deps.sbom.format === "spdx" ? "SPDX 2.3" : "CycloneDX 1.6"})`]),
+      );
+    }
+    lines.push("");
+    if (deps.licenses.top.length > 0) {
+      lines.push(`**${t.topLicenses}**`, "");
+      lines.push(tableRow([t.license, t.packages]), tableRow(["---", "---:"]));
+      for (const item of deps.licenses.top) {
+        lines.push(tableRow([escapeMarkdown(item.license, 120), String(item.components)]));
+      }
+      lines.push("");
+    }
+  }
+  lines.push(`**${t.findings}**`, "");
+  if (licenseRecords.length === 0) {
+    lines.push(t.noFindings, "");
+    return;
+  }
+  if (summary.licenses && summary.licenses.counting > 0) {
+    lines.push(fillText(t.counting, { n: summary.licenses.counting }), "");
+  }
+  const sorted = [...licenseRecords].sort(
+    (a, b) =>
+      SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] ||
+      (a.file < b.file ? -1 : a.file > b.file ? 1 : a.startLine - b.startLine),
+  );
+  lines.push(
+    tableRow(["ID", t.rule, "Severity", t.pkg, t.license, "Location", "Status"]),
+    tableRow(["---", "---", "---", "---", "---", "---", "---"]),
+  );
+  for (const finding of sorted.slice(0, LICENSE_ROWS_SHOWN)) {
+    const evidence = finding.evidence;
+    const colon = evidence.indexOf(": ");
+    lines.push(
+      tableRow([
+        escapeMarkdown(finding.id),
+        escapeMarkdown(finding.ruleId),
+        finding.severity,
+        escapeMarkdown(`${finding.package ?? ""}@${finding.installedVersion ?? ""}`, 120),
+        escapeMarkdown(colon >= 0 ? evidence.slice(colon + 2) : evidence, 160),
+        locationText(finding),
+        escapeMarkdown(finding.status),
+      ]),
+    );
+  }
+  if (sorted.length > LICENSE_ROWS_SHOWN) {
+    lines.push("", fillText(t.more, { n: sorted.length - LICENSE_ROWS_SHOWN }));
+  }
+  lines.push("");
+}
+
 function formatDate(iso: string): string {
   return iso.replace("T", " ").replace(/\.\d+Z$/, "Z");
 }
@@ -939,6 +1084,12 @@ export interface CountOptions {
    * marked `baselineState: "existing"` do not count toward the exit code.
    */
   newOnly?: boolean;
+  /**
+   * `--fail-on-license`: license policy findings (category `license`) count
+   * toward the exit code with the same severity and confidence thresholds.
+   * Without it they never do.
+   */
+  failOnLicense?: boolean;
   /** `run.repositoryControls`: run-level facts for `summary.reductions`. */
   controls?: Partial<RepositoryControls>;
 }
@@ -1122,6 +1273,17 @@ function zeroCategories(): Record<HeadlineCategory, number> {
   return { code: 0, secrets: 0, config: 0, dependencies: 0 };
 }
 
+/** License policy findings of a run: kept out of every security count. */
+export interface LicenseSummary {
+  /** Active license findings (not suppressed, not false positive). */
+  active: number;
+  byRule: { denied: number; review: number; unknown: number };
+  bySeverity: Record<Severity, number>;
+  /** Those that count toward the exit code (only with `--fail-on-license`). */
+  counting: number;
+  failOnLicense: boolean;
+}
+
 /** Every engine of a finding: its own and those of the results merged into it. */
 export function findingEngines(finding: Finding): string[] {
   return [...new Set([finding.provenance.engine, ...(finding.provenance.engines ?? [])])];
@@ -1147,7 +1309,14 @@ export interface ImportSummary {
 }
 
 export interface FindingSummary {
-  thresholds: { minConfidence: Confidence; failOn: Severity; newOnly: boolean };
+  thresholds: { minConfidence: Confidence; failOn: Severity; newOnly: boolean; failOnLicense?: boolean };
+  /**
+   * License policy findings (`license-denied`, `license-review`,
+   * `license-unknown`); present only when the run has any or counts them.
+   * They are not part of the headline or any other count of this summary
+   * except `exitCode`, and only with `--fail-on-license`.
+   */
+  licenses?: LicenseSummary;
   /** Present when the run imported SARIF files. */
   imports?: ImportSummary;
   /** Active findings (not suppressed, not false positive) at confidence >= minConfidence. */
@@ -1407,6 +1576,7 @@ export function countsTowardExitCode(
 ): boolean {
   if (!isActionable(finding)) return false;
   if (finding.kind === "hotspot") return false;
+  if (finding.category === "license" && options.failOnLicense !== true) return false;
   if (!severityAtLeast(finding.severity, options.failOn ?? "high")) return false;
   const confidence = applyVerdictConfidence(finding).confidence;
   if (!confidenceAtLeast(confidence, options.minConfidence ?? "medium")) {
@@ -1422,11 +1592,20 @@ export function summarizeFindings(
   options: CountOptions = {},
 ): FindingSummary {
   // A reviewer's confirmed / likely verdict outranks the scan's lowering.
-  const findings = rawFindings.map(applyVerdictConfidence);
-  const hotspots = rawHotspots.map(applyVerdictConfidence);
+  // License policy findings are counted on their own (`licenses`).
+  const findings = rawFindings
+    .filter((finding) => finding.category !== "license")
+    .map(applyVerdictConfidence);
+  const licenseFindings = rawFindings
+    .filter((finding) => finding.category === "license")
+    .map(applyVerdictConfidence);
+  const hotspots = rawHotspots
+    .filter((finding) => finding.category !== "license")
+    .map(applyVerdictConfidence);
   const minConfidence = options.minConfidence ?? "medium";
   const failOn = options.failOn ?? "high";
   const newOnly = Boolean(options.newOnly);
+  const failOnLicense = options.failOnLicense === true;
   const active = findings.filter(isActionable);
   const headline = active.filter((finding) =>
     confidenceAtLeast(finding.confidence, minConfidence),
@@ -1546,9 +1725,32 @@ export function summarizeFindings(
   const inline = suppressedAll.filter(
     (finding) => finding.suppression?.source === "inline",
   ).length;
-  const counting = findings.filter((finding) =>
-    countsTowardExitCode(finding, { minConfidence, failOn, newOnly }),
+  const licenseCounting = licenseFindings.filter((finding) =>
+    countsTowardExitCode(finding, { minConfidence, failOn, newOnly, failOnLicense }),
   ).length;
+  const counting =
+    findings.filter((finding) =>
+      countsTowardExitCode(finding, { minConfidence, failOn, newOnly }),
+    ).length + licenseCounting;
+  let licenses: LicenseSummary | undefined;
+  if (licenseFindings.length > 0 || failOnLicense) {
+    const activeLicenses = licenseFindings.filter(isActionable);
+    const bySeverity = zeroSeverities();
+    const byRule = { denied: 0, review: 0, unknown: 0 };
+    for (const finding of activeLicenses) {
+      bySeverity[finding.severity] += 1;
+      if (finding.ruleId === "license-denied") byRule.denied += 1;
+      else if (finding.ruleId === "license-review") byRule.review += 1;
+      else byRule.unknown += 1;
+    }
+    licenses = {
+      active: activeLicenses.length,
+      byRule,
+      bySeverity,
+      counting: licenseCounting,
+      failOnLicense,
+    };
+  }
   const controls = options.controls ?? {};
   const atFailOn = (finding: Finding): boolean =>
     finding.kind !== "hotspot" && severityAtLeast(finding.severity, failOn);
@@ -1567,7 +1769,8 @@ export function summarizeFindings(
   const byInline = suppressedAll.filter((finding) => finding.suppression?.source === "inline");
 
   return {
-    thresholds: { minConfidence, failOn, newOnly },
+    thresholds: { minConfidence, failOn, newOnly, ...(failOnLicense ? { failOnLicense: true } : {}) },
+    ...(licenses ? { licenses } : {}),
     headline: { total: headline.length, bySeverity, byCategory, matrix },
     dependencies: countDependencies(
       headline.filter((finding) => finding.category === "sca"),
@@ -1664,6 +1867,8 @@ export interface RunPolicy {
   noInlineIgnore: boolean;
   /** Engines selected for the run. */
   engines: string[];
+  /** `--fail-on-license`; present (true) only when the run was scanned with it. */
+  failOnLicense?: true;
 }
 
 function recordOf(value: unknown): Record<string, unknown> {
@@ -1700,6 +1905,7 @@ export function runPolicy(run: Record<string, unknown>): RunPolicy {
     engines: Array.isArray(engines)
       ? engines.filter((engine): engine is string => typeof engine === "string")
       : [],
+    ...(pick("failOnLicense") === true ? { failOnLicense: true as const } : {}),
   };
 }
 
@@ -1709,6 +1915,7 @@ export function countOptionsOf(policy: RunPolicy): Required<Omit<CountOptions, "
     failOn: policy.failOn,
     minConfidence: policy.minConfidence,
     newOnly: policy.baselineUsed && !policy.failOnExisting,
+    failOnLicense: policy.failOnLicense === true,
   };
 }
 
@@ -1795,7 +2002,7 @@ export function countAdjustments(findings: readonly Finding[]): Record<string, n
  */
 export function findingsJsonRun(run: Record<string, unknown>): Record<string, unknown> {
   const args = recordOf(run.args);
-  const policy = runPolicy(run);
+  const { failOnLicense, ...policy } = runPolicy(run);
   return {
     runId: run.runId,
     tool: run.tool,
@@ -1806,6 +2013,7 @@ export function findingsJsonRun(run: Record<string, unknown>): Record<string, un
     profile: typeof args.profile === "string" ? args.profile : "standard",
     offline: args.offline === true,
     ...policy,
+    ...(failOnLicense ? { failOnLicense: true } : {}),
     ...(run.repositoryControls ? { repositoryControls: repositoryControlsOf(run) } : {}),
     ...(run.baseline ? { baseline: run.baseline } : {}),
     ...(run.scope ? { scope: run.scope } : {}),
@@ -1869,6 +2077,8 @@ export function buildReportContext(
     minConfidence: policy.minConfidence,
     failOn: policy.failOn,
     failOnExisting: policy.failOnExisting,
+    ...(policy.failOnLicense ? { failOnLicense: true } : {}),
+    ...(isDependencySummary(run.dependencies) ? { dependencies: run.dependencies } : {}),
     ...(policy.baselineUsed
       ? {
           baseline: {
@@ -1898,8 +2108,24 @@ export function summarizeContext(context: ReportContext): FindingSummary {
     minConfidence: context.minConfidence ?? "medium",
     failOn: context.failOn ?? "high",
     newOnly: Boolean(context.baseline) && !context.failOnExisting,
+    ...(context.failOnLicense ? { failOnLicense: true } : {}),
     ...(context.repositoryControls ? { controls: context.repositoryControls } : {}),
   });
+}
+
+/** A run.json `dependencies` block of the expected shape (older runs have none). */
+function isDependencySummary(value: unknown): value is DependencySummary {
+  const record = recordOf(value);
+  const licenses = recordOf(record.licenses);
+  return (
+    typeof record.components === "number" &&
+    typeof record.occurrences === "number" &&
+    typeof record.direct === "number" &&
+    typeof record.transitive === "number" &&
+    typeof licenses.declared === "number" &&
+    typeof licenses.missing === "number" &&
+    Array.isArray(licenses.top)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2403,8 +2629,17 @@ export function renderSummaryText(summary: FindingSummary): string[] {
   for (const warning of reductionWarnings(summary, "en")) {
     lines.push(`WARNING: ${warning.replace(/`/g, "")}`);
   }
+  const licenses = summary.licenses;
+  if (licenses) {
+    lines.push(
+      `License policy: ${licenses.active} finding(s) (denied ${licenses.byRule.denied}, review ${licenses.byRule.review}, unknown ${licenses.byRule.unknown}); ` +
+        (licenses.failOnLicense
+          ? `${licenses.counting} count toward the exit code (--fail-on-license)`
+          : "not counted above, no effect on the exit code (--fail-on-license counts them)"),
+    );
+  }
   lines.push(
-    `Exit code: ${summary.exitCode.code} - ${summary.exitCode.counting === 1 ? "1 finding counts" : `${summary.exitCode.counting} findings count`} toward the exit code (severity >= ${failOn}, confidence >= ${minConfidence}${newOnly ? ", new since the baseline only" : ""})`,
+    `Exit code: ${summary.exitCode.code} - ${summary.exitCode.counting === 1 ? "1 finding counts" : `${summary.exitCode.counting} findings count`} toward the exit code (severity >= ${failOn}, confidence >= ${minConfidence}${newOnly ? ", new since the baseline only" : ""}${summary.thresholds.failOnLicense ? ", license findings included" : ""})`,
   );
   return lines;
 }
@@ -2675,10 +2910,14 @@ function disputeText(review: NonNullable<Finding["review"]>, l: Labels): string 
 }
 
 export function renderMarkdown(input: ReportContext): string {
-  // Confirmed / likely verdicts restore confidence (idempotent).
+  // Confirmed / likely verdicts restore confidence (idempotent). License
+  // policy findings are listed in their own section, never with the security
+  // findings; the summary counts them on their own.
+  const allFindings = input.findings.map(applyVerdictConfidence);
+  const licenseRecords = allFindings.filter((finding) => finding.category === "license");
   const context: ReportContext = {
     ...input,
-    findings: input.findings.map(applyVerdictConfidence),
+    findings: allFindings.filter((finding) => finding.category !== "license"),
     ...(input.hotspots ? { hotspots: input.hotspots.map(applyVerdictConfidence) } : {}),
   };
   const l = REPORT_LABELS[context.lang];
@@ -2721,7 +2960,7 @@ export function renderMarkdown(input: ReportContext): string {
     };
   };
   const allHotspots = context.hotspots ?? [];
-  const summary = summarizeContext(context);
+  const summary = summarizeContext({ ...context, findings: allFindings });
   const active = context.findings.filter(isActionable);
   const headline = active.filter((finding) =>
     confidenceAtLeast(finding.confidence, minConfidence),
@@ -3399,6 +3638,11 @@ export function renderMarkdown(input: ReportContext): string {
     lines.push("");
   };
 
+  // ---- Dependencies and licenses (SBOM / license policy runs) ------------
+  if (context.dependencies || licenseRecords.length > 0) {
+    renderDependencyLicenseSection(lines, section, context, licenseRecords, summary);
+  }
+
   // ---- 4. Low-confidence candidates -------------------------------------
   section(l.lowConfidence);
   lines.push(`> ${fmt(l.lowConfidenceNote, { minConfidence })}`, "");
@@ -3745,6 +3989,16 @@ function fixDescription(finding: Finding): string {
   return finding.fix ? redactText(finding.fix.description) : "";
 }
 
+/**
+ * SARIF level of a license policy finding: `warning` for a denied license,
+ * `note` otherwise; `error` for a denied license only with
+ * `--fail-on-license` (then it can fail the run).
+ */
+function licenseSarifLevel(ruleId: string, failOnLicense: boolean): "error" | "warning" | "note" {
+  if (ruleId !== "license-denied") return "note";
+  return failOnLicense ? "error" : "warning";
+}
+
 function sarifLevel(severity: Severity): "error" | "warning" | "note" {
   if (severity === "critical" || severity === "high") return "error";
   if (severity === "medium") return "warning";
@@ -3770,6 +4024,7 @@ export function renderSarif(input: ReportContext): string {
   const rules: SarifRule[] = [];
   const ruleIndex = new Map<string, number>();
 
+  const failOnLicense = context.failOnLicense === true;
   const addRule = (
     id: string,
     title: string,
@@ -3779,6 +4034,7 @@ export function renderSarif(input: ReportContext): string {
     cwe: string | undefined,
     owasp: string | undefined,
     help: string,
+    license = false,
   ): void => {
     if (ruleIndex.has(id)) return;
     ruleIndex.set(id, rules.length);
@@ -3789,10 +4045,11 @@ export function renderSarif(input: ReportContext): string {
       fullDescription: { text: help },
       help: { text: help },
       defaultConfiguration: {
-        level: kind === "hotspot" ? "note" : sarifLevel(severity),
+        level: license ? licenseSarifLevel(id, failOnLicense) : kind === "hotspot" ? "note" : sarifLevel(severity),
       },
       properties: {
-        tags: ["security", ...(cwe ? [cwe] : []), ...(owasp ? [owasp] : [])],
+        // License policy findings are not security results.
+        tags: license ? ["license"] : ["security", ...(cwe ? [cwe] : []), ...(owasp ? [owasp] : [])],
         severity,
         confidence,
         kind,
@@ -3825,6 +4082,7 @@ export function renderSarif(input: ReportContext): string {
       finding.cwe,
       finding.owasp,
       capSarifText(`${finding.message ?? finding.title}\n\n${finding.remediation}`),
+      finding.category === "license",
     );
   }
 
@@ -3835,7 +4093,12 @@ export function renderSarif(input: ReportContext): string {
     return {
     ruleId: finding.ruleId,
     ruleIndex: ruleIndex.get(finding.ruleId) ?? 0,
-    level: finding.kind === "hotspot" ? "note" : sarifLevel(finding.severity),
+    level:
+      finding.category === "license"
+        ? licenseSarifLevel(finding.ruleId, failOnLicense)
+        : finding.kind === "hotspot"
+          ? "note"
+          : sarifLevel(finding.severity),
     rank: Math.min(
       100,
       SEVERITY_ORDER[finding.severity] * 15 +

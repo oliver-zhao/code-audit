@@ -39,6 +39,8 @@ export interface AnnotationOptions {
   minConfidence?: Confidence;
   /** True when a baseline is active: existing findings are not annotated. */
   newOnly?: boolean;
+  /** `--fail-on-license`: license policy findings are annotated too. */
+  failOnLicense?: boolean;
 }
 
 /**
@@ -78,6 +80,7 @@ export function renderAnnotations(
       failOn: options.failOn,
       minConfidence: options.minConfidence,
       newOnly: options.newOnly,
+      failOnLicense: options.failOnLicense,
     }),
   );
   interface Item {

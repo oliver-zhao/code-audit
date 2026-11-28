@@ -1,0 +1,549 @@
+/**
+ * Regression tests for the F10 adversarial review (H1-H2, M1-M6, L1-L9).
+ * Every input is a small hand-made lockfile or manifest.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  LicenseIndex,
+  buildSbomModel,
+  evaluatePackageLicenses,
+  generateSbom,
+  installedLicenseInputs,
+  normalizeLicense,
+  parseLicensePolicy,
+  parsePackageLock,
+  parsePnpmLock,
+  parsePomXml,
+  parseYarnLock,
+  renderCycloneDx,
+  scanProject,
+  type HttpClient,
+  type ScaPackage,
+} from "../src/index.js";
+import { countedFindings } from "../../../scripts/action/prepare.mjs";
+import { CLI, cleanup, makeTempDir, writeFile } from "./helpers.js";
+
+const temp = makeTempDir("sbom-review");
+const outside = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-f10r-"));
+afterAll(() => {
+  cleanup(temp);
+  cleanup(outside);
+});
+let counter = 0;
+function project(files: Record<string, string>): string {
+  counter += 1;
+  const root = path.join(temp, `r${counter}`);
+  for (const [name, content] of Object.entries(files)) writeFile(root, name, content);
+  return root;
+}
+type Json = Record<string, unknown>;
+const byName = (packages: ScaPackage[]) => Object.fromEntries(packages.map((p) => [`${p.name}@${p.version}`, p]));
+
+/** OSV mock: every package has one HIGH advisory. */
+const highForEverything: HttpClient = {
+  async postJson(_url, body) {
+    const queries = (body as { queries: unknown[] }).queries;
+    return { results: queries.map(() => ({ vulns: [{ id: "GHSA-f10r-0001" }] })) };
+  },
+  async getJson() {
+    return {
+      id: "GHSA-f10r-0001",
+      summary: "test advisory",
+      severity: [{ type: "CVSS_V3", score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N" }],
+    };
+  },
+};
+
+// The reviewer's npm/cli case: minipass@3.3.6 is a dev-only nested copy under
+// libtap (sorted first) and a runtime, bundled copy under minipass-pipeline.
+const MINIPASS_LOCK = JSON.stringify({
+  name: "cli",
+  lockfileVersion: 3,
+  packages: {
+    "": { name: "cli", version: "1.0.0", dependencies: { "minipass-pipeline": "^1.2.4" }, devDependencies: { libtap: "^1.4.0" } },
+    "node_modules/libtap": { version: "1.4.1", dev: true, license: "ISC" },
+    "node_modules/libtap/node_modules/minipass": { version: "3.3.6", dev: true, license: "ISC" },
+    "node_modules/minipass-pipeline": { version: "1.2.4", license: "ISC" },
+    "node_modules/minipass-pipeline/node_modules/minipass": { version: "3.3.6", inBundle: true, license: "ISC" },
+    "node_modules/x/node_modules/onlydev": { version: "1.0.0", dev: true },
+    "node_modules/y/node_modules/onlydev": { version: "1.0.0", dev: true },
+    "node_modules/x/node_modules/mixed": { version: "1.0.0", dev: true },
+    "node_modules/y/node_modules/mixed": { version: "1.0.0", optional: true },
+    "node_modules/x/node_modules/tslib": { version: "2.8.1", optional: true },
+    "node_modules/y/node_modules/tslib": { version: "2.8.1" },
+  },
+});
+
+describe("H1: duplicate name@version copies merge their scope", () => {
+  it("dev only if every copy is dev, optional only if every copy is optional, else runtime", () => {
+    const parsed = byName(parsePackageLock(MINIPASS_LOCK, "package-lock.json").packages);
+    expect(parsed["minipass@3.3.6"]).toMatchObject({ scope: "runtime" });
+    expect(parsed["minipass@3.3.6"]?.dev).toBeUndefined();
+    expect(parsed["onlydev@1.0.0"]).toMatchObject({ scope: "dev", dev: true });
+    expect(parsed["mixed@1.0.0"]).toMatchObject({ scope: "runtime" });
+    expect(parsed["tslib@2.8.1"]).toMatchObject({ scope: "runtime" });
+  });
+
+  it("keeps the runtime advisory and the denied license at full weight", async () => {
+    const root = project({ "package-lock.json": MINIPASS_LOCK, ".code-audit-license.yml": "deny: [ISC]\nunknown: allow\n" });
+    const result = await scanProject({ root, engines: ["builtin"], http: highForEverything, formats: ["json"], sbom: "cyclonedx" });
+    const advisory = result.findings.find((f) => f.category === "sca" && f.package === "minipass");
+    expect(advisory).toMatchObject({ confidence: "high", dependencyScope: "runtime" });
+    expect(advisory?.adjustments ?? []).not.toContain("dev-dependency");
+    const license = result.findings.find((f) => f.category === "license" && f.package === "minipass");
+    expect(license).toMatchObject({ ruleId: "license-denied", severity: "high" });
+    const sbom = JSON.parse(fs.readFileSync(path.join(result.runDir, "sbom.cdx.json"), "utf8")) as { components: Json[] };
+    expect(sbom.components.find((c) => c.name === "minipass")?.scope).toBe("required");
+    const libtapLicense = result.findings.find((f) => f.category === "license" && f.package === "libtap");
+    expect(libtapLicense?.ruleId).toBe("license-review"); // dev cap
+  }, 60_000);
+});
+
+const YARN_V1 = `# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.
+# yarn lockfile v1
+
+
+"@babel/code-frame@^7.0.0", "@babel/code-frame@^7.10.4":
+  version "7.12.13"
+  resolved "https://registry.yarnpkg.com/@babel/code-frame/-/code-frame-7.12.13.tgz#abc"
+  integrity sha512-AAAA
+  dependencies:
+    "@babel/highlight" "^7.12.13"
+
+"@babel/highlight@^7.12.13":
+  version "7.13.10"
+  resolved "https://registry.yarnpkg.com/@babel/highlight/-/highlight-7.13.10.tgz#def"
+
+lodash@4.17.20, lodash@^4.17.0:
+  version "4.17.20"
+  resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#123"
+
+jest@^26.0.0:
+  version "26.6.3"
+  dependencies:
+    lodash "^4.17.0"
+
+orphan@^1.0.0:
+  version "1.0.0"
+
+local-pkg@file:./local:
+  version "0.0.1"
+  resolved "file:./local"
+`;
+
+const YARN_BERRY = `# This file is generated by running "yarn install" inside your project.
+
+__metadata:
+  version: 6
+  cacheKey: 8
+
+"lodash@npm:^4.17.20, lodash@npm:^4.17.21":
+  version: 4.17.21
+  resolution: "lodash@npm:4.17.21"
+  checksum: abc
+  languageName: node
+  linkType: hard
+
+"left-pad@npm:1.3.0":
+  version: 1.3.0
+  resolution: "left-pad@npm:1.3.0"
+  dependencies:
+    lodash: ^4.17.20
+  languageName: node
+  linkType: hard
+
+"vitest@npm:^1.0.0":
+  version: 1.6.0
+  resolution: "vitest@npm:1.6.0"
+  languageName: node
+  linkType: hard
+
+"resolve@patch:resolve@npm%3A1.22.8#~builtin<compat/resolve>":
+  version: 1.22.8
+  resolution: "resolve@patch:resolve@npm%3A1.22.8#~builtin<compat/resolve>::version=1.22.8&hash=c3c19d"
+  languageName: node
+  linkType: hard
+
+"my-app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "my-app@workspace:."
+  dependencies:
+    left-pad: 1.3.0
+    vitest: ^1.0.0
+  languageName: unknown
+  linkType: soft
+
+"tool@portal:../tool::locator=my-app%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "tool@portal:../tool::locator=my-app%40workspace%3A."
+  languageName: node
+  linkType: soft
+`;
+
+describe("H2: yarn.lock and pom.xml are read", () => {
+  it("parses yarn classic with direct and scope from package.json", () => {
+    const manifest = { dependencies: { "@babel/code-frame": "^7.0.0", lodash: "4.17.20" }, devDependencies: { jest: "^26.0.0" } };
+    const parsed = parseYarnLock(YARN_V1, "yarn.lock", [manifest]);
+    const by = byName(parsed.packages);
+    expect(Object.keys(by).sort()).toEqual([
+      "@babel/code-frame@7.12.13",
+      "@babel/highlight@7.13.10",
+      "jest@26.6.3",
+      "lodash@4.17.20",
+      "orphan@1.0.0",
+    ]);
+    expect(by["@babel/code-frame@7.12.13"]).toMatchObject({ direct: true, scope: "runtime", line: 5, manager: "yarn" });
+    expect(by["@babel/highlight@7.13.10"]).toMatchObject({ direct: false, scope: "runtime" });
+    expect(by["jest@26.6.3"]).toMatchObject({ direct: true, scope: "dev" });
+    expect(by["lodash@4.17.20"]).toMatchObject({ direct: true, scope: "runtime" }); // runtime beats the dev path through jest
+    expect(by["orphan@1.0.0"]).toMatchObject({ direct: false, scope: "unknown" });
+    expect(parsed.warnings.join("\n")).toContain("local (file:/link:) entries");
+  });
+
+  it("parses yarn berry, skipping workspace, patch and portal entries", () => {
+    const parsed = parseYarnLock(YARN_BERRY, "yarn.lock", [{ dependencies: { "left-pad": "1.3.0" }, devDependencies: { vitest: "^1.0.0" } }]);
+    const by = byName(parsed.packages);
+    expect(Object.keys(by).sort()).toEqual(["left-pad@1.3.0", "lodash@4.17.21", "vitest@1.6.0"]);
+    expect(by["left-pad@1.3.0"]).toMatchObject({ direct: true, scope: "runtime" });
+    expect(by["lodash@4.17.21"]).toMatchObject({ direct: false, scope: "runtime" });
+    expect(by["vitest@1.6.0"]).toMatchObject({ direct: true, scope: "dev" });
+    // Without a manifest the workspace entry gives the direct dependencies.
+    const bare = byName(parseYarnLock(YARN_BERRY, "yarn.lock").packages);
+    expect(bare["left-pad@1.3.0"]).toMatchObject({ direct: true, scope: "runtime" });
+  });
+
+  it("yarn-only project: SBOM, advisories and the license policy see the packages", async () => {
+    const root = project({
+      "package.json": JSON.stringify({ name: "y", dependencies: { lodash: "4.17.20" } }),
+      "yarn.lock": `# yarn lockfile v1\n\nlodash@4.17.20:\n  version "4.17.20"\n  resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#1"\n`,
+    });
+    const sbom = generateSbom({ root, format: "cyclonedx" });
+    const doc = JSON.parse(sbom.text) as { components: Json[]; dependencies: Json[] };
+    expect(doc.components.map((c) => c.purl)).toEqual(["pkg:npm/lodash@4.17.20"]);
+    expect(doc.dependencies[0]?.dependsOn).toEqual(["pkg:npm/lodash@4.17.20"]);
+    const policy = writeFile(outside, "denyall.yml", 'deny: ["*"]\nunknown: deny\n');
+    const cli = spawnSync(process.execPath, [CLI, "scan", root, "--offline", "--no-external", "--format", "json", "--license-policy", policy, "--fail-on-license"], { encoding: "utf8", timeout: 60_000 });
+    expect(cli.stdout).toContain("License policy: 1 finding(s)");
+    expect(cli.status).toBe(1);
+  }, 60_000);
+
+  it("reads pom.xml dependencies with properties and project.version, listing the unresolved ones", () => {
+    const pom = `<project>
+  <groupId>com.example</groupId>
+  <artifactId>app</artifactId>
+  <version>2.5.0</version>
+  <properties>
+    <log4j.version>2.14.1</log4j.version>
+  </properties>
+  <dependencyManagement><dependencies><dependency><groupId>m</groupId><artifactId>managed</artifactId><version>9</version></dependency></dependencies></dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-core</artifactId>
+      <version>\${log4j.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.example</groupId>
+      <artifactId>sibling</artifactId>
+      <version>\${project.version}</version>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>junit</groupId>
+      <artifactId>junit</artifactId>
+      <version>4.12</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
+  </dependencies>
+  <build><plugins><plugin><dependencies><dependency><groupId>p</groupId><artifactId>plugdep</artifactId><version>1</version></dependency></dependencies></plugin></plugins></build>
+</project>`;
+    const parsed = parsePomXml(pom, "pom.xml");
+    const by = byName(parsed.packages);
+    expect(Object.keys(by).sort()).toEqual([
+      "com.example:sibling@2.5.0",
+      "junit:junit@4.12",
+      "org.apache.logging.log4j:log4j-core@2.14.1",
+    ]);
+    expect(by["junit:junit@4.12"]?.scope).toBe("dev");
+    expect(by["com.example:sibling@2.5.0"]?.scope).toBe("optional");
+    expect(parsed.warnings.join("\n")).toContain("Maven results are partial");
+    expect(parsed.warnings.join("\n")).toContain("org.slf4j:slf4j-api");
+  });
+
+  it("puts Maven into the SBOM and marks it (and empty files) as incomplete", () => {
+    const root = project({
+      "pom.xml": "<project><dependencies><dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.12</version></dependency></dependencies></project>",
+      "web/package.json": JSON.stringify({ dependencies: { react: "^18" } }),
+      "broken/package-lock.json": "{ not json",
+    });
+    const result = generateSbom({ root, format: "cyclonedx" });
+    const doc = JSON.parse(result.text) as { components: Json[]; metadata: { properties: Json[] } };
+    expect(doc.components.map((c) => c.purl)).toEqual(["pkg:maven/junit/junit@4.12"]);
+    expect(result.summary.complete).toBe(false);
+    const files = result.summary.incomplete.map((item) => item.file).sort();
+    expect(files).toEqual(["broken/package-lock.json", "pom.xml", "web/package.json"]);
+    expect(doc.metadata.properties).toContainEqual({ name: "code-audit:complete", value: "false" });
+    expect(doc.metadata.properties.some((p) => String(p.value).startsWith("pom.xml: Maven"))).toBe(true);
+    expect(result.warnings.some((w) => w.includes("broken/package-lock.json: no dependencies were read"))).toBe(true);
+  });
+
+  it("--fail-on-license with an incomplete inventory, or without a policy, prints a WARNING", () => {
+    const root = project({
+      "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { a: "1" } }, "node_modules/a": { version: "1.0.0", license: "MIT" } } }),
+      "pom.xml": "<project><dependencies/></project>",
+    });
+    const policy = writeFile(outside, "allow-mit.yml", "allow: [MIT]\n");
+    const incomplete = spawnSync(process.execPath, [CLI, "scan", root, "--offline", "--no-external", "--format", "json", "--license-policy", policy, "--fail-on-license"], { encoding: "utf8", timeout: 60_000 });
+    expect(incomplete.stdout).toContain("WARNING: --fail-on-license: the dependency inventory is incomplete");
+    const noPolicy = spawnSync(process.execPath, [CLI, "scan", root, "--offline", "--no-external", "--format", "json", "--fail-on-license"], { encoding: "utf8", timeout: 60_000 });
+    expect(noPolicy.stdout).toContain("WARNING: --fail-on-license: no license policy is in force");
+    const untrusted = spawnSync(process.execPath, [CLI, "scan", root, "--offline", "--no-external", "--format", "json", "--fail-on-license", "--untrusted"], { encoding: "utf8", timeout: 60_000 });
+    expect(untrusted.stdout).toContain("with --untrusted the repository's .code-audit-license.yml is not read");
+  }, 120_000);
+});
+
+describe("license policy matching (M1, M2, L3)", () => {
+  const lic = (text: string) => [{ license: normalizeLicense(text), source: "lockfile" }];
+  const decide = (policyText: string, license: string) => evaluatePackageLicenses(parseLicensePolicy(policyText), lic(license), "runtime");
+
+  it("M1: LicenseRef-* that no entry names is decided by unknown", () => {
+    expect(decide("deny: [GPL-*]\nunknown: deny\n", "LicenseRef-Proprietary")).toMatchObject({ decision: "deny", reason: "unrecognized" });
+    expect(decide("deny: [GPL-*]\nunknown: deny\n", "LicenseRef-GPL-3.0")).toMatchObject({ decision: "deny" });
+    expect(decide("deny: [GPL-*]\nunknown: deny\n", "DocumentRef-a:LicenseRef-b")).toMatchObject({ decision: "deny" });
+    expect(decide("allow: [MIT]\nunknown: review\n", "LicenseRef-Proprietary")).toMatchObject({ decision: "review", reason: "unrecognized" });
+    expect(decide("allow: [LicenseRef-Company]\nunknown: deny\n", "LicenseRef-Company")).toMatchObject({ decision: "allow" });
+  });
+
+  it("M2: deny covers -only/-or-later/+; allow of X covers X+", () => {
+    expect(decide("deny: [GPL-3.0]\n", "GPL-3.0+").decision).toBe("deny");
+    expect(decide("deny: [GPL-3.0-only]\n", "GPL-3.0-or-later").decision).toBe("deny");
+    expect(decide("deny: [GPL-3.0-or-later]\n", "GPL-3.0-only").decision).toBe("deny");
+    expect(decide("deny: [LGPL-3.0-only]\n", "LGPL-3.0+").decision).toBe("deny");
+    expect(decide("review: [MPL-2.0]\n", "MPL-2.0+").decision).toBe("review");
+    expect(decide("allow: [Apache-2.0]\nunlisted: review\n", "Apache-2.0+").decision).toBe("allow");
+    expect(decide("allow: [GPL-3.0-only]\nunlisted: review\n", "GPL-3.0-or-later").decision).toBe("allow");
+    expect(decide("allow: [GPL-2.0-or-later]\nunlisted: review\n", "GPL-2.0-only").decision).toBe("review");
+    // an exact entry still beats the variant: allow GPL-3.0-or-later explicitly
+    expect(decide("deny: [GPL-3.0-only]\nallow: [GPL-3.0-or-later]\n", "GPL-3.0-or-later").decision).toBe("allow");
+  });
+
+  it("L3: exceptions are matched on their own and unknown ones are unknown", () => {
+    expect(decide("deny: [Commons-Clause]\n", "Apache-2.0 WITH Commons-Clause").decision).toBe("deny");
+    expect(decide("allow: [MIT]\nunknown: deny\n", "MIT WITH Foo-exception")).toMatchObject({ decision: "deny", reason: "unrecognized" });
+    expect(decide("allow: [MIT, Foo-exception]\nunknown: deny\n", "MIT WITH Foo-exception").decision).toBe("allow");
+    expect(decide("allow: [GPL-2.0-only]\nunknown: deny\n", "GPL-2.0-only WITH Classpath-exception-2.0").decision).toBe("allow");
+    expect(decide("deny: [GPL-2.0-only WITH Classpath-exception-2.0]\nallow: [GPL-*]\n", "GPL-2.0-only WITH Classpath-exception-2.0").decision).toBe("deny");
+  });
+});
+
+describe("M3/M4: npm and pnpm workspaces, aliases and direct dependencies", () => {
+  const WORKSPACE_LOCK = JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      "": { name: "root", workspaces: ["workspaces/*"], dependencies: { sw: "npm:string-width@^4" }, devDependencies: { tap: "^16" } },
+      "workspaces/arborist": { name: "@npmcli/arborist", version: "10.0.5", dependencies: { semver: "^7" } },
+      "node_modules/@npmcli/arborist": { resolved: "workspaces/arborist", link: true },
+      "node_modules/sw": { name: "string-width", version: "4.2.3" },
+      "node_modules/semver": { version: "7.6.0" },
+      "node_modules/tap": { version: "16.3.0", dev: true },
+      "node_modules/hoisted-transitive": { version: "1.0.0" },
+      "node_modules/../../secret/pkgA": { version: "1.0.0" },
+    },
+  });
+
+  it("skips workspace folders and links, uses alias names, and takes direct from the manifests", () => {
+    const parsed = parsePackageLock(WORKSPACE_LOCK, "package-lock.json");
+    const by = byName(parsed.packages);
+    expect(Object.keys(by).sort()).toEqual(["hoisted-transitive@1.0.0", "semver@7.6.0", "string-width@4.2.3", "tap@16.3.0"]);
+    expect(by["string-width@4.2.3"]?.direct).toBe(true);
+    expect(by["semver@7.6.0"]?.direct).toBe(true); // declared by a workspace
+    expect(by["tap@16.3.0"]).toMatchObject({ direct: true, scope: "dev" });
+    expect(by["hoisted-transitive@1.0.0"]?.direct).toBe(false);
+    expect(parsed.warnings.join("\n")).toContain("invalid package path");
+    const doc = renderCycloneDx(buildSbomModel("root", parsed.packages)) as { dependencies: Array<{ dependsOn: string[] }> };
+    expect(doc.dependencies[0]?.dependsOn.sort()).toEqual(["pkg:npm/semver@7.6.0", "pkg:npm/string-width@4.2.3", "pkg:npm/tap@16.3.0"]);
+  });
+
+  it("pnpm: direct from importers, scope from dev/optional flags or the importer", () => {
+    const lock = `lockfileVersion: '6.0'
+importers:
+  .:
+    dependencies:
+      react:
+        specifier: ^18.0.0
+        version: 18.2.0
+    devDependencies:
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.0(@types/node@20.0.0)
+  packages/lib:
+    dependencies:
+      shared:
+        specifier: workspace:*
+        version: link:../shared
+packages:
+  /react@18.2.0:
+    resolution: {integrity: sha512-x}
+    dev: false
+  /vitest@1.6.0(@types/node@20.0.0):
+    resolution: {integrity: sha512-y}
+    dev: true
+  /loose-envify@1.4.0:
+    resolution: {integrity: sha512-z}
+    dev: false
+`;
+    const by = byName(parsePnpmLock(lock, "pnpm-lock.yaml").packages);
+    expect(by["react@18.2.0"]).toMatchObject({ direct: true, scope: "runtime" });
+    expect(by["vitest@1.6.0"]).toMatchObject({ direct: true, scope: "dev" });
+    expect(by["loose-envify@1.4.0"]).toMatchObject({ direct: false, scope: "runtime" });
+  });
+
+  it("pnpm 9: transitive scope from the snapshot graph", () => {
+    const lock = `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      react:
+        specifier: ^18
+        version: 18.2.0
+    devDependencies:
+      vitest:
+        specifier: ^1
+        version: 1.6.0(@types/node@20.0.0)
+packages:
+  react@18.2.0:
+    resolution: {integrity: sha512-a}
+  loose-envify@1.4.0:
+    resolution: {integrity: sha512-b}
+  vitest@1.6.0:
+    resolution: {integrity: sha512-c}
+  tinypool@0.8.4:
+    resolution: {integrity: sha512-d}
+  stray@1.0.0:
+    resolution: {integrity: sha512-e}
+snapshots:
+  react@18.2.0:
+    dependencies:
+      loose-envify: 1.4.0
+  loose-envify@1.4.0: {}
+  vitest@1.6.0(@types/node@20.0.0):
+    dependencies:
+      tinypool: 0.8.4
+  tinypool@0.8.4: {}
+  stray@1.0.0: {}
+`;
+    const by = byName(parsePnpmLock(lock, "pnpm-lock.yaml").packages);
+    expect(by["loose-envify@1.4.0"]).toMatchObject({ direct: false, scope: "runtime" });
+    expect(by["tinypool@0.8.4"]).toMatchObject({ direct: false, scope: "dev" });
+    expect(by["vitest@1.6.0"]).toMatchObject({ direct: true, scope: "dev" });
+    expect(by["stray@1.0.0"]).toMatchObject({ direct: false, scope: "unknown" });
+  });
+
+  it("a workspace member's package.json is covered by the enclosing lockfile", () => {
+    const root = project({
+      "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { workspaces: ["packages/*"] }, "packages/a": { name: "a", version: "1.0.0", dependencies: { ms: "2" } }, "node_modules/ms": { version: "2.1.3" } } }),
+      "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+      "packages/a/package.json": JSON.stringify({ name: "a", dependencies: { ms: "2" } }),
+    });
+    const result = generateSbom({ root, format: "cyclonedx" });
+    expect(result.summary).toMatchObject({ complete: true, components: 1, direct: 1 });
+  });
+
+  it("L1: pnpm 11 two-document lockfiles parse", () => {
+    const lock = `---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3\npackages:\n  ms@2.1.3:\n    resolution: {integrity: sha512-a}\nsnapshots:\n  ms@2.1.3: {}\n`;
+    const parsed = parsePnpmLock(lock, "pnpm-lock.yaml");
+    expect(parsed.warnings).toEqual([]);
+    expect(byName(parsed.packages)["ms@2.1.3"]).toMatchObject({ direct: true, scope: "runtime" });
+  });
+});
+
+describe("M5: lockfiles in test, example and docs paths", () => {
+  const lock = (name: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { [name]: "1" } }, [`node_modules/${name}`]: { version: "1.0.0", license: "GPL-3.0-only" } } });
+  it("are left out by default, counted, and kept with --sbom-include-tests or --untrusted", async () => {
+    const root = project({
+      "package-lock.json": lock("real"),
+      "test/fixtures/app/package-lock.json": lock("fixture-only"),
+      "examples/demo/package-lock.json": lock("example-only"),
+    });
+    expect(generateSbom({ root, format: "cyclonedx" }).summary).toMatchObject({ components: 1, excludedLockfiles: { total: 2 } });
+    expect(generateSbom({ root, format: "cyclonedx", includeTests: true }).summary.components).toBe(3);
+    const policy = writeFile(outside, "deny-gpl.yml", "deny: [GPL-*]\n");
+    const plain = await scanProject({ root, offline: true, engines: ["builtin"], licensePolicy: policy, formats: ["json"] });
+    expect(plain.findings.filter((f) => f.category === "license").map((f) => f.package)).toEqual(["real"]);
+    expect(plain.warnings.some((w) => w.includes("2 lockfile(s) in test, example or docs paths"))).toBe(true);
+    const all = await scanProject({ root, offline: true, engines: ["builtin"], licensePolicy: policy, sbomIncludeTests: true, formats: ["json"] });
+    expect(all.findings.filter((f) => f.category === "license")).toHaveLength(3);
+  }, 60_000);
+});
+
+describe("M6: license findings in SARIF and the Action", () => {
+  it("are tagged license, note/warning, and error for denied only with failOnLicense", async () => {
+    const root = project({
+      "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { a: "1", b: "1" } }, "node_modules/a": { version: "1.0.0", license: "GPL-3.0" }, "node_modules/b": { version: "1.0.0", license: "LGPL-2.1-only" } } }),
+      ".code-audit-license.yml": "deny: [GPL-*]\nreview: [LGPL-*]\n",
+    });
+    const levels = async (failOnLicense: boolean) => {
+      const result = await scanProject({ root, offline: true, engines: ["builtin"], formats: ["sarif", "json"], failOnLicense });
+      const sarif = JSON.parse(fs.readFileSync(path.join(result.runDir, "results.sarif"), "utf8")) as {
+        runs: Array<{ results: Array<{ ruleId: string; level: string }>; tool: { driver: { rules: Array<{ id: string; properties: { tags: string[] } }> } } }>;
+      };
+      const run = sarif.runs[0];
+      const tags = run?.tool.driver.rules.find((r) => r.id === "license-denied")?.properties.tags;
+      const findingsJson = JSON.parse(fs.readFileSync(path.join(result.runDir, "findings.json"), "utf8")) as Json;
+      return {
+        tags,
+        denied: run?.results.find((r) => r.ruleId === "license-denied")?.level,
+        review: run?.results.find((r) => r.ruleId === "license-review")?.level,
+        counted: (countedFindings(findingsJson) as Array<{ category: string }>).filter((f) => f.category === "license").length,
+      };
+    };
+    expect(await levels(false)).toEqual({ tags: ["license"], denied: "warning", review: "note", counted: 0 });
+    expect(await levels(true)).toEqual({ tags: ["license"], denied: "error", review: "note", counted: 2 });
+  }, 60_000);
+});
+
+describe("LOW items", () => {
+  it("L2: bidi and zero-width characters are stripped from every output", async () => {
+    const root = project({
+      "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { "inj2": "1" } }, "node_modules/inj2": { version: "1.0.0", license: "‮TIM‬ OR MIT​" } } }),
+      ".code-audit-license.yml": "allow: [Apache-2.0]\n",
+    });
+    const result = await scanProject({ root, offline: true, engines: ["builtin"], formats: ["json", "sarif", "md"], sbom: "cyclonedx" });
+    for (const name of ["findings.json", "results.sarif", "run.json", "sbom.cdx.json", "report.md"]) {
+      const text = fs.readFileSync(path.join(result.runDir, name), "utf8");
+      expect(text, name).not.toMatch(/[‪-‮⁦-⁩​-‏]/);
+    }
+  }, 60_000);
+
+  it("L4: CycloneDX expressions use LicenseRef- for non-SPDX ids; X+ is an expression", () => {
+    const pkgs: ScaPackage[] = [
+      { name: "a", version: "1", ecosystem: "npm", file: "l", line: 1, manager: "npm", direct: true, license: "MIT OR Proprietary" },
+      { name: "b", version: "1", ecosystem: "npm", file: "l", line: 2, manager: "npm", direct: true, license: "Apache-2.0+" },
+    ];
+    const index = new LicenseIndex(pkgs.map((p) => ({ ecosystem: "npm", name: p.name, version: p.version, license: p.license as string, source: "lockfile" })));
+    const doc = renderCycloneDx(buildSbomModel("x", pkgs, index)) as { components: Json[]; metadata: { properties: Json[] } };
+    expect(doc.components.find((c) => c.name === "a")?.licenses).toEqual([{ expression: "MIT OR LicenseRef-Proprietary", acknowledgement: "declared" }]);
+    expect(doc.components.find((c) => c.name === "b")?.licenses).toEqual([{ expression: "Apache-2.0+", acknowledgement: "declared" }]);
+    // L5: the content-derived serial number is documented in the document itself.
+    expect(doc.metadata.properties.some((p) => p.name === "code-audit:serial-number")).toBe(true);
+  });
+
+  it("L7: nested npm copies are read under --license-from-installed", () => {
+    const root = project({
+      "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { a: "1" } }, "node_modules/a": { version: "1.0.0" }, "node_modules/x": { version: "2.0.0" }, "node_modules/a/node_modules/x": { version: "1.0.0" } } }),
+      "node_modules/x/package.json": JSON.stringify({ name: "x", version: "2.0.0", license: "MIT" }),
+      "node_modules/a/node_modules/x/package.json": JSON.stringify({ name: "x", version: "1.0.0", license: "ISC" }),
+    });
+    const parsed = parsePackageLock(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"), "package-lock.json");
+    const inputs = installedLicenseInputs(root, parsed.packages);
+    expect(inputs.inputs.map((i) => `${i.name}@${i.version}:${i.license}`).sort()).toEqual(["x@1.0.0:ISC", "x@2.0.0:MIT"]);
+  });
+});

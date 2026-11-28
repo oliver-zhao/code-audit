@@ -32,6 +32,7 @@ import {
   isInsideCanonical,
   registerRunIndex,
   renderRunReport,
+  runSbomInfo,
   resolveInside,
   resolveWithinBase,
   runStatus,
@@ -685,6 +686,19 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
   if (typeof args.baseline === "string" && args.baseline.trim()) {
     baselinePath = resolveInside(validated.root, args.baseline);
   }
+  // `licensePolicy`: like the baseline, inside the audit root. With
+  // `untrusted` a policy inside the audited repository would let it relax its
+  // own check, and a model cannot name one outside: refused.
+  let licensePolicyPath: string | undefined;
+  if (typeof args.licensePolicy === "string" && args.licensePolicy.trim()) {
+    if (args.untrusted === true) {
+      throw new ToolError(
+        "licensePolicy is refused with untrusted: a policy inside the audited repository could relax its own check (use the CLI with --license-policy naming a file outside the repository)",
+        "INVALID_ARGUMENT",
+      );
+    }
+    licensePolicyPath = resolveInside(validated.root, args.licensePolicy);
+  }
   // `import`: SARIF files of other scanners. Like the baseline, every path
   // must resolve inside the audit root (symbolic links followed), so a model
   // cannot make the server read an arbitrary file; the file must exist and
@@ -822,6 +836,10 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     ...(history !== undefined ? { history } : {}),
     // Read again inside the root when the scan opens them (no swap to a link).
     ...(imports.length > 0 ? { imports, importsInsideRoot: true } : {}),
+    ...(args.sbom === "cyclonedx" || args.sbom === "spdx" ? { sbom: args.sbom } : {}),
+    ...(args.licenseFromInstalled === true ? { licenseFromInstalled: true } : {}),
+    ...(args.failOnLicense === true ? { failOnLicense: true } : {}),
+    ...(licensePolicyPath ? { licensePolicy: licensePolicyPath } : {}),
     ...(vex.length > 0 ? { vex, vexInsideRoot: true } : {}),
     ...(args.noRepoVex === true ? { noRepoVex: true } : {}),
     ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
@@ -1174,10 +1192,45 @@ function addFindingTool(base: ServerBase, args: Record<string, unknown>): unknow
   );
 }
 
+/**
+ * `audit_report` format `sbom`: where the run's SBOM file is and the
+ * dependency and license summary, never the document itself (it can be
+ * large; read it from the path).
+ */
+function sbomReport(base: ServerBase, runId: string, args: Record<string, unknown>): unknown {
+  const info = runSbomInfo(runId, lookupOptions(base, runId, args));
+  if (info.files.length === 0) {
+    throw new ToolError(
+      "this run has no SBOM: start a scan with audit_start sbom \"cyclonedx\" or \"spdx\" (CLI: code-audit scan --sbom cyclonedx, or code-audit sbom <dir>)",
+      "SBOM_NOT_FOUND",
+    );
+  }
+  return {
+    run_id: info.runId,
+    run_dir: info.runDir,
+    format: "sbom",
+    path: (info.files[0] as { path: string }).path,
+    files: info.files,
+    // License names in the summary come from the audited repository.
+    untrusted_content: true,
+    note: TRUSTED_NOTE,
+    text: wrapContent(JSON.stringify({ dependencies: info.dependencies })),
+  };
+}
+
 function reportTool(base: ServerBase, args: Record<string, unknown>): unknown {
   const runId = String(args.run_id ?? "");
   const formatValue =
     typeof args.format === "string" ? args.format : "summary";
+  if (formatValue === "sbom") {
+    if (args.blind === true) {
+      throw new ToolError(
+        "blind mode renders only format summary: md, json and sarif carry every verdict. An independent reviewer does not call audit_report",
+        "BLIND_FORMAT",
+      );
+    }
+    return sbomReport(base, runId, args);
+  }
   const allowed: ReportOutputFormat[] = ["md", "json", "sarif", "summary"];
   if (!allowed.includes(formatValue as ReportOutputFormat)) {
     throw new Error(`format must be one of ${allowed.join(", ")}`);
@@ -1401,6 +1454,26 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .boolean()
           .optional()
           .describe("Also copy the report files to <root>/.audit/latest/."),
+        sbom: z
+          .enum(["cyclonedx", "spdx"])
+          .optional()
+          .describe(
+            "Also write a software bill of materials of the parsed dependencies into the run (sbom.cdx.json, CycloneDX 1.6, or sbom.spdx.json, SPDX 2.3); audit_report format sbom returns its path. The license policy (licensePolicy, or the repository's .code-audit-license.yml; neither with untrusted) adds license-denied / license-review / license-unknown findings, which are kept out of the security counts.",
+          ),
+        licenseFromInstalled: z
+          .boolean()
+          .optional()
+          .describe("Also read licenses from installed dependencies inside the root (node_modules/*/package.json, .venv site-packages)."),
+        licensePolicy: z
+          .string()
+          .optional()
+          .describe(
+            "License policy file inside the audit root (default: the root's .code-audit-license.yml). Refused with untrusted, where no repository policy is read at all.",
+          ),
+        failOnLicense: z
+          .boolean()
+          .optional()
+          .describe("License policy findings count toward the exit code (same failOn and minConfidence thresholds)."),
         history: z
           .union([z.boolean(), z.string()])
           .optional()
@@ -1667,9 +1740,9 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
       inputSchema: {
         ...runIdShape,
         format: z
-          .enum(["md", "json", "sarif", "summary"])
+          .enum(["md", "json", "sarif", "summary", "sbom"])
           .optional()
-          .describe("summary returns review counts and the counting summary (same numbers as audit_status and the report cover); md/json/sarif write files."),
+          .describe("summary returns review counts and the counting summary (same numbers as audit_status and the report cover); md/json/sarif write files; sbom returns the path of the run's SBOM (audit_start sbom) and the dependency and license summary, not the document."),
         blind: z
           .boolean()
           .optional()
