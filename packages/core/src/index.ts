@@ -34,3 +34,4 @@ export * from "./sarifImport.js";
 export * from "./fix.js";
 export * from "./lineSnapshot.js";
 export * from "./fixVerify.js";
+export * from "./vex.js";

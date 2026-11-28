@@ -152,6 +152,9 @@ Starts a scan in the background and returns immediately.
 | `includeDev` | boolean | false | Dev and optional dependency advisories at full weight (`--include-dev`). |
 | `includePlaceholders` | boolean | false | Placeholder-looking secrets at normal confidence (`--include-placeholders`). |
 | `noIgnoreFile` | boolean | false | Do not apply `.code-audit-ignore` (`--no-ignore-file`). |
+| `vex` | list of strings | none | VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) applied to dependency findings (`--vex`; at most 64). Every path must resolve inside the audit root (`PATH_OUTSIDE_ROOT` otherwise, also when the file has moved outside it by the time the scan reads it), so it counts as a file of the repository: not applied with `untrusted`. See [vex.md](vex.md). |
+| `noRepoVex` | boolean | false | Do not read `vex.json` and `.vex/*.json` of the root (`--no-repo-vex`). |
+| `vexMaxAgeDays` | integer | 365 | Warn about VEX statements older than this many days; 0 never (`--vex-max-age`). |
 | `untrusted` | boolean | false | The repository cannot lower its own result; implies the six switches above and scans default-excluded directories (`--untrusted`). |
 | `profile` | `quick` \| `standard` | `standard` | `quick`: built-in engines only and no OSV.dev lookups; `standard`: every installed engine (`--profile`). |
 | `since` | string | none | Only findings in files changed since this git ref (`--since`). |
@@ -317,7 +320,13 @@ blind mode). An item that more than one engine reported, or that came from
 an imported SARIF file, has `engines` (every engine, for example
 `["builtin-rules", "import:codeql"]` for a code-audit finding a CodeQL
 result was merged into) and `imported_from` (the imported tools, for
-example `["codeql"]`). An item with a
+example `["codeql"]`).
+A suppressed item has `suppression`: `source` (`ignore-file`,
+`inline`, `sarif`, `vex`), `origin` (`repository` for an inline comment or a
+VEX file of the audited repository, `operator` for a `--vex` file outside it,
+`imported` for a SARIF suppression, `unknown` for the ignore file) and
+`justification` (the stated reason, redacted, cut at 300 characters and
+wrapped like repository content). An item with a
 verdict also has `independently_reviewed` (boolean), when it is true
 `independent_status` (the agreeing independent reviewer's own status, which
 can be weaker than the decision: `likely` for a `confirmed` finding) and, for `proof_gap`,

@@ -116,6 +116,13 @@ import {
 } from "./external/index.js";
 
 import { SarifImportError, importSarifFiles, importedToken } from "./sarifImport.js";
+import {
+  DEFAULT_VEX_MAX_AGE_DAYS,
+  applyVex,
+  loadVexFiles,
+  repositoryVexFiles,
+  type VexSource,
+} from "./vex.js";
 import type { RedactRange } from "./redact.js";
 
 export { defaultRulesDir, TOOL_NAME, TOOL_VERSION };
@@ -238,6 +245,21 @@ export interface ScanOptions {
   importsInsideRoot?: boolean;
   /** Bytes of all imported SARIF files together (CLI `--max-sarif-mib`). */
   importMaxTotalBytes?: number;
+  /**
+   * VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) named by whoever runs
+   * the scan (`--vex`, repeatable). A relative path is taken from the root.
+   * With `untrusted` only a file outside the audited repository is applied.
+   */
+  vex?: string[];
+  /** Do not read `vex.json` and `.vex/*.json` of the audited repository. */
+  noRepoVex?: boolean;
+  /**
+   * Every `vex` file must be inside the root when the scan reads it (MCP):
+   * it is then read through the path jail, never through a link.
+   */
+  vexInsideRoot?: boolean;
+  /** Statements older than this many days are named in a warning (0: never). */
+  vexMaxAgeDays?: number;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -540,27 +562,30 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     options.noBaseline !== true && typeof options.baseline === "string" && options.baseline !== ""
       ? options.baseline
       : undefined;
+  const explicitVex = (options.vex ?? []).filter((file) => typeof file === "string" && file !== "");
+  const operatorFilesGiven =
+    explicitIgnoreFile !== undefined || explicitBaseline !== undefined || explicitVex.length > 0;
   const operatorFileNotes: string[] = [];
   const workTree =
-    untrusted && (explicitIgnoreFile !== undefined || explicitBaseline !== undefined)
+    untrusted && operatorFilesGiven
       ? await gitWorkTreeRoot(validated.root, { pathEnv: options.pathEnv })
       : undefined;
   // A `.git` FILE (a gitfile: linked worktree, submodule, or one pointing at
   // any other repository) between the root and its work tree's top level
   // makes the repository boundary unknowable: refuse operator files.
   const gitFileAt =
-    untrusted && (explicitIgnoreFile !== undefined || explicitBaseline !== undefined)
+    untrusted && operatorFilesGiven
       ? gitFileBetween(validated.root, workTree)
       : undefined;
   if (gitFileAt !== undefined) {
     operatorFileNotes.push(
-      `--ignore-file and --baseline are not applied with --untrusted: ${gitFileAt} is a file (a gitfile), not a directory, so the boundary of the audited repository cannot be determined`,
+      `--ignore-file, --baseline and --vex are not applied with --untrusted: ${gitFileAt} is a file (a gitfile), not a directory, so the boundary of the audited repository cannot be determined`,
     );
   }
   // Paths are compared in canonical form (real path with the file system's
   // spelling); on a case-insensitive file system also without case.
   const caseInsensitive =
-    untrusted && (explicitIgnoreFile !== undefined || explicitBaseline !== undefined)
+    untrusted && operatorFilesGiven
       ? isCaseInsensitiveFileSystem(validated.root)
       : false;
   const outsideRepository = (file: string): boolean =>
@@ -598,6 +623,39 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   if (operatorBaseline && explicitBaseline !== undefined) {
     assertReadable(path.resolve(explicitBaseline), "--baseline");
   }
+  // `--vex <file>`: VEX documents named by whoever runs the scan. With
+  // `--untrusted` only a file outside the repository (absolute path) is
+  // read, like --ignore-file; a file inside it belongs to the repository.
+  const vexSources: VexSource[] = [];
+  const refusedVex: string[] = [];
+  for (const file of explicitVex) {
+    if (untrusted && !outsideRepository(file)) {
+      refusedVex.push(file);
+      continue;
+    }
+    const abs = path.isAbsolute(file) ? path.resolve(file) : path.resolve(validated.root, file);
+    assertReadable(abs, "--vex");
+    const inside = isInsideRoot(validated.root, abs);
+    if (options.vexInsideRoot === true && !inside) {
+      throw new Error(`PATH_OUTSIDE_ROOT: VEX file is not inside the audit root: ${file}`);
+    }
+    vexSources.push({
+      abs,
+      display: inside ? path.relative(fs.realpathSync(validated.root), fs.realpathSync(abs)).split(path.sep).join("/") : abs,
+      origin: inside || (workTree !== undefined && isInsideTree(workTree, abs, caseInsensitive)) ? "repository" : "operator",
+    });
+  }
+  // The repository's own VEX files: never with --untrusted.
+  const repositoryVex = options.noRepoVex === true ? [] : repositoryVexFiles(validated.root);
+  if (!untrusted) {
+    for (const rel of repositoryVex) {
+      vexSources.push({ abs: path.join(validated.root, rel), display: rel, origin: "repository" });
+    }
+  }
+  const vexMaxAgeDays =
+    options.vexMaxAgeDays !== undefined && Number.isFinite(options.vexMaxAgeDays) && options.vexMaxAgeDays >= 0
+      ? Math.floor(options.vexMaxAgeDays)
+      : DEFAULT_VEX_MAX_AGE_DAYS;
   const noInlineIgnore = untrusted || options.noInlineIgnore === true;
   const builtinEnabled = selected.has("builtin");
   const pathEnv = options.pathEnv;
@@ -1395,6 +1453,29 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       started.getUTCFullYear(),
     );
 
+    // ---- VEX: statements about dependency advisories ----
+    // Applied before the ignore file; a suppressed finding stays listed.
+    const loadedVex = loadVexFiles(vexSources, { now: started, maxAgeDays: vexMaxAgeDays, root: validated.root });
+    for (const warning of loadedVex.warnings) warnings.push(warning);
+    if (untrusted && options.noRepoVex !== true && repositoryVex.length > 0) {
+      warnings.push(
+        `--untrusted: ${repositoryVex.length} VEX file(s) of the audited repository (${repositoryVex.slice(0, 3).join(", ")}${repositoryVex.length > 3 ? ", ..." : ""}) were not read`,
+      );
+    }
+    for (const file of refusedVex) {
+      warnings.push(
+        `--vex is not applied with --untrusted: ${file} is inside the audited directory or its git work tree, or not an absolute path (name a file outside the repository)`,
+      );
+    }
+    for (const source of vexSources) {
+      if (untrusted && source.origin === "operator") {
+        warnings.push(`--untrusted: applied the VEX file given with --vex: ${source.abs}`);
+      }
+    }
+    const vexResult = applyVex(findings, loadedVex.statements);
+    findings = vexResult.findings;
+    for (const warning of vexResult.warnings) warnings.push(warning);
+
     // ---- Ignore file: mark matching findings and hotspots as suppressed ----
     const ignorePath = resolveIgnoreFile({
       root: validated.root,
@@ -1610,6 +1691,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         isInsideRoot(validated.root, ignorePath),
       // With `--untrusted` only the tool's own `.audit/` directory is left.
       toolOutputFiles: untrusted ? 0 : inv.toolOutput.length + inv.toolOutputUnread,
+      vexFromRepository: loadedVex.files.some((file) => file.origin === "repository" && file.statements > 0),
       excludedSourceFiles: inv.excludedSource,
     };
     if (inv.toolOutputUnread > 0) {
@@ -1657,6 +1739,17 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       !includeTests,
     );
     if (historyCoverage) coverage.history = historyCoverage;
+    if (vexSources.length > 0 || refusedVex.length > 0 || (untrusted && repositoryVex.length > 0)) {
+      coverage.vex = {
+        files: loadedVex.files,
+        statements: loadedVex.statements.length,
+        suppressed: vexResult.suppressed,
+        annotated: vexResult.annotated,
+        underInvestigation: vexResult.underInvestigation,
+        maxAgeDays: vexMaxAgeDays,
+        repositoryFilesRead: !untrusted && options.noRepoVex !== true,
+      };
+    }
 
     // The path classification comes from the audited repository. Counts go
     // into the run so every report can show how much it changed.
@@ -1735,6 +1828,16 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           ? { operatorBaseline: path.resolve(explicitBaseline) }
           : {}),
         ...(options.diffLines === true ? { diffLines: true } : {}),
+        // VEX files that were read (explicit and from the repository).
+        ...(vexSources.length > 0
+          ? {
+              vex: vexSources.map((source) => ({ file: source.display, origin: source.origin })),
+            }
+          : {}),
+        ...(options.noRepoVex === true ? { noRepoVex: true } : {}),
+        ...(untrusted && vexSources.some((source) => source.origin === "operator")
+          ? { operatorVex: vexSources.filter((source) => source.origin === "operator").map((source) => source.abs) }
+          : {}),
       },
       startedAt: started.toISOString(),
       finishedAt: finished.toISOString(),
@@ -1811,6 +1914,10 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     run.toolConfig = toolConfigHashes(validated.root, [
       ...(explicitIgnoreFile !== undefined ? [explicitIgnoreFile] : []),
       ...(explicitBaseline !== undefined ? [explicitBaseline] : []),
+      // Explicit VEX files outside the root by absolute path; those inside by
+      // their relative path (the repository ones are listed by toolConfigHashes).
+      ...vexSources.filter((source) => source.origin === "operator" || path.isAbsolute(source.display)).map((source) => source.abs),
+      ...vexSources.filter((source) => !path.isAbsolute(source.display)).map((source) => source.display),
     ]);
     run.integrity = {
       records: recordsDigest([...findings, ...hotspots]),

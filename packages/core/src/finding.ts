@@ -50,13 +50,34 @@ export type FindingKind = z.infer<typeof FindingKindSchema>;
 /** How a finding came to be suppressed. */
 export const SuppressionSchema = z.object({
   // `sarif`: the tool that wrote an imported SARIF file marked the result as suppressed.
-  source: z.enum(["ignore-file", "inline", "sarif"]),
+  // `vex`: a VEX statement (OpenVEX or CycloneDX) says the dependency is not affected.
+  source: z.enum(["ignore-file", "inline", "sarif", "vex"]),
   entry: z.number().int().nonnegative().optional(),
   reason: z.string(),
   /** Ignore-file expiry date (YYYY-MM-DD), when the entry has one. */
   expires: z.string().optional(),
 });
 export type Suppression = z.infer<typeof SuppressionSchema>;
+
+/** A VEX statement applied to a dependency finding. */
+export const VexAnnotationSchema = z.object({
+  status: z.enum(["not_affected", "affected", "fixed", "under_investigation"]),
+  format: z.enum(["openvex", "cyclonedx"]),
+  file: z.string(),
+  origin: z.enum(["repository", "operator"]),
+  statement: z.string(),
+  vulnerability: z.string(),
+  justification: z.string().optional(),
+  impact: z.string().optional(),
+  action: z.string().optional(),
+  timestamp: z.string().optional(),
+  suppressed: z.boolean(),
+  /** Vulnerability ids of the finding that VEX statements cover (partial coverage). */
+  coveredIds: z.array(z.string()).optional(),
+  /** Advisories of the finding that no suppressing statement covers. */
+  uncoveredIds: z.array(z.string()).optional(),
+});
+export type VexAnnotationRecord = z.infer<typeof VexAnnotationSchema>;
 
 export const PATH_CONTEXTS = ["test", "docs", "example", "vendored", "generated"] as const;
 
@@ -209,6 +230,11 @@ export const FindingSchema = z
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     /** Present when the finding was suppressed by an ignore file or inline comment. */
     suppression: SuppressionSchema.optional(),
+    /**
+     * The VEX statement applied to this dependency finding (see vex.ts):
+     * present whatever the status; `suppressed` says whether it suppressed it.
+     */
+    vex: VexAnnotationSchema.optional(),
     /** Present when a baseline was used: whether this finding is new or existing. */
     baselineState: z.enum(["new", "existing"]).optional(),
     // SCA-specific fields.
@@ -218,6 +244,10 @@ export const FindingSchema = z
     fixedVersion: z.string().optional(),
     advisoryId: z.string().optional(),
     aliases: z.array(z.string()).optional(),
+    /** SCA: the advisory records grouped into this finding, each with its own OSV aliases. */
+    advisoryMembers: z.array(z.object({ id: z.string(), aliases: z.array(z.string()) })).optional(),
+    /** SCA: `advisoryMembers` (or an alias list in it) was cut at a cap; VEX never suppresses such a finding. */
+    advisoryMembersTruncated: z.boolean().optional(),
     dependencyPath: z.string().optional(),
     reachable: z.enum(["yes", "no", "unknown"]).optional(),
     dependencyScope: z.enum(["runtime", "optional", "dev", "unknown"]).optional(),

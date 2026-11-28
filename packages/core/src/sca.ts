@@ -2757,6 +2757,19 @@ export interface AdvisorySummary {
   details: string;
   cwe: string;
   references: string[];
+  /**
+   * Every advisory record of the group with its own OSV aliases (at most
+   * 32 records of 32 aliases): a VEX statement must cover each of them.
+   */
+  members: AdvisoryMember[];
+  /** True when `members` or an alias list of a member was cut at the caps. */
+  membersTruncated?: boolean;
+}
+
+/** One advisory record of a group and the aliases OSV gives for it. */
+export interface AdvisoryMember {
+  id: string;
+  aliases: string[];
 }
 
 /**
@@ -2839,9 +2852,21 @@ export function summarizeAdvisoryGroup(
     ]),
   ].slice(0, 5);
 
+  let membersTruncated = ordered.length > 32;
+  const members: AdvisoryMember[] = ordered.slice(0, 32).map((entry) => {
+    const all = (entry.detail?.aliases ?? []).filter(
+      (alias): alias is string => typeof alias === "string" && alias.length > 0,
+    );
+    const kept = all.filter((alias) => alias.length <= 200);
+    if (kept.length !== all.length || kept.length > 32) membersTruncated = true;
+    return { id: entry.id, aliases: kept.slice(0, 32) };
+  });
+
   return {
     advisoryId,
     aliases,
+    members,
+    ...(membersTruncated ? { membersTruncated: true } : {}),
     severity: severity ?? "medium",
     ...(cvss !== undefined ? { cvss } : {}),
     ...(fixedVersion ? { fixedVersion } : {}),
@@ -2889,7 +2914,11 @@ export function buildScaFinding(input: {
   const { advisory, name, version } = input;
   // `dependencyScope` is an additive SCA field; the finding schema passes
   // unknown keys through, so it reaches the JSON report unchanged.
-  const init: FindingInit & { dependencyScope: DependencyScope } = {
+  const init: FindingInit & {
+    dependencyScope: DependencyScope;
+    advisoryMembers: AdvisoryMember[];
+    advisoryMembersTruncated?: boolean;
+  } = {
     ruleId: `sca-${advisory.advisoryId.toLowerCase()}`,
     title: truncate(`${name}@${version}: ${advisory.summary}`, 160),
     category: "sca",
@@ -2912,6 +2941,9 @@ export function buildScaFinding(input: {
     aliases: advisory.aliases,
     dependencyPath: input.dependencyPath,
     dependencyScope: input.scope ?? "unknown",
+    advisoryMembers: advisory.members,
+    // VEX never suppresses a group it cannot see in full.
+    ...(advisory.membersTruncated ? { advisoryMembersTruncated: true } : {}),
     reachable: "unknown",
     provenance: input.provenance,
   };

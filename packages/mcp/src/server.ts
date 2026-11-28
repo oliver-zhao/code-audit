@@ -55,6 +55,7 @@ import {
   type Severity,
   type VerdictRole,
   type VerdictStatus,
+  redactText,
 } from "@code-audit/core";
 
 export const MCP_SERVER_NAME = "code-audit";
@@ -480,6 +481,8 @@ function compactFinding(finding: {
   fix?: { description: string; replacements?: Array<{ line: number; startColumn: number; endColumn: number; deleted: string; inserted: string }> };
   fixVerification?: { result: string; reason?: string; checkedAt: string };
   provenance?: { engine: string; engines?: string[] };
+  suppression?: { source: string; reason: string };
+  vex?: { origin?: string; status?: string; justification?: string; file?: string };
 }, blind = false): Record<string, unknown> {
   // Every engine that reported the finding, when more than one did or an
   // imported SARIF file did (engine names are id tokens: import:<tool>).
@@ -542,6 +545,27 @@ function compactFinding(finding: {
                   ...(finding.fix.replacements.length > 1 ? { more_replacements: finding.fix.replacements.length - 1 } : {}),
                 }
               : {}),
+          },
+        }
+      : {}),
+    // Why a suppressed finding is suppressed: the mechanism, whether the
+    // audited repository supplied it, and the stated reason (repository
+    // text, so wrapped and redacted).
+    ...(finding.status === "suppressed" && finding.suppression
+      ? {
+          suppression: {
+            source: finding.suppression.source,
+            origin:
+              finding.suppression.source === "vex"
+                ? finding.vex?.origin === "operator"
+                  ? "operator"
+                  : "repository"
+                : finding.suppression.source === "sarif"
+                  ? "imported"
+                  : finding.suppression.source === "inline"
+                    ? "repository"
+                    : "unknown",
+            justification: wrapContent(redactText(finding.suppression.reason).slice(0, 300)),
           },
         }
       : {}),
@@ -693,6 +717,25 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
       imports.push(resolved);
     }
   }
+  // `vex`: VEX documents (OpenVEX / CycloneDX). Like the baseline, every
+  // path must resolve inside the audit root, so a model cannot make the
+  // server read an arbitrary file. A file inside the root is a file of the
+  // audited repository: not applied with `untrusted`.
+  const vex: string[] = [];
+  if (args.vex !== undefined) {
+    if (!Array.isArray(args.vex)) throw new ToolError("vex must be an array of paths", "INVALID_ARGUMENT");
+    if (args.vex.length > 64) throw new ToolError("at most 64 VEX files", "INVALID_ARGUMENT");
+    for (const item of args.vex) {
+      if (typeof item !== "string" || !item.trim()) {
+        throw new ToolError("vex entries must be non-empty paths", "INVALID_ARGUMENT");
+      }
+      vex.push(resolveInside(validated.root, item));
+    }
+  }
+  const vexMaxAgeDays =
+    typeof args.vexMaxAgeDays === "number" && Number.isInteger(args.vexMaxAgeDays) && args.vexMaxAgeDays >= 0
+      ? args.vexMaxAgeDays
+      : undefined;
   // `history`: true or a revision range, validated before the run starts
   // (the same check as `--history=<range>`).
   const { parseHistoryOption } = await import("@code-audit/core");
@@ -773,6 +816,9 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     ...(history !== undefined ? { history } : {}),
     // Read again inside the root when the scan opens them (no swap to a link).
     ...(imports.length > 0 ? { imports, importsInsideRoot: true } : {}),
+    ...(vex.length > 0 ? { vex, vexInsideRoot: true } : {}),
+    ...(args.noRepoVex === true ? { noRepoVex: true } : {}),
+    ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
   })
     .then((result) => {
       trackedRuns.set(runId, {
@@ -1308,6 +1354,23 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .boolean()
           .optional()
           .describe("Do not apply the .code-audit-ignore file of the audited repository."),
+        vex: z
+          .array(z.string())
+          .max(64)
+          .optional()
+          .describe(
+            "VEX documents (OpenVEX v0.2.0 or CycloneDX VEX JSON) to apply to dependency findings; each path must be inside the root. A not_affected statement (with a justification or impact statement) suppresses the matching advisory: it stays listed under suppressed findings and does not count. vex.json and .vex/*.json of the root are read anyway unless noRepoVex or untrusted is set.",
+          ),
+        noRepoVex: z
+          .boolean()
+          .optional()
+          .describe("Do not read vex.json and .vex/*.json of the audited repository."),
+        vexMaxAgeDays: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Warn about VEX statements older than this many days (default 365; 0: never)."),
         untrusted: z
           .boolean()
           .optional()
