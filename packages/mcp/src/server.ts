@@ -1248,7 +1248,7 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .array(z.enum(ALL_ENGINES as [string, ...string[]]))
           .optional()
           .describe(
-            "Engines to run: builtin, opengrep, semgrep, osv-scanner, gitleaks. Defaults to every engine whose tool is installed.",
+            "Engines to run: builtin, opengrep, semgrep, osv-scanner, gitleaks, trivy. Defaults to every engine whose tool is installed.",
           ),
         lang: z
           .enum(["en", "zh"])

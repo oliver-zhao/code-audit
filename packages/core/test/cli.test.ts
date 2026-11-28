@@ -154,6 +154,7 @@ describe("doctor", () => {
       "semgrep",
       "osv-scanner",
       "gitleaks",
+      "trivy",
     ]);
   });
 });

@@ -57,7 +57,7 @@ const USAGE = `code-audit ${TOOL_VERSION}
 Usage:
   code-audit scan <path> [--profile quick|standard] [--format md,json,sarif]
                         [--out <dir>] [--offline] [--no-external]
-                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks]
+                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks,trivy]
                         [--fail-on info|low|medium|high|critical]
                         [--min-confidence low|medium|high] [--lang en|zh]
                         [--rules <dir>] [--ignore-file <path>] [--no-ignore-file]
@@ -249,6 +249,11 @@ const TOOL_META: ToolMeta[] = [
     name: "gitleaks",
     url: "https://github.com/gitleaks/gitleaks",
     install: "install gitleaks with your package manager or from the release page",
+  },
+  {
+    name: "trivy",
+    url: "https://trivy.dev",
+    install: "optional (misconfigurations and licenses): install trivy with your package manager or from the release page",
   },
 ];
 
@@ -1063,10 +1068,14 @@ async function runDoctor(args: string[]): Promise<number> {
   const gitleaksAvailable = externalTools.some(
     (tool) => tool.name === "gitleaks" && tool.found,
   );
+  const trivyAvailable = externalTools.some(
+    (tool) => tool.name === "trivy" && tool.found,
+  );
   const tier1 = [
     ...(sastAvailable ? ["opengrep/semgrep"] : []),
     ...(osvAvailable ? ["osv-scanner"] : []),
     ...(gitleaksAvailable ? ["gitleaks"] : []),
+    ...(trivyAvailable ? ["trivy"] : []),
   ];
   const tier = {
     active: tier1.length > 0 ? "Tier 0 + Tier 1" : "Tier 0 only",

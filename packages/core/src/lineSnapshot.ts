@@ -260,6 +260,9 @@ export const TOOL_CONFIG_FILES = [
   ".gitleaksignore",
   ".semgrepignore",
   "osv-scanner.toml",
+  "trivy.yaml",
+  ".trivyignore",
+  ".trivyignore.yaml",
   ".code-audit-ignore",
   ".code-audit-baseline.json",
 ] as const;

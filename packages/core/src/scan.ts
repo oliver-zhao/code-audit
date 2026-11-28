@@ -108,7 +108,11 @@ import {
   runGitleaksHistory,
   runOsvScanner,
   runSemgrep,
+  runTrivy,
+  mergeTrivyIntoBuiltin,
+  filesWithTrivyIgnore,
   selectSastTool,
+  type ExternalLicenseRecord,
   type HistoryCandidate,
   type HistoryScanResult,
   type HistoryTarget,
@@ -129,7 +133,8 @@ export type EngineName =
   | "opengrep"
   | "semgrep"
   | "osv-scanner"
-  | "gitleaks";
+  | "gitleaks"
+  | "trivy";
 
 export const ALL_ENGINES: EngineName[] = [
   "builtin",
@@ -137,6 +142,7 @@ export const ALL_ENGINES: EngineName[] = [
   "semgrep",
   "osv-scanner",
   "gitleaks",
+  "trivy",
 ];
 
 export interface ScanOptions {
@@ -329,10 +335,16 @@ function gitFileBetween(root: string, top: string | undefined): string | undefin
  * the directory it scans, so the audited repository can narrow what that
  * engine reports; the scan says so when one is present.
  */
-const EXTERNAL_CONTROL_FILES: ReadonlyArray<{ engines: EngineName[]; files: string[] }> = [
+const EXTERNAL_CONTROL_FILES: ReadonlyArray<{
+  engines: EngineName[];
+  files: string[];
+  /** The engine is told not to read the files with `--untrusted`. */
+  notReadUntrusted?: boolean;
+}> = [
   { engines: ["gitleaks"], files: [".gitleaks.toml", ".gitleaksignore"] },
   { engines: ["opengrep", "semgrep"], files: [".semgrepignore"] },
   { engines: ["osv-scanner"], files: ["osv-scanner.toml"] },
+  { engines: ["trivy"], files: ["trivy.yaml", ".trivyignore"], notReadUntrusted: true },
 ];
 
 export interface ScanResult {
@@ -349,6 +361,11 @@ export interface ScanResult {
    */
   summary: FindingSummary;
   durationMs: number;
+  /**
+   * License results of external engines (Trivy), one record per package or
+   * license file. In memory only: not written to the run, no policy applied.
+   */
+  externalLicenses: ExternalLicenseRecord[];
 }
 
 export function makeRunId(date: Date): string {
@@ -834,11 +851,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const warnings = [...inv.warnings, ...ruleScan.warnings, ...secretScan.warnings];
     for (const warning of outputWarnings) warnings.push(warning);
     // Temporary entries that killed Gitleaks / history runs left behind.
-    if (historyOption || selected.has("gitleaks")) {
+    if (historyOption || selected.has("gitleaks") || selected.has("trivy")) {
       const swept = sweepStaleTempEntries();
       if (swept > 0) {
         warnings.push(
-          `removed ${swept} stale temporary entr${swept === 1 ? "y" : "ies"} of earlier code-audit runs (code-audit-history-* / code-audit-gitleaks-*) from the system temporary directory`,
+          `removed ${swept} stale temporary entr${swept === 1 ? "y" : "ies"} of earlier code-audit runs (code-audit-history-* / code-audit-gitleaks-* / code-audit-trivy-*) from the system temporary directory`,
         );
       }
     }
@@ -852,6 +869,10 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const externalTools: ExternalToolRecord[] = [];
     const externalSastSecrets: Finding[] = [];
     const externalSca: Finding[] = [];
+    // Trivy misconfigurations: folded into the built-in IaC findings they
+    // duplicate before the cross-engine dedupe.
+    const externalTrivy: Finding[] = [];
+    const externalLicenses: ExternalLicenseRecord[] = [];
     let osvReportedFiles: string[] = [];
 
     if (builtinEnabled) {
@@ -906,6 +927,14 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         detail: "not selected by --engines",
       });
     }
+    if (!selected.has("trivy")) {
+      engines.push({
+        name: "trivy",
+        enabled: false,
+        status: "disabled",
+        detail: "not selected by --engines",
+      });
+    }
 
     // ---- External engines (Opengrep/Semgrep, OSV-Scanner, Gitleaks) ----
     // The three tools are independent, so they run concurrently. Each returns a
@@ -918,6 +947,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       tool?: ExternalToolRecord;
       /** Gitleaks: SHA-256 of the secret of each finding (memory only). */
       secretHashes?: Map<Finding, string>;
+      /** Trivy: license records. */
+      licenses?: ExternalLicenseRecord[];
     }
 
     const runSastEngine = async (): Promise<EngineOutcome> => {
@@ -1049,10 +1080,70 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       };
     };
 
+    const runTrivyEngine = async (): Promise<EngineOutcome> => {
+      const info = await findTool("trivy", { pathEnv });
+      if (!info) {
+        return {
+          engine: { name: "trivy", enabled: false, status: "missing", detail: "not found on PATH" },
+          findings: [],
+          warnings: ["external tool not found: trivy (skipped)"],
+          reportedFiles: [],
+        };
+      }
+      const version = info.version ?? "unknown";
+      const tool: ExternalToolRecord = {
+        name: "trivy",
+        path: info.path,
+        ...(info.version ? { version: info.version } : {}),
+      };
+      const extraWarnings: string[] = [];
+      const ignored = filesWithTrivyIgnore(inv.files);
+      if (ignored.length > 0) {
+        extraWarnings.push(
+          `${ignored.length} file(s) of the audited repository carry trivy:ignore comments (${ignored.slice(0, 3).join(", ")}${ignored.length > 3 ? ", ..." : ""}): trivy honours them and may report less because of them (the built-in rules do not)`,
+        );
+      }
+      const startedAt = Date.now();
+      const result = await runTrivy({
+        root: validated.root,
+        toolPath: info.path,
+        version: info.version,
+        offline,
+        untrusted,
+      });
+      const durationMs = Date.now() - startedAt;
+      const base = { name: "trivy", enabled: true, durationMs };
+      const mode = untrusted
+        ? "; --untrusted: repository trivy.yaml/.trivyignore not read, no network, terraform scanner off"
+        : offline
+          ? "; offline: checks bundle not updated, terraform scanner off"
+          : "";
+      const warningsOut = [...extraWarnings, ...result.warnings];
+      if (result.ok) {
+        return {
+          engine: {
+            ...base,
+            status: "ok",
+            detail: `${result.findings.length} misconfigurations in ${result.configFiles} config files, ${result.licenses.length} license records, version ${version} (${durationMs} ms)${mode}`,
+          },
+          findings: result.findings,
+          warnings: warningsOut,
+          reportedFiles: [],
+          tool,
+          licenses: result.licenses,
+        };
+      }
+      if (result.outcome.timedOut) {
+        return { engine: { ...base, status: "timeout", detail: "timed out" }, findings: [], warnings: warningsOut, reportedFiles: [], tool };
+      }
+      return { engine: { ...base, status: "failed", detail: `exit code ${result.outcome.exitCode}` }, findings: [], warnings: warningsOut, reportedFiles: [], tool };
+    };
+
     const externalTasks: Array<() => Promise<EngineOutcome>> = [];
     if (selected.has("opengrep") || selected.has("semgrep")) externalTasks.push(runSastEngine);
     if (selected.has("osv-scanner")) externalTasks.push(runOsvEngine);
     if (selected.has("gitleaks")) externalTasks.push(runGitleaksEngine);
+    if (selected.has("trivy")) externalTasks.push(runTrivyEngine);
     // The history scan runs alongside the other external engines.
     const historyStarted = Date.now();
     const historyPromise: Promise<HistoryScanResult> | undefined = historyPlan
@@ -1084,6 +1175,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       if (outcome.engine.name === "osv-scanner") {
         for (const finding of outcome.findings) externalSca.push(finding);
         osvReportedFiles = outcome.reportedFiles;
+      } else if (outcome.engine.name === "trivy") {
+        for (const finding of outcome.findings) externalTrivy.push(redactExternalEvidence(finding, ruleScan));
+        for (const record of outcome.licenses ?? []) externalLicenses.push(record);
       } else {
         for (const finding of outcome.findings) {
           const hash = outcome.secretHashes?.get(finding);
@@ -1308,8 +1402,12 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     };
 
     const mergedSca = mergeScaFindings(scaResult.findings, externalSca).map(withDevScope);
+    // Trivy results of a check that a built-in rule reports too are folded
+    // into that rule's finding (it keeps its id and fingerprint).
+    const trivyMerge = mergeTrivyIntoBuiltin(ruleFindings, externalTrivy);
     let mergedSastSecrets = crossEngineDedupe([
-      ...ruleFindings,
+      ...trivyMerge.builtin,
+      ...trivyMerge.remaining,
       ...secretScan.findings.map(withPlaceholderPolicy),
       ...externalSastSecrets.map(withPlaceholderPolicy),
     ]);
@@ -1599,6 +1697,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       // --untrusted).
       const historyReads =
         historyPlan !== undefined && !untrusted && control.engines.includes("gitleaks");
+      if (untrusted && control.notReadUntrusted) continue;
       if (!control.engines.some((engine) => selected.has(engine)) && !historyReads) continue;
       const present = control.files.filter((name) => fs.existsSync(path.join(validated.root, name)));
       if (present.length > 0) {
@@ -1855,6 +1954,6 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       });
     }
 
-    return { runId, runDir, findings, hotspots, coverage, warnings, run, summary, durationMs };
+    return { runId, runDir, findings, hotspots, coverage, warnings, run, summary, durationMs, externalLicenses };
   }
 }
