@@ -23,7 +23,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Finding } from "./finding.js";
-import { normalizePackageName, versionComparator } from "./sca.js";
+import { compareSemver, normalizePackageName, versionComparator } from "./sca.js";
+import { comparePypiVersions } from "./pypi.js";
 import { redactText } from "./redact.js";
 import { readFileNoFollow } from "./safeFs.js";
 import { resolveInside } from "./pathJail.js";
@@ -107,7 +108,7 @@ export interface VexProduct {
   purl: Purl;
   /** Exact version (from the purl or a CycloneDX `versions[].version`). */
   version?: string;
-  /** `vers:` range (CycloneDX `versions[].range`). */
+  /** `vers:` range (CycloneDX `versions[].range`, OpenVEX product `version_range`). */
   range?: string;
   /** CycloneDX `versions[].status`; absent for OpenVEX. */
   versionStatus?: "affected" | "unaffected" | "unknown";
@@ -124,7 +125,10 @@ export interface VexStatement {
   pointer: string;
   /** Vulnerability name as written. */
   vulnerability: string;
-  /** Upper-cased vulnerability name and aliases. */
+  /**
+   * The upper-cased vulnerability name only. Aliases written in the VEX file
+   * are not used for matching: the aliases of an advisory come from OSV.
+   */
   ids: string[];
   status: VexStatus;
   /** Status as written in the file (CycloneDX `analysis.state`). */
@@ -134,8 +138,10 @@ export interface VexStatement {
   impact?: string;
   /** OpenVEX `action_statement` or CycloneDX `analysis.response` (sanitised). */
   action?: string;
-  /** Effective timestamp (ISO), if any. */
+  /** Effective timestamp (ISO), if any; dropped when it lies in the future. */
   timestamp?: string;
+  /** The statement was dated after the scan started (+1 day): its timestamp is ignored. */
+  future?: boolean;
   products: VexProduct[];
 }
 
@@ -149,6 +155,8 @@ export interface VexFileSummary {
   invalid: number;
   /** Statements whose timestamp is older than the maximum age. */
   stale: number;
+  /** Statements dated after the scan (their timestamp is ignored). */
+  future?: number;
   /** Set when the whole file was not used. */
   error?: string;
 }
@@ -182,6 +190,10 @@ export interface VexAnnotation {
   timestamp?: string;
   /** True when the statement suppressed the finding. */
   suppressed: boolean;
+  /** Vulnerability ids covered by suppressing statements. */
+  coveredIds?: string[];
+  /** Advisories no suppressing statement covers (the finding stays active). */
+  uncoveredIds?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +208,21 @@ export function vexText(value: string, max: number = VEX_LIMITS.maxTextChars): s
     .trim();
   const capped = flat.length > max ? `${flat.slice(0, max)}…` : flat;
   return redactText(capped);
+}
+
+// Characters that render as nothing: Hangul fillers and the braille blank.
+const BLANK_LOOKALIKES = new RegExp(`[${[0x115f, 0x1160, 0x3164, 0xffa0, 0x2800].map((code) => String.fromCharCode(code)).join("")}]`, "g");
+
+/** Visible characters of a text: without white space, control, format and combining marks. */
+export function visibleLength(value: string): number {
+  return value.replace(/[\s\p{Cc}\p{Cf}\p{Z}\p{Mn}\p{Me}]/gu, "").replace(BLANK_LOOKALIKES, "").length;
+}
+
+/** A free text that says something: at least 3 visible characters, sanitised. */
+function meaningfulText(value: string): string | undefined {
+  if (visibleLength(value) < 3) return undefined;
+  const text = vexText(value);
+  return text || undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -301,25 +328,46 @@ function sameEcosystem(a: string | undefined, b: string | undefined): boolean {
   return (a ?? "").toLowerCase() === (b ?? "").toLowerCase();
 }
 
-function samePackage(purl: Purl, finding: { package?: string; ecosystem?: string }): boolean {
-  if (!finding.package || !sameEcosystem(purl.ecosystem, finding.ecosystem)) return false;
-  const eco = purl.ecosystem.toLowerCase();
-  const left = normalizePackageName(purl.name, purl.ecosystem);
-  const right = normalizePackageName(finding.package, finding.ecosystem);
-  // npm and Composer names are lower case by rule; compare without case.
-  if (eco === "npm" || eco === "packagist") return left.toLowerCase() === right.toLowerCase();
-  return left === right;
+/** Package name as compared: PEP 503 for PyPI, lower case for npm, Composer and NuGet. */
+export function vexPackageKey(ecosystem: string | undefined, name: string): string {
+  const eco = (ecosystem ?? "").toLowerCase();
+  const normalized = normalizePackageName(name, ecosystem);
+  if (eco === "npm" || eco === "packagist" || eco === "nuget") return `${eco}\u0000${normalized.toLowerCase()}`;
+  return `${eco}\u0000${normalized}`;
 }
 
-function sameVersion(a: string, b: string, ecosystem: string | undefined): boolean {
+function samePackage(purl: Purl, finding: { package?: string; ecosystem?: string }): boolean {
+  if (!finding.package || !sameEcosystem(purl.ecosystem, finding.ecosystem)) return false;
+  return vexPackageKey(purl.ecosystem, purl.name) === vexPackageKey(finding.ecosystem, finding.package);
+}
+
+/** Ordering of versions in an ecosystem: PEP 440, SemVer for npm and crates.io, dotted otherwise. */
+function orderOf(ecosystem: string | undefined): (a: string, b: string) => number {
+  const eco = (ecosystem ?? "").toLowerCase();
+  if (eco === "pypi") return comparePypiVersions;
+  if (eco === "npm" || eco === "crates.io") return compareSemver;
+  return versionComparator(ecosystem);
+}
+
+/**
+ * Exact version equality: the same string, except that PyPI compares by PEP
+ * 440 (1.0 == 1.0.0), Go ignores a leading `v` only when both are module
+ * versions, and NuGet ignores case. No other normalisation: `1-0-0` is not
+ * `1.0.0`, and `1.0.0+a` is not `1.0.0-a`.
+ */
+export function sameVersion(a: string, b: string, ecosystem: string | undefined): boolean {
   if (a === b) return true;
-  const strip = (value: string): string => value.trim().replace(/^v(?=\d)/i, "");
-  if (strip(a) === strip(b)) return true;
-  try {
-    return versionComparator(ecosystem)(a, b) === 0;
-  } catch {
-    return false;
+  const eco = (ecosystem ?? "").toLowerCase();
+  if (eco === "pypi") {
+    try {
+      return comparePypiVersions(a, b) === 0;
+    } catch {
+      return false;
+    }
   }
+  if (eco === "nuget") return a.toLowerCase() === b.toLowerCase();
+  if (eco === "go") return a.replace(/^v/, "") === b.replace(/^v/, "");
+  return false;
 }
 
 type VersOp = "=" | "!=" | "<" | "<=" | ">" | ">=";
@@ -329,17 +377,23 @@ interface VersConstraint {
   version: string;
 }
 
+/** A version in a `vers:` constraint: version characters only, with at least one digit. */
+const VERS_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+~_:-]*$/;
+
 /**
  * Parse a `vers:<scheme>/<constraint>|<constraint>...` range (the Package URL
  * version range syntax). `*` alone matches every version. Returns undefined
  * when the range is not valid.
  */
-export function parseVers(input: string): { any: boolean; constraints: VersConstraint[] } | undefined {
+export function parseVers(
+  input: string,
+): { scheme: string; any: boolean; constraints: VersConstraint[] } | undefined {
   if (typeof input !== "string" || input.length > 4096) return undefined;
   const match = /^vers:([a-z0-9.+-]+)\/(.+)$/i.exec(input.trim());
   if (!match) return undefined;
+  const scheme = (match[1] as string).toLowerCase();
   const body = (match[2] as string).trim();
-  if (body === "*") return { any: true, constraints: [] };
+  if (body === "*") return { scheme, any: true, constraints: [] };
   const parts = body.split("|");
   if (parts.length > VEX_LIMITS.maxRangeConstraints) return undefined;
   const constraints: VersConstraint[] = [];
@@ -349,10 +403,10 @@ export function parseVers(input: string): { any: boolean; constraints: VersConst
     const opMatch = /^(!=|<=|>=|<|>|=)?(.*)$/.exec(part);
     const op = (opMatch?.[1] ?? "=") as VersOp;
     const version = decodeComponent((opMatch?.[2] ?? "").trim());
-    if (!version || version === "*") return undefined;
+    if (!version || version.length > 256 || !VERS_VERSION.test(version) || !/\d/.test(version)) return undefined;
     constraints.push({ op, version });
   }
-  return { any: false, constraints };
+  return { scheme, any: false, constraints };
 }
 
 function satisfies(compare: (a: string, b: string) => number, version: string, constraint: VersConstraint): boolean {
@@ -378,35 +432,41 @@ function satisfies(compare: (a: string, b: string) => number, version: string, c
  * algorithm of the vers specification: an `=` constraint that equals the
  * version contains it and a `!=` one excludes it; the remaining constraints,
  * sorted by version, form intervals (an initial `<`/`<=`, a final `>`/`>=`,
- * and `>`/`>=` followed by `<`/`<=` pairs).
+ * and `>`/`>=` followed by `<`/`<=` pairs). A range whose scheme is not the
+ * ecosystem's purl type contains nothing.
  */
 export function versContains(range: string, version: string, ecosystem: string | undefined): boolean {
   const parsed = parseVers(range);
   if (!parsed) return false;
+  if (!sameEcosystem(PURL_ECOSYSTEM[parsed.scheme] ?? parsed.scheme, ecosystem)) return false;
   if (parsed.any) return true;
-  const compare = versionComparator(ecosystem);
-  for (const constraint of parsed.constraints) {
-    if (constraint.op === "=" && compare(version, constraint.version) === 0) return true;
-    if (constraint.op === "!=" && compare(version, constraint.version) === 0) return false;
-  }
-  const rest = parsed.constraints
-    .filter((constraint) => constraint.op !== "=" && constraint.op !== "!=")
-    .sort((a, b) => compare(a.version, b.version));
-  if (rest.length === 0) {
-    // Only `!=` constraints (none excluded the version): every other version.
-    return parsed.constraints.some((constraint) => constraint.op === "!=");
-  }
-  const isLower = (op: VersOp): boolean => op === ">" || op === ">=";
-  const isUpper = (op: VersOp): boolean => op === "<" || op === "<=";
-  const first = rest[0] as VersConstraint;
-  const last = rest[rest.length - 1] as VersConstraint;
-  if (isUpper(first.op) && satisfies(compare, version, first)) return true;
-  if (isLower(last.op) && satisfies(compare, version, last)) return true;
-  for (let index = 0; index + 1 < rest.length; index += 1) {
-    const lower = rest[index] as VersConstraint;
-    const upper = rest[index + 1] as VersConstraint;
-    if (!isLower(lower.op) || !isUpper(upper.op)) continue;
-    if (satisfies(compare, version, lower) && satisfies(compare, version, upper)) return true;
+  const compare = orderOf(ecosystem);
+  try {
+    for (const constraint of parsed.constraints) {
+      if (constraint.op === "=" && sameVersion(version, constraint.version, ecosystem)) return true;
+      if (constraint.op === "!=" && compare(version, constraint.version) === 0) return false;
+    }
+    const rest = parsed.constraints
+      .filter((constraint) => constraint.op !== "=" && constraint.op !== "!=")
+      .sort((a, b) => compare(a.version, b.version));
+    if (rest.length === 0) {
+      // Only `!=` constraints (none excluded the version): every other version.
+      return parsed.constraints.some((constraint) => constraint.op === "!=");
+    }
+    const isLower = (op: VersOp): boolean => op === ">" || op === ">=";
+    const isUpper = (op: VersOp): boolean => op === "<" || op === "<=";
+    const first = rest[0] as VersConstraint;
+    const last = rest[rest.length - 1] as VersConstraint;
+    if (isUpper(first.op) && satisfies(compare, version, first)) return true;
+    if (isLower(last.op) && satisfies(compare, version, last)) return true;
+    for (let index = 0; index + 1 < rest.length; index += 1) {
+      const lower = rest[index] as VersConstraint;
+      const upper = rest[index + 1] as VersConstraint;
+      if (!isLower(lower.op) || !isUpper(upper.op)) continue;
+      if (satisfies(compare, version, lower) && satisfies(compare, version, upper)) return true;
+    }
+  } catch {
+    return false;
   }
   return false;
 }
@@ -453,14 +513,32 @@ function productsOf(value: unknown, out: VexProduct[]): boolean {
     }
   }
   if (value.hashes !== undefined && !isRecord(value.hashes)) return false;
+  // Not part of OpenVEX v0.2.0: an explicit `vers:` range for a product
+  // whose purl has no version (a version-less purl alone applies to no
+  // version for not_affected / fixed).
+  let range: string | undefined;
+  if (value.version_range !== undefined) {
+    const text = idString(value.version_range);
+    if (text === undefined || !parseVers(text)) return false;
+    range = text;
+  }
   const seen = new Set<string>();
   for (const candidate of candidates) {
     const purl = parsePurl(candidate);
     if (!purl) continue;
+    if (range !== undefined) {
+      if (purl.version !== undefined) return false;
+      const scheme = parseVers(range)?.scheme ?? "";
+      if (scheme !== purl.type) return false;
+    }
     const key = `${purl.ecosystem}\u0000${purl.name}\u0000${purl.version ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ purl, ...(purl.version !== undefined ? { version: purl.version } : {}) });
+    out.push({
+      purl,
+      ...(purl.version !== undefined ? { version: purl.version } : {}),
+      ...(range !== undefined ? { range } : {}),
+    });
   }
   return true;
 }
@@ -513,7 +591,7 @@ function parseOpenVex(document: Record<string, unknown>, context: ParseContext, 
         warnStatement(context, pointer, "vulnerability.aliases must be a list of identifiers");
         continue;
       }
-      for (const alias of vulnerability.aliases as string[]) ids.push(alias.trim());
+      // Validated, but not used for matching (the aliases come from OSV).
     }
     const status = raw.status;
     if (status !== "not_affected" && status !== "affected" && status !== "fixed" && status !== "under_investigation") {
@@ -532,8 +610,7 @@ function parseOpenVex(document: Record<string, unknown>, context: ParseContext, 
       const value = raw[key];
       if (value === undefined) return undefined;
       if (typeof value !== "string") return null;
-      const text = vexText(value);
-      return text ? text : undefined;
+      return meaningfulText(value);
     };
     const impact = textField("impact_statement");
     const action = textField("action_statement");
@@ -543,7 +620,7 @@ function parseOpenVex(document: Record<string, unknown>, context: ParseContext, 
       continue;
     }
     if (status === "not_affected" && !justification && !impact) {
-      warnStatement(context, pointer, "not_affected needs a justification or an impact_statement");
+      warnStatement(context, pointer, "not_affected needs a justification or an impact_statement (of at least 3 visible characters)");
       continue;
     }
     if (status === "affected" && !action) {
@@ -643,18 +720,24 @@ function collectComponents(document: Record<string, unknown>, map: Map<string, s
 }
 
 /** A bom-ref, BOM-Link (`urn:cdx:<serial>/<version>#<bom-ref>`) or purl, as a purl. */
-function resolveRef(ref: string, components: Map<string, string>): Purl | undefined {
-  const direct = components.get(ref);
-  if (direct) return parsePurl(direct);
-  if (/^pkg:/i.test(ref)) return parsePurl(ref);
-  const link = /^urn:cdx:[^#]*#(.+)$/i.exec(ref);
+/**
+ * An `affects[].ref` as the purl of the component it names: a bom-ref of a
+ * component in this file, or a BOM-Link (`urn:cdx:<serial>/<version>#<bom-ref>`)
+ * into this same BOM (its serialNumber). A ref is only ever a bom-ref: one
+ * spelled like a purl is not read as a purl, and a link into another BOM is
+ * not resolved.
+ */
+function resolveRef(ref: string, components: Map<string, string>, serial: string | undefined): Purl | undefined {
+  const link = /^urn:cdx:([^/#]+)\/[1-9][0-9]*#(.+)$/i.exec(ref);
   if (link) {
-    const fragment = decodeComponent(link[1] as string);
+    if (!serial || `urn:uuid:${(link[1] as string).toLowerCase()}` !== serial.toLowerCase()) return undefined;
+    const fragment = decodeComponent(link[2] as string);
     if (fragment === undefined) return undefined;
-    const target = components.get(fragment) ?? fragment;
-    return parsePurl(target);
+    const target = components.get(fragment);
+    return target ? parsePurl(target) : undefined;
   }
-  return undefined;
+  const direct = components.get(ref);
+  return direct ? parsePurl(direct) : undefined;
 }
 
 function parseCycloneDx(document: Record<string, unknown>, context: ParseContext, statements: VexStatement[]): void {
@@ -669,6 +752,7 @@ function parseCycloneDx(document: Record<string, unknown>, context: ParseContext
   collectComponents(document, components);
   const metadata = isRecord(document.metadata) ? document.metadata : {};
   const documentTimestamp = isoTimestamp(metadata.timestamp);
+  const serial = typeof document.serialNumber === "string" ? document.serialNumber : undefined;
   const list = document.vulnerabilities as unknown[];
   let withoutAnalysis = 0;
   for (let index = 0; index < list.length; index += 1) {
@@ -699,6 +783,8 @@ function parseCycloneDx(document: Record<string, unknown>, context: ParseContext
       warnStatement(context, pointer, "analysis must be an object");
       continue;
     }
+    // `references[].id` are validated but not used for matching: the
+    // aliases of an advisory come from OSV, not from the VEX file.
     const ids = [id];
     if (raw.references !== undefined) {
       if (!Array.isArray(raw.references) || raw.references.length > VEX_LIMITS.maxAliases) {
@@ -712,7 +798,6 @@ function parseCycloneDx(document: Record<string, unknown>, context: ParseContext
           bad = true;
           break;
         }
-        ids.push(refId);
       }
       if (bad) {
         warnStatement(context, pointer, "every reference needs an id");
@@ -736,14 +821,14 @@ function parseCycloneDx(document: Record<string, unknown>, context: ParseContext
       warnStatement(context, pointer, "analysis.detail must be a string");
       continue;
     }
-    const detail = typeof analysis.detail === "string" ? vexText(analysis.detail) || undefined : undefined;
+    const detail = typeof analysis.detail === "string" ? meaningfulText(analysis.detail) : undefined;
     let response: string | undefined;
     if (analysis.response !== undefined) {
       if (!Array.isArray(analysis.response) || analysis.response.some((item) => typeof item !== "string")) {
         warnStatement(context, pointer, "analysis.response must be a list of strings");
         continue;
       }
-      response = vexText((analysis.response as string[]).slice(0, 8).join(", "), 200) || undefined;
+      response = meaningfulText((analysis.response as string[]).slice(0, 8).join(", ").slice(0, 400));
     }
     if (
       (analysis.firstIssued !== undefined && isoTimestamp(analysis.firstIssued) === undefined) ||
@@ -761,7 +846,7 @@ function parseCycloneDx(document: Record<string, unknown>, context: ParseContext
             ? "under_investigation"
             : "fixed";
     if (status === "not_affected" && !justification && !detail) {
-      warnStatement(context, pointer, `${state} needs analysis.justification or analysis.detail`);
+      warnStatement(context, pointer, `${state} needs analysis.justification or analysis.detail (of at least 3 visible characters)`);
       continue;
     }
     if (!Array.isArray(raw.affects) || raw.affects.length === 0) {
@@ -782,7 +867,7 @@ function parseCycloneDx(document: Record<string, unknown>, context: ParseContext
         problem = "an affects entry has no ref";
         break;
       }
-      const purl = resolveRef(ref, components);
+      const purl = resolveRef(ref, components, serial);
       if (affect.versions !== undefined && !Array.isArray(affect.versions)) {
         problem = "affects[].versions must be a list";
         break;
@@ -803,6 +888,10 @@ function parseCycloneDx(document: Record<string, unknown>, context: ParseContext
         const versionStatus = entry.status ?? "affected";
         if (versionStatus !== "affected" && versionStatus !== "unaffected" && versionStatus !== "unknown") {
           problem = "affects[].versions[].status must be affected, unaffected or unknown";
+          break;
+        }
+        if (status === "not_affected" && entry.status === "affected") {
+          problem = `analysis.state ${state} contradicts a version with status affected`;
           break;
         }
         if (version !== undefined) {
@@ -902,7 +991,7 @@ export function detectVexFormat(document: unknown): VexFormat | undefined {
 export function parseVexDocument(
   text: string,
   source: { file: string; origin: VexOrigin },
-  options: { budget?: number } = {},
+  options: { budget?: number; now?: Date } = {},
 ): { statements: VexStatement[]; summary: VexFileSummary; warnings: string[] } {
   const summary: VexFileSummary = { file: source.file, origin: source.origin, statements: 0, invalid: 0, stale: 0 };
   const warnings: string[] = [];
@@ -910,7 +999,9 @@ export function parseVexDocument(
   try {
     document = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch (error) {
-    throw new VexDocumentError(`not valid JSON (${error instanceof Error ? error.message.slice(0, 200) : "parse error"})`);
+    // The parser's message can quote the file's text: only the position is kept.
+    const position = error instanceof Error ? /position (\d+)/.exec(error.message)?.[1] : undefined;
+    throw new VexDocumentError(`not valid JSON${position !== undefined ? ` (at character ${position})` : ""}`);
   }
   const format = detectVexFormat(document);
   if (!format) {
@@ -922,7 +1013,7 @@ export function parseVexDocument(
   const record = document as Record<string, unknown>;
   if (format === "openvex" && record["@context"] !== OPENVEX_CONTEXT) {
     throw new VexDocumentError(
-      `OpenVEX @context ${vexText(String(record["@context"]), 100)} is not supported (only ${OPENVEX_CONTEXT})`,
+      `this OpenVEX @context is not supported (only ${OPENVEX_CONTEXT})`,
     );
   }
   const statements: VexStatement[] = [];
@@ -937,6 +1028,36 @@ export function parseVexDocument(
   else parseCycloneDx(record, context, statements);
   if (summary.invalid > 5) {
     warnings.push(`VEX ${source.file}: ${summary.invalid} statements in all are invalid and ignored`);
+  }
+  // A date after the scan (one day of clock skew allowed) cannot be right:
+  // such a statement is used without a timestamp, so it never outranks a
+  // dated one by being "newer".
+  const latest = (options.now ?? new Date()).getTime() + 86_400_000;
+  let future = 0;
+  let versionless = 0;
+  for (const statement of statements) {
+    if (statement.timestamp && Date.parse(statement.timestamp) > latest) {
+      delete statement.timestamp;
+      statement.future = true;
+      future += 1;
+    }
+    if (
+      (statement.status === "not_affected" || statement.status === "fixed") &&
+      statement.products.every((product) => product.version === undefined && product.range === undefined)
+    ) {
+      versionless += 1;
+    }
+  }
+  if (future > 0) {
+    summary.future = future;
+    warnings.push(
+      `VEX ${source.file}: ${future} statement(s) are dated in the future; their timestamps are ignored when statements are compared`,
+    );
+  }
+  if (versionless > 0) {
+    warnings.push(
+      `VEX ${source.file}: ${versionless} not_affected/fixed statement(s) name products without a version or version_range; they suppress nothing`,
+    );
   }
   return { statements, summary, warnings };
 }
@@ -1011,7 +1132,7 @@ export function loadVexFiles(
       continue;
     }
     try {
-      const parsed = parseVexDocument(text, { file: source.display, origin: source.origin }, { budget });
+      const parsed = parseVexDocument(text, { file: source.display, origin: source.origin }, { budget, now: options.now ?? new Date() });
       Object.assign(summary, parsed.summary);
       for (const warning of parsed.warnings) warnings.push(warning);
       for (const statement of parsed.statements) {
@@ -1040,41 +1161,37 @@ export function loadVexFiles(
 // ---------------------------------------------------------------------------
 // Applying statements
 
-const STATUS_CAUTION: Record<VexStatus, number> = {
+/** How cautious an outcome is: higher never suppresses. */
+type Outcome = "affected" | "under_investigation" | "fixed-other" | "suppress";
+const OUTCOME_CAUTION: Record<Outcome, number> = {
   affected: 3,
   under_investigation: 2,
-  fixed: 1,
-  not_affected: 0,
+  "fixed-other": 1,
+  suppress: 0,
 };
-
-export interface VexIndex {
-  byId: Map<string, VexStatement[]>;
-}
-
-export function indexVexStatements(statements: readonly VexStatement[]): VexIndex {
-  const byId = new Map<string, VexStatement[]>();
-  for (const statement of statements) {
-    for (const id of statement.ids) {
-      const list = byId.get(id) ?? [];
-      list.push(statement);
-      byId.set(id, list);
-    }
-  }
-  return { byId };
-}
 
 interface StatementMatch {
   statement: VexStatement;
-  /** For `fixed`: the statement names the installed version as fixed. */
-  installedFixed: boolean;
+  outcome: Outcome;
+}
+
+/** The statement that decides one vulnerability id for one package version. */
+interface Decision extends StatementMatch {
+  /** Statements that disagreed with the decision (for the warning). */
+  conflicts: StatementMatch[];
 }
 
 /**
- * Whether `statement` is about this finding's package and version. A
- * `fixed` statement is matched on the package alone, so a statement that
- * names another version can be reported.
+ * Whether `statement` is about this package version, and what it says about
+ * it. not_affected needs the installed version (exact, or inside a
+ * `vers:` range); affected and under_investigation also apply to a product
+ * without a version; fixed is matched on the package alone, so a statement
+ * that names another version can be reported.
  */
-function matchStatement(statement: VexStatement, finding: Finding): StatementMatch | undefined {
+function matchStatement(
+  statement: VexStatement,
+  finding: { package?: string; ecosystem?: string; installedVersion?: string },
+): StatementMatch | undefined {
   const installed = finding.installedVersion;
   let packageMatch = false;
   let versionMatch = false;
@@ -1088,23 +1205,87 @@ function matchStatement(statement: VexStatement, finding: Finding): StatementMat
     } else if (product.version !== undefined) {
       inVersion = installed !== undefined && sameVersion(product.version, installed, finding.ecosystem);
     } else {
-      inVersion = true;
+      // A product without a version: only the cautious statuses apply.
+      inVersion = statement.status === "affected" || statement.status === "under_investigation";
     }
     if (!inVersion) continue;
     versionMatch = true;
     if (statement.status === "fixed") {
       if (statement.format === "openvex") {
-        // OpenVEX `fixed`: the named product versions contain the fix. A
-        // product without a version does not say which.
-        if (product.version !== undefined) installedFixed = true;
-      } else if (product.versionStatus === "unaffected" && (product.version !== undefined || product.range !== undefined)) {
+        if (product.version !== undefined || product.range !== undefined) installedFixed = true;
+      } else if (product.versionStatus === "unaffected") {
         installedFixed = true;
       }
     }
   }
   if (!packageMatch) return undefined;
-  if (statement.status === "fixed") return { statement, installedFixed };
-  return versionMatch ? { statement, installedFixed: false } : undefined;
+  if (statement.status === "fixed") return { statement, outcome: installedFixed ? "suppress" : "fixed-other" };
+  if (!versionMatch) return undefined;
+  if (statement.status === "not_affected") return { statement, outcome: "suppress" };
+  return { statement, outcome: statement.status };
+}
+
+function timeOf(match: StatementMatch): number {
+  return match.statement.timestamp ? Date.parse(match.statement.timestamp) : Number.NEGATIVE_INFINITY;
+}
+
+/** Newest wins; among the newest, the most cautious (and the tie is a conflict). */
+function decideWithin(matches: StatementMatch[]): Decision {
+  const sorted = [...matches].sort(
+    (a, b) =>
+      timeOf(b) - timeOf(a) ||
+      OUTCOME_CAUTION[b.outcome] - OUTCOME_CAUTION[a.outcome] ||
+      a.statement.file.localeCompare(b.statement.file) ||
+      a.statement.index - b.statement.index,
+  );
+  const chosen = sorted[0] as StatementMatch;
+  const conflicts = sorted.filter((match) => timeOf(match) === timeOf(chosen) && match.outcome !== chosen.outcome);
+  return { ...chosen, conflicts };
+}
+
+/**
+ * Operator statements (`--vex` outside the repository) and repository
+ * statements are decided separately. A repository statement never overrides
+ * an operator one by being newer: when the two disagree, the more cautious
+ * outcome wins and the disagreement is reported.
+ */
+function decide(matches: StatementMatch[]): Decision | undefined {
+  if (matches.length === 0) return undefined;
+  const operator = matches.filter((match) => match.statement.origin === "operator");
+  const repository = matches.filter((match) => match.statement.origin !== "operator");
+  const fromOperator = operator.length > 0 ? decideWithin(operator) : undefined;
+  const fromRepository = repository.length > 0 ? decideWithin(repository) : undefined;
+  if (!fromOperator) return fromRepository;
+  if (!fromRepository) return fromOperator;
+  if (fromOperator.outcome === fromRepository.outcome) return fromOperator;
+  const [winner, loser] =
+    OUTCOME_CAUTION[fromRepository.outcome] > OUTCOME_CAUTION[fromOperator.outcome]
+      ? [fromRepository, fromOperator]
+      : [fromOperator, fromRepository];
+  return { ...winner, conflicts: [...winner.conflicts, loser] };
+}
+
+const CVE_ID = /^CVE-\d{4}-\d{4,}$/;
+
+/** One advisory record of a finding with its OSV aliases (upper case). */
+interface Member {
+  id: string;
+  names: string[];
+}
+
+function membersOf(finding: Finding): Member[] {
+  const upper = (value: string): string => value.toUpperCase();
+  const raw = finding.advisoryMembers;
+  if (Array.isArray(raw) && raw.length > 0) {
+    return raw.slice(0, 64).map((member) => ({
+      id: upper(member.id),
+      names: [...new Set([member.id, ...member.aliases.slice(0, 64)].map(upper))],
+    }));
+  }
+  // An older record without its group: the advisory and every alias as one
+  // record, so every CVE among them must be covered.
+  const id = finding.advisoryId ?? "";
+  return id ? [{ id: upper(id), names: [...new Set([id, ...(finding.aliases ?? [])].map(upper))] }] : [];
 }
 
 export interface VexApplyResult {
@@ -1117,9 +1298,9 @@ export interface VexApplyResult {
   underInvestigation: number;
 }
 
-function annotationOf(statement: VexStatement, suppressed: boolean): VexAnnotation {
+function annotationOf(statement: VexStatement, status: VexStatus, suppressed: boolean): VexAnnotation {
   return {
-    status: statement.status,
+    status,
     format: statement.format,
     file: statement.file,
     origin: statement.origin,
@@ -1133,91 +1314,165 @@ function annotationOf(statement: VexStatement, suppressed: boolean): VexAnnotati
   };
 }
 
-/** The reason text of a VEX suppression: what, why, and where it was stated. */
-export function vexSuppressionReason(statement: VexStatement): string {
-  const why = [statement.justification, statement.impact].filter(Boolean).join(": ");
-  const what = statement.status === "fixed" ? `fixed (${statement.rawStatus})` : statement.rawStatus;
-  return vexText(`VEX ${what}${why ? ` — ${why}` : ""} [${statement.file} ${statement.pointer}]`, 1_200);
+/** The reason text of a VEX suppression: what, why, which ids, and where it was stated. */
+export function vexSuppressionReason(statements: readonly VexStatement[], coveredIds: readonly string[]): string {
+  const first = statements[0];
+  if (!first) return "VEX";
+  const why = [first.justification, first.impact].filter(Boolean).join(": ");
+  const what = first.status === "fixed" ? `fixed in the installed version (${first.rawStatus})` : first.rawStatus;
+  const where = [...new Set(statements.map((statement) => `${statement.file} ${statement.pointer}`))];
+  return vexText(
+    `VEX ${what}${why ? ` — ${why}` : ""}; covers ${coveredIds.slice(0, 8).join(", ")}${coveredIds.length > 8 ? ", ..." : ""} [${where.slice(0, 3).join("; ")}${where.length > 3 ? "; ..." : ""}]`,
+    1_200,
+  );
 }
 
 /**
- * Apply VEX statements to the dependency findings. Among the statements that
- * match a finding the most recent one (by its timestamp) decides; between
- * statements of the same time (or without one) the most cautious status wins
- * (affected, under_investigation, fixed, not_affected). A finding that is
- * already suppressed is left alone.
+ * Apply VEX statements to the dependency findings.
+ *
+ * A statement names one vulnerability; it covers an advisory record of the
+ * finding when it names the record's id or one of the record's OSV aliases.
+ * A record whose names include several CVE ids is covered only when every
+ * one of them is (or when the record's own id is named). The finding is
+ * suppressed only when every advisory record grouped into it is covered by a
+ * suppressing statement (not_affected, or fixed in the installed version);
+ * a partly covered finding stays active and the run names what was not
+ * covered. Any matching affected / under_investigation / fixed-in-another-
+ * version decision keeps the finding active.
+ *
+ * Statements are indexed by vulnerability id and package, and decisions are
+ * cached per (id, package, version), so the work is bounded by the number of
+ * distinct packages, not by statements x findings.
  */
 export function applyVex(findings: readonly Finding[], statements: readonly VexStatement[]): VexApplyResult {
   const warnings: string[] = [];
   if (statements.length === 0) {
     return { findings: [...findings], warnings, suppressed: 0, annotated: 0, underInvestigation: 0 };
   }
-  const index = indexVexStatements(statements);
+  // id + package -> statements naming that id for that package.
+  const index = new Map<string, Set<VexStatement>>();
+  for (const statement of statements) {
+    for (const product of statement.products) {
+      for (const id of statement.ids) {
+        const key = `${id}\u0000${vexPackageKey(product.purl.ecosystem, product.purl.name)}`;
+        let set = index.get(key);
+        if (!set) {
+          set = new Set();
+          index.set(key, set);
+        }
+        set.add(statement);
+      }
+    }
+  }
+  const cache = new Map<string, Decision | null>();
+  const decisionFor = (id: string, finding: Finding): Decision | undefined => {
+    const packageKey = vexPackageKey(finding.ecosystem, finding.package ?? "");
+    const cacheKey = `${id}\u0000${packageKey}\u0000${finding.installedVersion ?? ""}`;
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) return cached ?? undefined;
+    const matches: StatementMatch[] = [];
+    for (const statement of index.get(`${id}\u0000${packageKey}`) ?? []) {
+      const match = matchStatement(statement, finding);
+      if (match) matches.push(match);
+    }
+    const decision = decide(matches);
+    cache.set(cacheKey, decision ?? null);
+    return decision;
+  };
+
   let suppressed = 0;
   let annotated = 0;
   let underInvestigation = 0;
   let fixedWarnings = 0;
   let conflictWarnings = 0;
+  let partialWarnings = 0;
+  const reportedConflicts = new Set<string>();
   const result = findings.map((finding): Finding => {
     if (finding.category !== "sca" || !finding.package || finding.status === "suppressed") return finding;
-    const ids = [finding.advisoryId, ...(finding.aliases ?? [])]
-      .filter((id): id is string => typeof id === "string" && id.length > 0)
-      .map((id) => id.toUpperCase());
-    const candidates = new Set<VexStatement>();
-    for (const id of ids) for (const statement of index.byId.get(id) ?? []) candidates.add(statement);
-    if (candidates.size === 0) return finding;
-    const matches: StatementMatch[] = [];
-    for (const statement of candidates) {
-      const match = matchStatement(statement, finding);
-      if (match) matches.push(match);
-    }
-    if (matches.length === 0) return finding;
-    const time = (match: StatementMatch): number =>
-      match.statement.timestamp ? Date.parse(match.statement.timestamp) : Number.NEGATIVE_INFINITY;
-    matches.sort(
-      (a, b) =>
-        time(b) - time(a) ||
-        STATUS_CAUTION[b.statement.status] - STATUS_CAUTION[a.statement.status] ||
-        a.statement.file.localeCompare(b.statement.file) ||
-        a.statement.index - b.statement.index,
-    );
-    const chosen = matches[0] as StatementMatch;
-    const statement = chosen.statement;
+    const members = membersOf(finding);
+    if (members.length === 0) return finding;
     const label = `${finding.package}@${finding.installedVersion ?? "?"} ${finding.advisoryId ?? finding.ruleId}`;
-    const tied = matches.filter(
-      (match) => time(match) === time(chosen) && match.statement.status !== statement.status,
-    );
-    if (tied.length > 0 && conflictWarnings < 20) {
-      conflictWarnings += 1;
-      warnings.push(
-        `VEX: conflicting statements for ${label} (${[chosen, ...tied]
-          .map((match) => `${match.statement.status} in ${match.statement.file} ${match.statement.pointer}`)
-          .join("; ")}); the most cautious one, ${statement.status}, is applied`,
-      );
+    const decisions = new Map<string, Decision>();
+    for (const member of members) {
+      for (const name of member.names) {
+        if (decisions.has(name)) continue;
+        const decision = decisionFor(name, finding);
+        if (decision) decisions.set(name, decision);
+      }
     }
+    if (decisions.size === 0) return finding;
     annotated += 1;
-    if (statement.status === "not_affected" || (statement.status === "fixed" && chosen.installedFixed)) {
+    for (const [name, decision] of decisions) {
+      if (decision.conflicts.length === 0) continue;
+      const key = `${name}\u0000${finding.package}\u0000${finding.installedVersion ?? ""}`;
+      if (reportedConflicts.has(key)) continue;
+      reportedConflicts.add(key);
+      if (conflictWarnings < 20) {
+        warnings.push(
+          `VEX: conflicting statements for ${finding.package}@${finding.installedVersion ?? "?"} ${name} (${[decision, ...decision.conflicts]
+            .slice(0, 4)
+            .map((match) => `${match.statement.status} in ${match.statement.file} ${match.statement.pointer} (${match.statement.origin})`)
+            .join("; ")}); the more cautious one, ${decision.statement.status}, is applied`,
+        );
+      }
+      conflictWarnings += 1;
+    }
+    // The most cautious decision that is not a suppression, if any.
+    const blocking = [...decisions.values()]
+      .filter((decision) => decision.outcome !== "suppress")
+      .sort((a, b) => OUTCOME_CAUTION[b.outcome] - OUTCOME_CAUTION[a.outcome])[0];
+    if (blocking) {
+      if (blocking.outcome === "fixed-other") {
+        if (fixedWarnings < 50) {
+          warnings.push(
+            `VEX says fixed but installed version is affected: ${label} (${blocking.statement.file} ${blocking.statement.pointer}); the finding stays active`,
+          );
+        }
+        fixedWarnings += 1;
+      }
+      if (blocking.outcome === "under_investigation") underInvestigation += 1;
+      return { ...finding, vex: annotationOf(blocking.statement, blocking.statement.status, false) };
+    }
+    // Every decision suppresses: is every advisory record covered?
+    const covered: string[] = [];
+    const uncovered: string[] = [];
+    for (const member of members) {
+      const named = member.names.filter((name) => decisions.has(name));
+      const cves = member.names.filter((name) => CVE_ID.test(name));
+      const ok = decisions.has(member.id) || (named.length > 0 && cves.every((cve) => decisions.has(cve)));
+      if (ok) {
+        for (const name of named) if (!covered.includes(name)) covered.push(name);
+      } else {
+        const missing = cves.filter((cve) => !decisions.has(cve));
+        uncovered.push(...(missing.length > 0 ? missing : [member.id]).filter((id) => !uncovered.includes(id)));
+      }
+    }
+    const used = [...new Set(covered.map((name) => (decisions.get(name) as Decision).statement))];
+    const first = (used[0] ?? (decisions.values().next().value as Decision).statement) as VexStatement;
+    if (uncovered.length === 0) {
       suppressed += 1;
       return {
         ...finding,
         status: "suppressed",
-        suppression: { source: "vex", reason: vexSuppressionReason(statement) },
-        vex: annotationOf(statement, true),
-      } as Finding;
+        suppression: { source: "vex", reason: vexSuppressionReason(used, covered) },
+        vex: { ...annotationOf(first, first.status, true), coveredIds: covered },
+      };
     }
-    if (statement.status === "fixed") {
-      if (fixedWarnings < 50) {
-        warnings.push(
-          `VEX says fixed but installed version is affected: ${label} (${statement.file} ${statement.pointer}); the finding stays active`,
-        );
-      }
-      fixedWarnings += 1;
+    if (partialWarnings < 50) {
+      warnings.push(
+        `VEX covers ${covered.join(", ") || "nothing"} but not ${uncovered.slice(0, 8).join(", ")} for ${label}; the finding stays active`,
+      );
     }
-    if (statement.status === "under_investigation") underInvestigation += 1;
-    return { ...finding, vex: annotationOf(statement, false) } as Finding;
+    partialWarnings += 1;
+    return {
+      ...finding,
+      vex: { ...annotationOf(first, first.status, false), coveredIds: covered, uncoveredIds: uncovered.slice(0, 32) },
+    };
   });
   if (fixedWarnings > 50) {
     warnings.push(`VEX says fixed but installed version is affected: ${fixedWarnings - 50} more finding(s)`);
   }
+  if (conflictWarnings > 20) warnings.push(`VEX: ${conflictWarnings - 20} more conflicting statement(s)`);
+  if (partialWarnings > 50) warnings.push(`VEX: ${partialWarnings - 50} more partly covered finding(s)`);
   return { findings: result, warnings: warnings.map((warning) => vexText(warning, 600)), suppressed, annotated, underInvestigation };
 }

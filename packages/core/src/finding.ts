@@ -72,6 +72,10 @@ export const VexAnnotationSchema = z.object({
   action: z.string().optional(),
   timestamp: z.string().optional(),
   suppressed: z.boolean(),
+  /** Vulnerability ids of the finding that VEX statements cover (partial coverage). */
+  coveredIds: z.array(z.string()).optional(),
+  /** Advisories of the finding that no suppressing statement covers. */
+  uncoveredIds: z.array(z.string()).optional(),
 });
 export type VexAnnotationRecord = z.infer<typeof VexAnnotationSchema>;
 
@@ -240,6 +244,8 @@ export const FindingSchema = z
     fixedVersion: z.string().optional(),
     advisoryId: z.string().optional(),
     aliases: z.array(z.string()).optional(),
+    /** SCA: the advisory records grouped into this finding, each with its own OSV aliases. */
+    advisoryMembers: z.array(z.object({ id: z.string(), aliases: z.array(z.string()) })).optional(),
     dependencyPath: z.string().optional(),
     reachable: z.enum(["yes", "no", "unknown"]).optional(),
     dependencyScope: z.enum(["runtime", "optional", "dev", "unknown"]).optional(),

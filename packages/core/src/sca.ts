@@ -2757,6 +2757,17 @@ export interface AdvisorySummary {
   details: string;
   cwe: string;
   references: string[];
+  /**
+   * Every advisory record of the group with its own OSV aliases (at most
+   * 32 records of 32 aliases): a VEX statement must cover each of them.
+   */
+  members: AdvisoryMember[];
+}
+
+/** One advisory record of a group and the aliases OSV gives for it. */
+export interface AdvisoryMember {
+  id: string;
+  aliases: string[];
 }
 
 /**
@@ -2839,9 +2850,17 @@ export function summarizeAdvisoryGroup(
     ]),
   ].slice(0, 5);
 
+  const members: AdvisoryMember[] = ordered.slice(0, 32).map((entry) => ({
+    id: entry.id,
+    aliases: (entry.detail?.aliases ?? [])
+      .filter((alias): alias is string => typeof alias === "string" && alias.length > 0 && alias.length <= 200)
+      .slice(0, 32),
+  }));
+
   return {
     advisoryId,
     aliases,
+    members,
     severity: severity ?? "medium",
     ...(cvss !== undefined ? { cvss } : {}),
     ...(fixedVersion ? { fixedVersion } : {}),
@@ -2889,7 +2908,7 @@ export function buildScaFinding(input: {
   const { advisory, name, version } = input;
   // `dependencyScope` is an additive SCA field; the finding schema passes
   // unknown keys through, so it reaches the JSON report unchanged.
-  const init: FindingInit & { dependencyScope: DependencyScope } = {
+  const init: FindingInit & { dependencyScope: DependencyScope; advisoryMembers: AdvisoryMember[] } = {
     ruleId: `sca-${advisory.advisoryId.toLowerCase()}`,
     title: truncate(`${name}@${version}: ${advisory.summary}`, 160),
     category: "sca",
@@ -2912,6 +2931,7 @@ export function buildScaFinding(input: {
     aliases: advisory.aliases,
     dependencyPath: input.dependencyPath,
     dependencyScope: input.scope ?? "unknown",
+    advisoryMembers: advisory.members,
     reachable: "unknown",
     provenance: input.provenance,
   };

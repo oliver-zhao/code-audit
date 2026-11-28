@@ -55,6 +55,7 @@ import {
   type Severity,
   type VerdictRole,
   type VerdictStatus,
+  redactText,
 } from "@code-audit/core";
 
 export const MCP_SERVER_NAME = "code-audit";
@@ -479,6 +480,8 @@ function compactFinding(finding: {
   review?: { independentlyReviewed?: boolean; independentStatus?: string; missing?: string };
   fix?: { description: string; replacements?: Array<{ line: number; startColumn: number; endColumn: number; deleted: string; inserted: string }> };
   fixVerification?: { result: string; reason?: string; checkedAt: string };
+  suppression?: { source: string; reason: string };
+  vex?: { origin?: string; status?: string; justification?: string; file?: string };
 }, blind = false): Record<string, unknown> {
   // Blind: what the scan said, nothing a reviewer decided (status, the
   // confidence a verdict set, review fields), for an independent reviewer.
@@ -533,6 +536,27 @@ function compactFinding(finding: {
                   ...(finding.fix.replacements.length > 1 ? { more_replacements: finding.fix.replacements.length - 1 } : {}),
                 }
               : {}),
+          },
+        }
+      : {}),
+    // Why a suppressed finding is suppressed: the mechanism, whether the
+    // audited repository supplied it, and the stated reason (repository
+    // text, so wrapped and redacted).
+    ...(finding.status === "suppressed" && finding.suppression
+      ? {
+          suppression: {
+            source: finding.suppression.source,
+            origin:
+              finding.suppression.source === "vex"
+                ? finding.vex?.origin === "operator"
+                  ? "operator"
+                  : "repository"
+                : finding.suppression.source === "sarif"
+                  ? "imported"
+                  : finding.suppression.source === "inline"
+                    ? "repository"
+                    : "unknown",
+            justification: wrapContent(redactText(finding.suppression.reason).slice(0, 300)),
           },
         }
       : {}),
@@ -782,7 +806,7 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     ...(history !== undefined ? { history } : {}),
     // Read again inside the root when the scan opens them (no swap to a link).
     ...(imports.length > 0 ? { imports, importsInsideRoot: true } : {}),
-    ...(vex.length > 0 ? { vex } : {}),
+    ...(vex.length > 0 ? { vex, vexInsideRoot: true } : {}),
     ...(args.noRepoVex === true ? { noRepoVex: true } : {}),
     ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
   })

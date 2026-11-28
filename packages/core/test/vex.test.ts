@@ -95,7 +95,7 @@ describe("package URLs", () => {
 
 describe("vers ranges", () => {
   it("parses and evaluates ranges", () => {
-    expect(parseVers("vers:npm/*")).toEqual({ any: true, constraints: [] });
+    expect(parseVers("vers:npm/*")).toEqual({ scheme: "npm", any: true, constraints: [] });
     expect(parseVers("npm/>=1")).toBeUndefined();
     expect(parseVers("vers:npm/>=1.0.0||<2")).toBeUndefined();
     const range = "vers:npm/>=1.0.0|<2.0.0";
@@ -128,7 +128,8 @@ describe("OpenVEX v0.2.0 documents", () => {
     expect(first.justification).toBe("vulnerable_code_not_in_execute_path");
     expect(first.products.map((p) => `${p.purl.name}@${p.version ?? ""}`)).toContain("lodash@4.17.20");
     expect(first.timestamp).toBe("2026-11-01T10:00:00.000Z");
-    expect(parsed.statements[1]?.ids).toEqual(["GHSA-XVCH-5GV4-984H", "CVE-2021-44906"]);
+    // Aliases written in the VEX file are not used for matching.
+    expect(parsed.statements[1]?.ids).toEqual(["GHSA-XVCH-5GV4-984H"]);
   });
 
   it("refuses documents of another version or without required fields", () => {
@@ -189,7 +190,7 @@ describe("CycloneDX VEX documents", () => {
     expect(parsed.warnings.join("\n")).toMatch(/vulnerabilities\[2\].*false_positive needs analysis.justification or analysis.detail/);
     const semver = parsed.statements[0] as VexStatement;
     expect(semver.status).toBe("not_affected");
-    expect(semver.ids).toEqual(["CVE-2022-25883", "GHSA-C2QF-RXJJ-QQGW"]);
+    expect(semver.ids).toEqual(["CVE-2022-25883"]);
     expect(semver.products[0]).toMatchObject({ range: "vers:npm/>=5.0.0|<5.7.2", versionStatus: "affected" });
     const qs = parsed.statements[1] as VexStatement;
     expect(qs.status).toBe("affected");
@@ -198,8 +199,13 @@ describe("CycloneDX VEX documents", () => {
   });
 
   it("maps every analysis state and validates entries", () => {
-    const doc = (analysis: Record<string, unknown>, affects: unknown = [{ ref: "pkg:npm/a@1.0.0" }]) =>
-      JSON.stringify({ bomFormat: "CycloneDX", specVersion: "1.5", vulnerabilities: [{ id: "CVE-1", analysis, affects }] });
+    const doc = (analysis: Record<string, unknown>, affects: unknown = [{ ref: "a" }]) =>
+      JSON.stringify({
+        bomFormat: "CycloneDX",
+        specVersion: "1.5",
+        components: [{ "bom-ref": "a", purl: "pkg:npm/a@1.0.0" }, { "bom-ref": "a-any", purl: "pkg:npm/a" }],
+        vulnerabilities: [{ id: "CVE-1", analysis, affects }],
+      });
     const status = (state: string) => parseOne(doc({ state, detail: "why" })).statements[0]?.status;
     expect(status("not_affected")).toBe("not_affected");
     expect(status("false_positive")).toBe("not_affected");
@@ -209,8 +215,8 @@ describe("CycloneDX VEX documents", () => {
     expect(status("resolved_with_pedigree")).toBe("fixed");
     expect(parseOne(doc({ state: "unknown" })).warnings.join()).toMatch(/analysis.state/);
     expect(parseOne(doc({ state: "not_affected", justification: "because" })).warnings.join()).toMatch(/not a CycloneDX justification/);
-    expect(parseOne(doc({ state: "in_triage" }, [{ ref: "pkg:npm/a", versions: [{ version: "1", range: "vers:npm/*" }] }])).warnings.join()).toMatch(/exactly one of version and range/);
-    expect(parseOne(doc({ state: "in_triage" }, [{ ref: "pkg:npm/a", versions: [{ range: ">=1" }] }])).warnings.join()).toMatch(/not a vers: range/);
+    expect(parseOne(doc({ state: "in_triage" }, [{ ref: "pkg:npm/a", versions: [{ version: "1", range: "vers:npm/*" }] }].map((a) => ({ ...a, ref: "a-any" })))).warnings.join()).toMatch(/exactly one of version and range/);
+    expect(parseOne(doc({ state: "in_triage" }, [{ ref: "a-any", versions: [{ range: ">=1" }] }])).warnings.join()).toMatch(/not a vers: range/);
     expect(parseOne(doc({ state: "in_triage" }, [{ ref: "unknown-ref" }])).warnings.join()).toMatch(/no affects ref resolves/);
     expect(() => parseOne(JSON.stringify({ bomFormat: "CycloneDX", specVersion: "1.3", vulnerabilities: [] }))).toThrow(/specVersion/);
     // A BOM without any analysis is not a VEX.
@@ -252,14 +258,25 @@ describe("applying statements", () => {
       expect(result.findings[0]?.status).not.toBe("suppressed");
       expect(result.findings[0]?.vex).toBeUndefined();
     }
-    // Without a version the statement is about every version.
-    expect(applyVex([lodash], statementsOf(openvex([notAffected("pkg:npm/lodash")]))).findings[0]?.status).toBe("suppressed");
+    // Without a version (or an empty one) not_affected applies to no version...
+    for (const purl of ["pkg:npm/lodash", "pkg:npm/lodash@"]) {
+      const parsed = parseOne(openvex([notAffected(purl)]));
+      expect(parsed.warnings.join()).toMatch(/without a version or version_range; they suppress nothing/);
+      expect(applyVex([lodash], parsed.statements).findings[0]?.status).not.toBe("suppressed");
+    }
+    // ...unless an explicit version_range covers the installed version, in the package's own scheme.
+    const ranged = (range: string) => ({ ...notAffected("pkg:npm/lodash"), products: [{ "@id": "pkg:npm/lodash", version_range: range }] });
+    expect(applyVex([lodash], statementsOf(openvex([ranged("vers:npm/>=4.0.0|<5.0.0")]))).findings[0]?.status).toBe("suppressed");
+    expect(applyVex([lodash], statementsOf(openvex([ranged("vers:npm/>=5.0.0")]))).findings[0]?.status).not.toBe("suppressed");
+    const wrongScheme = parseOne(openvex([ranged("vers:pypi/*")]));
+    expect(wrongScheme.statements).toHaveLength(0);
+    expect(versContains("vers:pypi/*", "4.17.20", "npm")).toBe(false);
   });
 
   it("leaves non-dependency and already suppressed findings alone", () => {
     const sast = { ...lodash, category: "sast" as const };
     const already = { ...lodash, status: "suppressed" as const, suppression: { source: "inline" as const, reason: "x" } };
-    const result = applyVex([sast, already], statementsOf(openvex([notAffected("pkg:npm/lodash")])));
+    const result = applyVex([sast, already], statementsOf(openvex([notAffected("pkg:npm/lodash@4.17.20")])));
     expect(result.findings[0]?.vex).toBeUndefined();
     expect(result.findings[1]?.suppression?.source).toBe("inline");
   });
@@ -278,8 +295,9 @@ describe("applying statements", () => {
       JSON.stringify({
         bomFormat: "CycloneDX",
         specVersion: "1.6",
+        components: [{ "bom-ref": "lodash", purl: "pkg:npm/lodash" }],
         vulnerabilities: [
-          { id: "CVE-2021-23337", analysis: { state: "resolved" }, affects: [{ ref: "pkg:npm/lodash", versions: [{ version: "4.17.20", status }] }] },
+          { id: "CVE-2021-23337", analysis: { state: "resolved" }, affects: [{ ref: "lodash", versions: [{ version: "4.17.20", status }] }] },
         ],
       });
     expect(applyVex([lodash], statementsOf(cdx("unaffected"))).findings[0]?.status).toBe("suppressed");
@@ -297,7 +315,7 @@ describe("applying statements", () => {
   it("the newest statement decides; on a tie the most cautious one wins", () => {
     const st = (status: string, timestamp: string, extra: Record<string, unknown> = {}) => ({
       vulnerability: { name: "CVE-2021-23337" },
-      products: [{ "@id": "pkg:npm/lodash" }],
+      products: [{ "@id": "pkg:npm/lodash@4.17.20" }],
       status,
       timestamp,
       ...extra,
@@ -319,7 +337,7 @@ describe("applying statements", () => {
     const token = `ghp_${"Ab1Cd2Ef3Gh4".repeat(3)}`;
     const result = applyVex(
       [lodash],
-      statementsOf(openvex([{ ...notAffected("pkg:npm/lodash"), impact_statement: `token=${token} is only in tests` }])),
+      statementsOf(openvex([{ ...notAffected("pkg:npm/lodash@4.17.20"), impact_statement: `token=${token} is only in tests` }])),
     );
     expect(JSON.stringify(result.findings)).not.toContain(token);
   });
@@ -568,4 +586,183 @@ describe("CLI flags", () => {
     expect(bad.status).toBe(2);
     expect(bad.stderr).toMatch(/--vex-max-age/);
   }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// Review findings (F13 review: M1, M2, L1-L9).
+
+describe("review fixes", () => {
+  const statementsOf = (text: string, origin: "repository" | "operator" = "repository", now?: Date) =>
+    parseVexDocument(text, { file: `${origin}.json`, origin }, now ? { now } : {});
+  const na = (name: string, purl: string, extra: Record<string, unknown> = {}) => ({
+    vulnerability: { name },
+    products: [{ "@id": purl }],
+    status: "not_affected",
+    justification: "component_not_present",
+    ...extra,
+  });
+  // A finding grouping three OSV records: two CVEs and a record naming both.
+  const grouped = scaFinding({
+    package: "lodash",
+    installedVersion: "4.17.20",
+    advisoryId: "GHSA-aaaa-aaaa-aaaa",
+    aliases: ["GHSA-bbbb-bbbb-bbbb", "OSV-2020-1", "CVE-2020-0001", "CVE-2020-0002"],
+    advisoryMembers: [
+      { id: "GHSA-aaaa-aaaa-aaaa", aliases: ["CVE-2020-0001"] },
+      { id: "GHSA-bbbb-bbbb-bbbb", aliases: ["CVE-2020-0002"] },
+      { id: "OSV-2020-1", aliases: ["CVE-2020-0001", "CVE-2020-0002"] },
+    ],
+  });
+
+  it("M1: a statement for one CVE does not suppress a group that holds another", () => {
+    const partial = applyVex([grouped], statementsOf(openvex([na("CVE-2020-0001", "pkg:npm/lodash@4.17.20")])).statements);
+    const finding = partial.findings[0] as Finding;
+    expect(finding.status).not.toBe("suppressed");
+    expect(finding.vex).toMatchObject({ suppressed: false, coveredIds: ["CVE-2020-0001"], uncoveredIds: ["CVE-2020-0002"] });
+    expect(partial.warnings.join()).toMatch(/VEX covers CVE-2020-0001 but not CVE-2020-0002 for lodash@4\.17\.20/);
+    const full = applyVex(
+      [grouped],
+      statementsOf(openvex([na("CVE-2020-0001", "pkg:npm/lodash@4.17.20"), na("CVE-2020-0002", "pkg:npm/lodash@4.17.20")])).statements,
+    );
+    expect(full.findings[0]?.status).toBe("suppressed");
+    expect(full.findings[0]?.suppression?.reason).toMatch(/covers CVE-2020-0001, CVE-2020-0002/);
+    // One record whose OSV aliases list two CVEs needs both.
+    const twoCves = scaFinding({
+      package: "lodash",
+      installedVersion: "4.17.20",
+      advisoryId: "GHSA-dddd-dddd-dddd",
+      aliases: ["CVE-2020-0001", "CVE-2020-0002"],
+      advisoryMembers: [{ id: "GHSA-dddd-dddd-dddd", aliases: ["CVE-2020-0001", "CVE-2020-0002"] }],
+    });
+    expect(applyVex([twoCves], statementsOf(openvex([na("CVE-2020-0001", "pkg:npm/lodash@4.17.20")])).statements).findings[0]?.status).not.toBe("suppressed");
+    // Naming the record itself covers it.
+    expect(applyVex([twoCves], statementsOf(openvex([na("GHSA-dddd-dddd-dddd", "pkg:npm/lodash@4.17.20")])).statements).findings[0]?.status).toBe("suppressed");
+    // A record without group data: every CVE among its aliases must be covered.
+    const old = { ...twoCves };
+    delete (old as { advisoryMembers?: unknown }).advisoryMembers;
+    expect(applyVex([old], statementsOf(openvex([na("CVE-2020-0001", "pkg:npm/lodash@4.17.20")])).statements).findings[0]?.status).not.toBe("suppressed");
+  });
+
+  it("L1: aliases written in the VEX file do not widen the match", () => {
+    const finding = scaFinding({ package: "a", installedVersion: "1.0.0", advisoryId: "GHSA-real-real-real" });
+    const parsed = statementsOf(openvex([{ ...na("CVE-0000-0000", "pkg:npm/a@1.0.0"), vulnerability: { name: "CVE-0000-0000", aliases: ["GHSA-real-real-real"] } }]));
+    expect(applyVex([finding], parsed.statements).findings[0]?.status).not.toBe("suppressed");
+  });
+
+  it("M2: an operator statement is not overridden by a newer (or future) repository one", () => {
+    const now = new Date("2026-11-29T12:00:00Z");
+    const minimist = scaFinding({ package: "minimist", installedVersion: "1.2.5", advisoryId: "GHSA-cccc-cccc-cccc", aliases: ["CVE-2020-0003"] });
+    const repo = statementsOf(openvex([na("CVE-2020-0003", "pkg:npm/minimist@1.2.5", { timestamp: "2999-01-01T00:00:00Z" })]), "repository", now);
+    expect(repo.statements[0]).toMatchObject({ future: true });
+    expect(repo.statements[0]?.timestamp).toBeUndefined();
+    expect(repo.warnings.join()).toMatch(/1 statement\(s\) are dated in the future/);
+    const operator = statementsOf(
+      openvex([{ vulnerability: { name: "CVE-2020-0003" }, products: [{ "@id": "pkg:npm/minimist@1.2.5" }], status: "affected", action_statement: "upgrade", timestamp: "2026-11-20T00:00:00Z" }]),
+      "operator",
+      now,
+    );
+    const result = applyVex([minimist], [...repo.statements, ...operator.statements]);
+    expect(result.findings[0]?.status).not.toBe("suppressed");
+    expect(result.findings[0]?.vex).toMatchObject({ status: "affected", origin: "operator" });
+    expect(result.warnings.join()).toMatch(/conflicting statements .*the more cautious one, affected/);
+    // Also with a dated (past) repository statement newer than the operator's.
+    const newer = statementsOf(openvex([na("CVE-2020-0003", "pkg:npm/minimist@1.2.5", { timestamp: "2026-11-28T00:00:00Z" })]), "repository", now);
+    expect(applyVex([minimist], [...newer.statements, ...operator.statements]).findings[0]?.status).not.toBe("suppressed");
+    // The operator's not_affected and the repository's not_affected agree.
+    const operatorNa = statementsOf(openvex([na("CVE-2020-0003", "pkg:npm/minimist@1.2.5")]), "operator", now);
+    expect(applyVex([minimist], [...newer.statements, ...operatorNa.statements]).findings[0]?.vex?.origin).toBe("operator");
+    // A document timestamp in the future is dropped as well (L8).
+    const docFuture = statementsOf(openvex([na("CVE-1", "pkg:npm/a@1.0.0")], { timestamp: "2999-01-01T00:00:00Z" }), "repository", now);
+    expect(docFuture.statements[0]?.future).toBe(true);
+    expect(docFuture.summary.future).toBe(1);
+  });
+
+  it("L3: versions are compared exactly", () => {
+    const at = (version: string, installed: string, ecosystem = "npm") =>
+      applyVex(
+        [scaFinding({ package: "a", installedVersion: installed, advisoryId: "CVE-1", ecosystem })],
+        statementsOf(openvex([na("CVE-1", `pkg:${ecosystem === "PyPI" ? "pypi" : ecosystem === "Go" ? "golang" : "npm"}/a@${version}`)])).statements,
+      ).findings[0]?.status;
+    expect(at("1-0-0", "1.0.0")).not.toBe("suppressed");
+    expect(at("1.0.0+evil", "1.0.0-rc.1")).not.toBe("suppressed");
+    expect(at("1.0.0.0", "1.0.0")).not.toBe("suppressed");
+    expect(at("1.0.0", "1.0.0")).toBe("suppressed");
+    expect(at("1.0", "1.0.0", "PyPI")).toBe("suppressed");
+    expect(at("v1.2.0", "v1.2.0", "Go")).toBe("suppressed");
+    expect(versContains("vers:npm/=...", "1.0.0", "npm")).toBe(false);
+    expect(versContains("vers:npm/<~", "1.0.0", "npm")).toBe(false);
+    expect(versContains("vers:npm/<z", "1.0.0", "npm")).toBe(false);
+    expect(versContains("vers:npm/>=1.0.0|<2.0.0", "2.0.0-rc.1", "npm")).toBe(true);
+  });
+
+  it("L4: an impact statement needs 3 visible characters", () => {
+    for (const text of [String.fromCharCode(0x200b), `${String.fromCharCode(0x200b, 0x3164)}  a b`, "­­­ok"]) {
+      const parsed = statementsOf(openvex([{ vulnerability: { name: "CVE-1" }, products: [{ "@id": "pkg:npm/a@1" }], status: "not_affected", impact_statement: text }]));
+      expect(parsed.statements).toHaveLength(0);
+      expect(parsed.warnings.join()).toMatch(/at least 3 visible characters/);
+    }
+    const ok = statementsOf(openvex([{ vulnerability: { name: "CVE-1" }, products: [{ "@id": "pkg:npm/a@1" }], status: "not_affected", impact_statement: "n/a" }]));
+    expect(ok.statements).toHaveLength(1);
+  });
+
+  it("L5: CycloneDX contradictions, purl-looking bom-refs and links into other BOMs", () => {
+    const doc = {
+      bomFormat: "CycloneDX",
+      specVersion: "1.5",
+      serialNumber: "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79",
+      components: [{ "bom-ref": "pkg:npm/harmless@1.0.0", purl: "pkg:npm/lodash" }, { "bom-ref": "lodash", purl: "pkg:npm/lodash@4.17.20" }],
+      vulnerabilities: [
+        { id: "CVE-1", analysis: { state: "not_affected", justification: "code_not_present" }, affects: [{ ref: "pkg:npm/harmless@1.0.0" }] },
+        { id: "CVE-2", analysis: { state: "false_positive", detail: "not ours" }, affects: [{ ref: "urn:cdx:00000000-0000-0000-0000-000000000000/1#lodash" }] },
+        { id: "CVE-3", analysis: { state: "not_affected", justification: "code_not_present" }, affects: [{ ref: "pkg:npm/lodash@4.17.20" }] },
+        { id: "CVE-4", analysis: { state: "not_affected", justification: "code_not_present" }, affects: [{ ref: "lodash", versions: [{ version: "4.17.20", status: "affected" }] }] },
+        { id: "CVE-5", analysis: { state: "not_affected", justification: "code_not_present" }, affects: [{ ref: "urn:cdx:3e671687-395b-41f5-a30f-a58921a69b79/1#lodash" }] },
+      ],
+    };
+    const parsed = parseVexDocument(JSON.stringify(doc), { file: "c.json", origin: "repository" });
+    expect(parsed.warnings.join("\n")).toMatch(/vulnerabilities\[3\]: analysis.state not_affected contradicts a version with status affected/);
+    const findings = ["CVE-1", "CVE-2", "CVE-3", "CVE-4", "CVE-5"].map((id) => scaFinding({ package: "lodash", installedVersion: "4.17.20", advisoryId: id }));
+    const statuses = applyVex(findings, parsed.statements).findings.map((finding) => `${finding.advisoryId}:${finding.status}`);
+    // CVE-1: the bom-ref names lodash without a version: nothing; CVE-2: another BOM;
+    // CVE-3: a purl is not a bom-ref; CVE-4: contradictory; CVE-5: a link into this BOM.
+    expect(statuses).toEqual(["CVE-1:candidate", "CVE-2:candidate", "CVE-3:candidate", "CVE-4:candidate", "CVE-5:suppressed"]);
+  });
+
+  it("L6: many statements against many findings finish quickly", () => {
+    const many = openvex(Array.from({ length: 50_000 }, (_, i) => na("CVE-X", `pkg:npm/p${i % 5}@1`)));
+    const started = Date.now();
+    const parsed = parseVexDocument(many, { file: "m", origin: "repository" });
+    const findings = Array.from({ length: 2000 }, (_, i) => scaFinding({ package: `p${i % 5}`, installedVersion: "1", advisoryId: "CVE-X" }));
+    const result = applyVex(findings, parsed.statements);
+    expect(result.suppressed).toBe(2000);
+    expect(Date.now() - started).toBeLessThan(2000 * 4);
+  }, 30_000);
+
+  it("L9: parse errors never quote the file", () => {
+    const secretish = `{"x": "${"sekrit-value-".repeat(3)}" oops}`;
+    let message = "";
+    try {
+      parseVexDocument(secretish, { file: "f", origin: "repository" });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/^not valid JSON/);
+    expect(message).not.toMatch(/sekrit/);
+    let context = "";
+    try {
+      parseVexDocument(JSON.stringify({ "@context": "https://openvex.dev/ns/sekrit-context" }), { file: "f", origin: "repository" });
+    } catch (error) {
+      context = (error as Error).message;
+    }
+    expect(context).not.toMatch(/sekrit/);
+  });
+
+  it("L9: with vexInsideRoot a file outside the root is refused", async () => {
+    const root = makeProject("inside-root", { repoVex: false });
+    const outside = path.join(outsideTemp, "inside-root.json");
+    fs.writeFileSync(outside, OPENVEX_SAMPLE);
+    await expect(
+      scanProject({ root, out: path.join(temp, "out-inside-root"), engines: ["builtin"], formats: ["json"], offline: true, vex: [outside], vexInsideRoot: true }),
+    ).rejects.toThrow(/PATH_OUTSIDE_ROOT/);
+  });
 });

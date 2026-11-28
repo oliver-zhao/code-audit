@@ -152,7 +152,7 @@ Starts a scan in the background and returns immediately.
 | `includeDev` | boolean | false | Dev and optional dependency advisories at full weight (`--include-dev`). |
 | `includePlaceholders` | boolean | false | Placeholder-looking secrets at normal confidence (`--include-placeholders`). |
 | `noIgnoreFile` | boolean | false | Do not apply `.code-audit-ignore` (`--no-ignore-file`). |
-| `vex` | list of strings | none | VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) applied to dependency findings (`--vex`; at most 64). Every path must resolve inside the audit root (`PATH_OUTSIDE_ROOT` otherwise), so it counts as a file of the repository: not applied with `untrusted`. See [vex.md](vex.md). |
+| `vex` | list of strings | none | VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) applied to dependency findings (`--vex`; at most 64). Every path must resolve inside the audit root (`PATH_OUTSIDE_ROOT` otherwise, also when the file has moved outside it by the time the scan reads it), so it counts as a file of the repository: not applied with `untrusted`. See [vex.md](vex.md). |
 | `noRepoVex` | boolean | false | Do not read `vex.json` and `.vex/*.json` of the root (`--no-repo-vex`). |
 | `vexMaxAgeDays` | integer | 365 | Warn about VEX statements older than this many days; 0 never (`--vex-max-age`). |
 | `untrusted` | boolean | false | The repository cannot lower its own result; implies the six switches above and scans default-excluded directories (`--untrusted`). |
@@ -312,7 +312,12 @@ to the hit line, `suggestion` (the first replacement, wrapped like repository
 content, and `more_replacements`); it is a suggestion for the patch you
 write, never applied by the server. After [`audit_verify_fix`](#audit_verify_fix)
 an item has `fix_verification` (`result`, `reason`, `checked_at`; not in
-blind mode). An item with a
+blind mode). A suppressed item has `suppression`: `source` (`ignore-file`,
+`inline`, `sarif`, `vex`), `origin` (`repository` for an inline comment or a
+VEX file of the audited repository, `operator` for a `--vex` file outside it,
+`imported` for a SARIF suppression, `unknown` for the ignore file) and
+`justification` (the stated reason, redacted, cut at 300 characters and
+wrapped like repository content). An item with a
 verdict also has `independently_reviewed` (boolean), when it is true
 `independent_status` (the agreeing independent reviewer's own status, which
 can be weaker than the decision: `likely` for a `confirmed` finding) and, for `proof_gap`,

@@ -3195,7 +3195,8 @@ export function renderMarkdown(input: ReportContext): string {
         const vexCounts = new Map<string, number>();
         for (const advisory of pkg.advisories) {
           if (advisory.vex && !advisory.vex.suppressed) {
-            vexCounts.set(advisory.vex.status, (vexCounts.get(advisory.vex.status) ?? 0) + 1);
+            const key = advisory.vex.uncoveredIds?.length ? `${advisory.vex.status} (partial)` : advisory.vex.status;
+            vexCounts.set(key, (vexCounts.get(key) ?? 0) + 1);
           }
         }
         const vexNote =

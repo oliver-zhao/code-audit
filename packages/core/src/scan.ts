@@ -253,6 +253,11 @@ export interface ScanOptions {
   vex?: string[];
   /** Do not read `vex.json` and `.vex/*.json` of the audited repository. */
   noRepoVex?: boolean;
+  /**
+   * Every `vex` file must be inside the root when the scan reads it (MCP):
+   * it is then read through the path jail, never through a link.
+   */
+  vexInsideRoot?: boolean;
   /** Statements older than this many days are named in a warning (0: never). */
   vexMaxAgeDays?: number;
 }
@@ -627,6 +632,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const abs = path.isAbsolute(file) ? path.resolve(file) : path.resolve(validated.root, file);
     assertReadable(abs, "--vex");
     const inside = isInsideRoot(validated.root, abs);
+    if (options.vexInsideRoot === true && !inside) {
+      throw new Error(`PATH_OUTSIDE_ROOT: VEX file is not inside the audit root: ${file}`);
+    }
     vexSources.push({
       abs,
       display: inside ? path.relative(fs.realpathSync(validated.root), fs.realpathSync(abs)).split(path.sep).join("/") : abs,
