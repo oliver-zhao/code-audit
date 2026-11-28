@@ -31,3 +31,6 @@ export * from "./archive.js";
 export * from "./skill.js";
 export * from "./external/index.js";
 export * from "./sarifImport.js";
+export * from "./fix.js";
+export * from "./lineSnapshot.js";
+export * from "./fixVerify.js";

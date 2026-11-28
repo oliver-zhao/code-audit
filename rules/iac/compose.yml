@@ -29,6 +29,13 @@ rules:
     references:
       - CWE-250
       - OWASP A05:2021
+    fix:
+      description: 'Remove privileged mode (privileged: false) and grant only the capabilities the service needs with cap_add.'
+      description_zh: '去掉特权模式（privileged: false），只用 cap_add 授予服务需要的能力。'
+      replace:
+        pattern: '^(?<head>\s*privileged\s*:\s*[\"\x27]?)true\b'
+        with: '$<head>false'
+    residue: ['privileged']
   - id: compose-docker-sock
     title: docker-compose mounts the Docker socket
     title_zh: docker-compose 挂载 docker.sock
@@ -47,6 +54,7 @@ rules:
     references:
       - CWE-250
       - OWASP A05:2021
+    residue: ['docker.sock']
   - id: compose-host-namespace
     title: docker-compose shares a host namespace
     title_zh: docker-compose 共享宿主机命名空间
@@ -61,6 +69,7 @@ rules:
     message_zh: 容器共享宿主机的网络、PID、IPC、UTS 或用户命名空间，可以看到宿主机进程与流量，并访问仅绑定 localhost 的服务。
     remediation: Remove the host mode and publish only the ports that are needed.
     remediation_zh: 删除 host 模式，只发布需要的端口。
+    residue: ['network_mode', 'pid', 'ipc', 'host']
   - id: compose-cap-add-critical
     title: docker-compose adds a root-equivalent capability
     title_zh: docker-compose 添加了等同 root 的 capability
@@ -76,6 +85,7 @@ rules:
     message_zh: ALL、SYS_ADMIN、SYS_MODULE、SYS_RAWIO、DAC_READ_SEARCH 和 BPF 中任意一个都能让容器逃逸到宿主机或读取宿主机文件。
     remediation: Remove the capability; run the privileged task on the host or in a dedicated, isolated job.
     remediation_zh: 删除该 capability；在宿主机或专用隔离任务中执行需要特权的操作。
+    residue: ['cap_add', 'SYS_ADMIN', 'ALL', 'SYS_MODULE', 'SYS_RAWIO', 'DAC_READ_SEARCH', 'BPF']
   - id: compose-cap-add-elevated
     title: docker-compose adds a sensitive capability
     title_zh: docker-compose 添加了敏感 capability

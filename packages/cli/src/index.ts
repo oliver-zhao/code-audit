@@ -48,7 +48,7 @@ import {
   type InstallHost,
   type ProjectInstallStatus,
 } from "./install.js";
-import { isQueryCommand, runQueryCommand } from "./query.js";
+import { isQueryCommand, runQueryCommand, runVerifyFixCommand } from "./query.js";
 
 class CliError extends Error {}
 
@@ -105,7 +105,15 @@ Usage:
                         [--promote <hotspot-id|fingerprint>] [--json]
   code-audit report <run-id|run-dir> [--format md|json|sarif|summary]
                         [--output <file>] [--json]
-  Run commands (status ... report) also accept:
+  code-audit verify-fix <run-id|run-dir> <finding-id|fingerprint> | --all
+                        [--offline] [--allow-rules-change] [--json]
+                        re-run the engine of a finding on the working tree:
+                        still_vulnerable, not_detected or inconclusive
+                        (appended to verdicts.json); not_detected is NOT proof
+                        of a fix: read the change. --all checks every
+                        confirmed or likely finding; exit 0 only when every
+                        check is not_detected without a residue warning
+  Run commands (status ... report, verify-fix) also accept:
                         [--root <dir>]   audit root; required to read project
                                          files when the run directory is not
                                          <root>/.audit/<run-id>
@@ -1372,6 +1380,10 @@ async function main(): Promise<void> {
     }
     if (command === "install") {
       process.exitCode = runInstall(argv.slice(1));
+      return;
+    }
+    if (command === "verify-fix") {
+      process.exitCode = await runVerifyFixCommand(argv.slice(1));
       return;
     }
     if (isQueryCommand(command)) {

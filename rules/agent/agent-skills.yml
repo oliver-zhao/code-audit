@@ -362,6 +362,7 @@ rules:
     message_zh: 技能附带的脚本读取 SSH 私钥、~/.aws/credentials、~/.git-credentials、钥匙串密码或整个 ~/.ssh、~/.aws、~/.gnupg 目录，且同一文件使用网络。这是凭据窃取的典型形态。
     remediation: Do not install or run the skill. If it already ran, rotate the keys and tokens it could read and review where the file came from.
     remediation_zh: 不要安装或运行该技能。如果它已经运行过，请轮换它可能读取的密钥和令牌，并审查文件来源。
+    residue: ['.ssh', '.aws', '.netrc', 'credentials', 'id_rsa', 'curl', 'wget', 'upload']
 
   # ---- Trigger abuse in front matter ----
   - id: agent-trigger-abuse-always

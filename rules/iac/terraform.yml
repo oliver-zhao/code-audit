@@ -77,6 +77,13 @@ rules:
     references:
       - CWE-732
       - OWASP A01:2021
+    fix:
+      description: 'Keep the bucket private (acl = "private", or no ACL with object ownership enforced) and share objects through a policy or CloudFront.'
+      description_zh: '保持存储桶私有（acl = "private"，或启用对象所有权后不设 ACL），通过策略或 CloudFront 共享对象。'
+      replace:
+        pattern: '(?<head>\bacl\s*=\s*)\"(?:public-read|public-read-write|authenticated-read)\"'
+        with: '$<head>"private"'
+    residue: ['public-read', 'public-read-write', 'authenticated-read', 'acl']
   - id: tf-s3-public-access-block-disabled
     title: Terraform S3 public access block is switched off
     title_zh: Terraform 关闭了 S3 公共访问阻止
@@ -92,6 +99,13 @@ rules:
     message_zh: 公共访问阻止设置为 false，公开 ACL 或存储桶策略即可暴露存储桶。
     remediation: Set all four public access block settings to true.
     remediation_zh: 将四项公共访问阻止设置全部设为 true。
+    fix:
+      description: 'Turn every public access block setting on (true).'
+      description_zh: '开启所有公共访问阻止设置（true）。'
+      replace:
+        pattern: '(?<head>\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)\s*=\s*\"?)false\b'
+        with: '$<head>true'
+    residue: ['block_public_acls', 'block_public_policy', 'ignore_public_acls', 'restrict_public_buckets']
   - id: tf-rds-publicly-accessible
     title: Terraform database is publicly accessible
     title_zh: Terraform 数据库可公开访问
@@ -107,6 +121,13 @@ rules:
     message_zh: 数据库实例获得公网地址，只要安全组允许即可从互联网访问。
     remediation: Set publicly_accessible = false and reach the database from inside the VPC.
     remediation_zh: 设置 publicly_accessible = false，从 VPC 内部访问数据库。
+    fix:
+      description: 'Keep the database private (publicly_accessible = false) and reach it from inside the VPC.'
+      description_zh: '保持数据库不对公网开放（publicly_accessible = false），从 VPC 内部访问。'
+      replace:
+        pattern: '(?<head>\bpublicly_accessible\s*=\s*\"?)true\b'
+        with: '$<head>false'
+    residue: ['publicly_accessible']
   - id: tf-unencrypted-storage
     title: Terraform storage not encrypted
     title_zh: Terraform 存储未加密
@@ -125,6 +146,13 @@ rules:
     references:
       - CWE-311
       - OWASP A02:2021
+    fix:
+      description: 'Turn encryption at rest on (encrypted = true), with a customer-managed KMS key where required.'
+      description_zh: '开启静态加密（encrypted = true），需要时使用客户管理的 KMS 密钥。'
+      replace:
+        pattern: '(?<head>\b(?:encrypted|storage_encrypted|at_rest_encryption_enabled|enable_encryption)\s*=\s*\"?)false\b'
+        with: '$<head>true'
+    residue: ['encrypted', 'storage_encrypted', 'at_rest_encryption_enabled', 'enable_encryption', 'encryption_disabled']
   - id: tf-transit-encryption-disabled
     title: Terraform disables encryption in transit
     title_zh: Terraform 关闭了传输加密
@@ -227,6 +255,13 @@ rules:
     message_zh: 自动密钥轮换被关闭，泄露的密钥将无限期地对其保护的全部数据有效。
     remediation: Set enable_key_rotation = true.
     remediation_zh: 设置 enable_key_rotation = true。
+    fix:
+      description: 'Turn automatic key rotation on (enable_key_rotation = true).'
+      description_zh: '开启密钥自动轮换（enable_key_rotation = true）。'
+      replace:
+        pattern: '(?<head>\benable_key_rotation\s*=\s*\"?)false\b'
+        with: '$<head>true'
+    residue: ['enable_key_rotation']
   - id: tf-kms-rotation-not-enabled
     title: Terraform KMS key without rotation
     title_zh: Terraform KMS 密钥未开启轮换
@@ -306,6 +341,13 @@ rules:
     message_zh: 该分发以明文 HTTP 提供内容，传输中可被读取或篡改。
     remediation: Use redirect-to-https or https-only.
     remediation_zh: 使用 redirect-to-https 或 https-only。
+    fix:
+      description: 'Redirect HTTP to HTTPS (viewer_protocol_policy = "redirect-to-https", or "https-only").'
+      description_zh: '把 HTTP 重定向到 HTTPS（viewer_protocol_policy = "redirect-to-https"，或 "https-only"）。'
+      replace:
+        pattern: '(?<head>\bviewer_protocol_policy\s*=\s*)\"allow-all\"'
+        with: '$<head>"redirect-to-https"'
+    residue: ['allow-all', 'viewer_protocol_policy']
   - id: tf-cloudfront-outdated-tls
     title: Terraform CloudFront allows an outdated TLS version
     title_zh: Terraform CloudFront 允许过时的 TLS 版本
@@ -336,6 +378,13 @@ rules:
     message_zh: 实例元数据服务接受无会话令牌的请求，工作负载中的 SSRF 即可读取实例角色凭据。
     remediation: Set http_tokens = "required" in metadata_options.
     remediation_zh: 在 metadata_options 中设置 http_tokens = "required"。
+    fix:
+      description: 'Require IMDSv2 session tokens (http_tokens = "required").'
+      description_zh: '要求 IMDSv2 会话令牌（http_tokens = "required"）。'
+      replace:
+        pattern: '(?<head>\bhttp_tokens\s*=\s*)\"optional\"'
+        with: '$<head>"required"'
+    residue: ['http_tokens', 'optional']
   - id: tf-hardcoded-credentials
     title: Terraform has hard-coded credentials
     title_zh: Terraform 中硬编码了凭据
@@ -426,6 +475,13 @@ rules:
     message_zh: Blob 或容器可以被互联网匿名读取。
     remediation: Set allow_nested_items_to_be_public = false and container_access_type = "private".
     remediation_zh: 设置 allow_nested_items_to_be_public = false 和 container_access_type = "private"。
+    fix:
+      description: 'Do not allow anonymous access to blobs (allow_nested_items_to_be_public = false, container_access_type = "private").'
+      description_zh: '不允许匿名访问 Blob（allow_nested_items_to_be_public = false，container_access_type = "private"）。'
+      replace:
+        pattern: '(?<head>\b(?:allow_blob_public_access|allow_nested_items_to_be_public)\s*=\s*\"?)true\b'
+        with: '$<head>false'
+    residue: ['allow_blob_public_access', 'allow_nested_items_to_be_public', 'container_access_type']
   - id: tf-azure-public-network-access
     title: Terraform Azure resource enables public network access
     title_zh: Terraform Azure 资源开启了公网访问
@@ -457,6 +513,13 @@ rules:
     message_zh: 该服务接受已弃用的 TLS 1.0 或 1.1，并允许弱加密套件。
     remediation: Set the minimum TLS version to 1.2 (TLS1_2).
     remediation_zh: 将最低 TLS 版本设为 1.2（TLS1_2）。
+    fix:
+      description: 'Require TLS 1.2 or later (TLS1_2).'
+      description_zh: '要求 TLS 1.2 及以上（TLS1_2）。'
+      replace:
+        pattern: '(?<head>\b\w{0,40}tls_version\w{0,20}\s*=\s*\")(?<pre>TLS_?)?1(?<sep>[._])[01]\"'
+        with: '$<head>$<pre>1$<sep>2"'
+    residue: ['TLS1_0', 'TLS1_1', 'TLS_1_0', 'TLS_1_1', '1.0', '1.1']
   - id: tf-azure-https-only-disabled
     title: Terraform Azure resource allows plain HTTP
     title_zh: Terraform Azure 资源允许明文 HTTP
@@ -472,6 +535,13 @@ rules:
     message_zh: 应用或存储账户接受未加密的 HTTP 请求。
     remediation: Set https_only (or https_traffic_only_enabled) to true.
     remediation_zh: 将 https_only（或 https_traffic_only_enabled）设为 true。
+    fix:
+      description: 'Allow HTTPS traffic only (https_traffic_only_enabled = true).'
+      description_zh: '只允许 HTTPS 流量（https_traffic_only_enabled = true）。'
+      replace:
+        pattern: '(?<head>\b(?:https_only|enable_https_traffic_only|https_traffic_only_enabled)\s*=\s*\"?)false\b'
+        with: '$<head>true'
+    residue: ['https_only', 'enable_https_traffic_only', 'https_traffic_only_enabled']
   - id: tf-azure-network-default-allow
     title: Terraform Azure network rules allow by default
     title_zh: Terraform Azure 网络规则默认允许

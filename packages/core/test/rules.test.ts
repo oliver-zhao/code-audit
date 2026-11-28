@@ -1582,6 +1582,7 @@ describe("regular-expression cost of the built-in rules", () => {
         ["notPattern", compiled.notPattern],
         ["filePattern", compiled.filePattern],
         ["fileAbsentPattern", compiled.fileAbsentPattern],
+        ["fix.replace.pattern", compiled.fixReplace],
       ];
       for (const [field, regex] of entries) {
         if (!regex) continue;

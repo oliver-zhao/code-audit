@@ -45,6 +45,13 @@ rules:
     references:
       - CWE-250
       - OWASP A05:2021
+    fix:
+      description: 'Run the container unprivileged (privileged: false) and add only the capabilities it needs.'
+      description_zh: '以非特权方式运行容器（privileged: false），只添加需要的能力。'
+      replace:
+        pattern: '(?<head>(?:^\s*|[{,]\s*)privileged\s*:\s*[\"\x27]?)true\b'
+        with: '$<head>false'
+    residue: ['privileged']
   - id: k8s-host-network
     title: Kubernetes pod uses hostNetwork, hostPID or hostIPC
     title_zh: Kubernetes Pod 使用 hostNetwork、hostPID 或 hostIPC
@@ -65,6 +72,13 @@ rules:
     references:
       - CWE-250
       - OWASP A05:2021
+    fix:
+      description: 'Do not share the host namespaces (hostNetwork, hostPID, hostIPC: false); expose ports through a Service.'
+      description_zh: '不要共享宿主机命名空间（hostNetwork、hostPID、hostIPC 设为 false）；端口通过 Service 暴露。'
+      replace:
+        pattern: '(?<head>(?:^\s*|[{,]\s*)host(?:Network|PID|IPC)\s*:\s*[\"\x27]?)true\b'
+        with: '$<head>false'
+    residue: ['hostNetwork', 'hostPID', 'hostIPC']
   - id: k8s-allow-privilege-escalation
     title: Kubernetes container allows privilege escalation
     title_zh: Kubernetes 容器允许权限提升
@@ -85,6 +99,13 @@ rules:
     references:
       - CWE-269
       - OWASP A05:2021
+    fix:
+      description: 'Set allowPrivilegeEscalation: false.'
+      description_zh: '设置 allowPrivilegeEscalation: false。'
+      replace:
+        pattern: '(?<head>(?:^\s*|[{,]\s*)allowPrivilegeEscalation\s*:\s*[\"\x27]?)true\b'
+        with: '$<head>false'
+    residue: ['allowPrivilegeEscalation']
   - id: k8s-run-as-root
     title: Kubernetes container runs as root
     title_zh: Kubernetes 容器以 root 运行
@@ -133,6 +154,7 @@ rules:
     references:
       - CWE-552
       - OWASP A05:2021
+    residue: ['hostPath']
   - id: k8s-hostpath-sensitive-dir
     title: Kubernetes mounts a sensitive host directory
     title_zh: Kubernetes 挂载宿主机敏感目录
@@ -241,6 +263,13 @@ rules:
     message_zh: 可写的根文件系统允许获得代码执行能力的攻击者修改程序并在容器内持久化。
     remediation: Set readOnlyRootFilesystem to true and mount emptyDir volumes for the paths that must be writable.
     remediation_zh: 将 readOnlyRootFilesystem 设为 true，为必须可写的路径挂载 emptyDir 卷。
+    fix:
+      description: 'Mount the root filesystem read-only (readOnlyRootFilesystem: true) and give writable paths an emptyDir volume.'
+      description_zh: '以只读方式挂载根文件系统（readOnlyRootFilesystem: true），可写路径使用 emptyDir 卷。'
+      replace:
+        pattern: '(?<head>(?:^\s*|[{,]\s*)readOnlyRootFilesystem\s*:\s*[\"\x27]?)false\b'
+        with: '$<head>true'
+    residue: ['readOnlyRootFilesystem']
   - id: k8s-seccomp-unconfined
     title: Kubernetes disables seccomp or AppArmor
     title_zh: Kubernetes 关闭了 seccomp 或 AppArmor
@@ -311,6 +340,13 @@ rules:
     message_zh: service account 的 API 令牌被挂载进 Pod，Pod 内的代码执行即可凭该账号权限访问 Kubernetes API。
     remediation: Set automountServiceAccountToken to false unless the workload calls the API, and give its account minimal RBAC rights.
     remediation_zh: 除非工作负载需要调用 API，否则设为 false，并只授予该账号最小 RBAC 权限。
+    fix:
+      description: 'Do not mount the service account token (automountServiceAccountToken: false) unless the pod calls the Kubernetes API.'
+      description_zh: '除非 Pod 需要调用 Kubernetes API，否则不要挂载服务账号令牌（automountServiceAccountToken: false）。'
+      replace:
+        pattern: '(?<head>(?:^\s*|[{,]\s*)automountServiceAccountToken\s*:\s*[\"\x27]?)true\b'
+        with: '$<head>false'
+    residue: ['automountServiceAccountToken']
   - id: k8s-image-latest-tag
     title: Kubernetes image uses latest tag or no tag
     title_zh: Kubernetes 镜像使用 latest 标签或未指定标签
@@ -433,6 +469,7 @@ rules:
     message_zh: 角色被绑定到 system:anonymous 或 system:unauthenticated，任何能访问 API Server 的人无需凭据即可获得这些权限。
     remediation: Remove the anonymous subject and bind the role to specific authenticated users or service accounts.
     remediation_zh: 删除匿名主体，把角色绑定到具体的已认证用户或 service account。
+    residue: ['system:anonymous', 'system:unauthenticated', 'anonymous', 'unauthenticated']
   - id: k8s-rbac-authenticated-subject
     title: Kubernetes binding grants rights to every authenticated user
     title_zh: Kubernetes 绑定向所有已认证用户授权

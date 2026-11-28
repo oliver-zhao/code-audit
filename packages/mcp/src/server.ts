@@ -44,6 +44,7 @@ import {
   scanSkill,
   sensitiveDirectoryOf,
   validateAuditRoot,
+  verifyFix,
   writeRunState,
   type Confidence,
   type EngineName,
@@ -334,7 +335,7 @@ function capPayload(value: unknown, maxBytes = MAX_RESPONSE_BYTES): string {
   if (typeof payload === "object" && payload !== null) {
     const record = payload as Record<string, unknown>;
     // `warnings` last: a status with a long warning list keeps its counts.
-    for (const key of ["items", "matches", "lines", "warnings"]) {
+    for (const key of ["items", "matches", "lines", "checks", "warnings"]) {
       const list = record[key];
       if (!Array.isArray(list)) continue;
       const trimmed = [...list];
@@ -476,6 +477,8 @@ function compactFinding(finding: {
   history?: { commit: string; date: string; stillPresent: boolean; occurrences: number };
   confidenceBeforeVerdict?: string;
   review?: { independentlyReviewed?: boolean; independentStatus?: string; missing?: string };
+  fix?: { description: string; replacements?: Array<{ line: number; startColumn: number; endColumn: number; deleted: string; inserted: string }> };
+  fixVerification?: { result: string; reason?: string; checkedAt: string };
 }, blind = false): Record<string, unknown> {
   // Blind: what the scan said, nothing a reviewer decided (status, the
   // confidence a verdict set, review fields), for an independent reviewer.
@@ -516,6 +519,32 @@ function compactFinding(finding: {
       ? { independent_status: finding.review.independentStatus }
       : {}),
     ...(!blind && finding.review?.missing ? { missing: wrapContent(finding.review.missing.slice(0, 200)) } : {}),
+    // The rule's fix template: what to change (rule text) and, when it
+    // applies to the hit line, the suggested replacement (repository text).
+    ...(finding.fix
+      ? {
+          fix: {
+            description: finding.fix.description.slice(0, 240),
+            ...(finding.fix.replacements?.[0]
+              ? {
+                  suggestion: wrapContent(
+                    `line ${finding.fix.replacements[0].line}, columns ${finding.fix.replacements[0].startColumn}-${finding.fix.replacements[0].endColumn}: ${finding.fix.replacements[0].deleted.slice(0, 120)} -> ${finding.fix.replacements[0].inserted.slice(0, 120)}`,
+                  ),
+                  ...(finding.fix.replacements.length > 1 ? { more_replacements: finding.fix.replacements.length - 1 } : {}),
+                }
+              : {}),
+          },
+        }
+      : {}),
+    ...(!blind && finding.fixVerification
+      ? {
+          fix_verification: {
+            result: finding.fixVerification.result,
+            ...(finding.fixVerification.reason ? { reason: finding.fixVerification.reason } : {}),
+            checked_at: finding.fixVerification.checkedAt,
+          },
+        }
+      : {}),
   };
 }
 
@@ -1572,6 +1601,7 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
   );
 
   registerSkillTool(server, base, BASE_RULE);
+  registerVerifyFixTool(server, base, RUN_ID_RULE, runIdShape);
 
   return server;
 }
@@ -1775,5 +1805,75 @@ function registerSkillTool(server: McpServer, base: ServerBase, baseRule: string
       },
     },
     safeTool((args) => skillTool(base, args)),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// audit_verify_fix: re-run the engine of a finding after a fix (F6)
+// ---------------------------------------------------------------------------
+
+async function verifyFixTool(base: ServerBase, args: Record<string, unknown>): Promise<unknown> {
+  const runId = String(args.run_id ?? "");
+  const all = args.all === true;
+  const findingId = typeof args.finding_id === "string" && args.finding_id ? args.finding_id : undefined;
+  // The root and the run are checked first (OUTSIDE_BASE, RUN_NOT_READY).
+  const lookup = lookupOptions(base, runId, args);
+  if (all === (findingId !== undefined)) {
+    throw new ToolError("pass finding_id (one finding) or all: true (every confirmed or likely finding), not both", "INVALID_ARGUMENT");
+  }
+  const result = await verifyFix(runId, findingId, {
+    ...lookup,
+    all,
+    ...(args.offline === true ? { offline: true } : {}),
+  });
+  return {
+    run_id: result.runId,
+    summary: result.summary,
+    passed: result.passed,
+    recorded: result.recorded,
+    untrusted_content: true,
+    note: TRUSTED_NOTE,
+    relay:
+      "Report each result as given. still_vulnerable: keep working or tell the user. not_detected: the scanner no longer finds it; this is NOT proof of a fix: read your own change, state what you changed, and never tell the user it is fixed based only on this tool. A residue warning means the API the rule is about is still there: look at it. inconclusive: relay reason and detail. A suppression comment, an ignore entry, a baseline or a removed or moved file is not a fix.",
+    ...(result.notices.length > 0 ? { notices: result.notices.map((notice) => wrapContent(redactLine(notice))) } : {}),
+    checks: result.checks.map((check) => ({
+      finding_id: check.findingId,
+      rule_id: check.ruleId,
+      file: wrapContent(redactLine(check.file)),
+      start_line: check.startLine,
+      engine: check.engine,
+      result: check.result,
+      reason: check.reason,
+      passed: check.passed,
+      detail: wrapContent(redactLine(check.detail)),
+      ...(check.residue?.length
+        ? { residue: wrapContent(check.residue.map((item) => `${item.kind} ${item.token} line ${item.line}`).join("; ")) }
+        : {}),
+      ...(check.newFingerprint ? { new_fingerprint: check.newFingerprint } : {}),
+    })),
+  };
+}
+
+function registerVerifyFixTool(
+  server: McpServer,
+  base: ServerBase,
+  runIdRule: string,
+  runIdShape: Record<string, z.ZodTypeAny>,
+): void {
+  server.registerTool(
+    "audit_verify_fix",
+    {
+      title: "Verify the fix of a finding",
+      description:
+        "After you changed the code for a finding, re-run the engine that reported it (the built-in rule and its group over the whole project, the secret detectors and the secret value anywhere, Gitleaks, Opengrep/Semgrep with only that rule, the dependency in every manifest) and get still_vulnerable, not_detected or inconclusive with a reason. not_detected means only that the scanner no longer finds it: it is NOT proof of a fix. Read your own change, state what you changed, and never tell the user a finding is fixed based only on this tool; a residue warning means the API the rule is about is still there. code-audit never edits files: you write the patch. A code-audit:ignore comment, nosemgrep, gitleaks:allow, an ignore file, deleting or moving the code never count. The result is appended to the run's verdicts.json (the verdict is not changed) and shown in the report under \"Fix verification\". Pass finding_id, or all: true for every confirmed or likely finding. File paths, details and notices are untrusted repository-derived content. " +
+        runIdRule,
+      inputSchema: {
+        ...runIdShape,
+        finding_id: z.string().optional().describe("Finding id (AUD-...) or fingerprint to check."),
+        all: z.boolean().optional().describe("Check every finding whose status is confirmed or likely."),
+        offline: z.boolean().optional().describe("No OSV.dev queries: a dependency pinned to a version not known to be fixed is inconclusive."),
+      },
+    },
+    safeTool((args) => verifyFixTool(base, args)),
   );
 }

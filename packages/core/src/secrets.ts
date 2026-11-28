@@ -362,6 +362,12 @@ export interface SecretScanOptions {
    * file; they are masked in the evidence of secret findings on that line too.
    */
   lineRedactions?: (file: string) => Map<number, RedactRange[]> | undefined;
+  /**
+   * Receives each finding with the raw secret value it was reported for
+   * (undefined for a private key block). For in-memory hashing only
+   * (`verify-fix` compares salted value hashes); never stored or printed.
+   */
+  onValue?: (finding: Finding, value: string | undefined) => void;
 }
 
 /**
@@ -423,7 +429,14 @@ export function scanSecrets(
       const line = lines[index] ?? "";
       if (line.trim().length === 0) continue;
 
+      let lastRaw: string | undefined;
+      const pushFinding = (finding: Finding): void => {
+        findings.push(finding);
+        options.onValue?.(finding, lastRaw);
+        lastRaw = undefined;
+      };
       const evidenceOf = (start: number, end: number): string => {
+        lastRaw = flags[index] === LINE_MASK_ALL ? undefined : line.slice(start, end);
         if (flags[index] === LINE_MASK_ALL) return "[private key content redacted]";
         return redactEvidence(line, {
           file: file.relPath,
@@ -439,11 +452,12 @@ export function scanSecrets(
         const match = definition.pattern.exec(line);
         if (!match) continue;
         const secret = match[0];
+        if (definition.id === "secret-private-key") lastRaw = undefined;
         const evidence =
           definition.id === "secret-private-key"
             ? "[private key block detected; content redacted]"
             : evidenceOf(match.index, match.index + secret.length);
-        findings.push(
+        pushFinding(
           makeSecretFinding(
             file,
             index + 1,
@@ -481,7 +495,7 @@ export function scanSecrets(
         // A vendor token in the URL is already reported by its own detector.
         if (matchesKnownSecret(password)) continue;
         const start = (url.index ?? 0) + (url[1] ?? "").length;
-        findings.push(
+        pushFinding(
           makeSecretFinding(
             file,
             index + 1,
@@ -512,7 +526,7 @@ export function scanSecrets(
           const classified = classifySecretValue(hit.value, { minLiteral: 1, credentialWords: true });
           if (classified === "reference") continue;
           reportedByFormat = true;
-          findings.push(
+          pushFinding(
             makeSecretFinding(
               file,
               index + 1,
@@ -556,7 +570,7 @@ export function scanSecrets(
         );
         if (!definition) continue;
         const start = (generic.index ?? 0) + generic[0].length - 1 - value.length;
-        findings.push(
+        pushFinding(
           makeSecretFinding(
             file,
             index + 1,

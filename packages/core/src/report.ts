@@ -135,6 +135,17 @@ const EN = {
   dismissedUnnamed: "unnamed reviewer",
   dismissedNoVerdict: "no verdict record",
   dismissedMore: "… and {n} more; all of them are in findings.json (status false_positive) and verdicts.json.",
+  fixSection: "Fix verification",
+  fixNote:
+    "The newest `code-audit verify-fix` result of each finding: the engine that reported it ran again on the working tree. still_vulnerable: it still reports it (also moved or new code, the same secret value, an affected dependency); not_detected: the scanner no longer finds it - this is NOT proof of a fix: whoever changed the code must read the change and state what it changed, and nobody should call the finding fixed on the strength of this check alone; inconclusive: neither could be shown (the reason says why). A residue warning means the API the rule is about is still near the original lines. Suppression comments, ignore entries and removed files never count. Verdicts and counts are not changed by this check.",
+  fixResult: "Result",
+  fixReason: "Reason",
+  fixChecked: "Checked",
+  fixDetail: "Detail",
+  fixResidue: "residue",
+  fixNotKept: "{n} older check(s) not kept",
+  fixStale: "stale: the file changed since this check",
+  fixMore: "… and {n} more; every check is in verdicts.json (fixes).",
   // Review ledger; see `triageCoverage`.
   reviewIncomplete:
     "Review incomplete: {findings} of {findingsTotal} finding(s) and {hotspots} of {hotspotsTotal} hotspot(s) have no verdict (see “Review coverage”). Do not describe this run as free of issues.",
@@ -411,6 +422,17 @@ const ZH: Labels = {
   dismissedUnnamed: "未署名的复核者",
   dismissedNoVerdict: "无裁决记录",
   dismissedMore: "……另有 {n} 条；全部记录在 findings.json（status 为 false_positive）和 verdicts.json 中。",
+  fixSection: "修复验证",
+  fixNote:
+    "每条发现最新一次 `code-audit verify-fix` 的结果：报告该发现的引擎在当前工作区上重新运行。still_vulnerable：仍被报告（包括挪动或新增的代码、相同的密钥值、仍受影响的依赖）；not_detected：扫描器不再发现它——这不是修复的证明：修改代码的人必须阅读改动并说明改了什么，任何人都不应仅凭此检查称其已修复；inconclusive：两者都无法证明（原因见说明）。residue 警告表示规则所针对的 API 仍在原位置附近。抑制注释、忽略条目和删除文件都不算数。此检查不改变结论和计数。",
+  fixResult: "结果",
+  fixReason: "原因",
+  fixChecked: "检查时间",
+  fixDetail: "说明",
+  fixResidue: "残留",
+  fixNotKept: "另有 {n} 次较早的检查未保留",
+  fixStale: "已过期：检查后文件已改变",
+  fixMore: "……另有 {n} 条；每次检查都记录在 verdicts.json（fixes）中。",
   reviewIncomplete:
     "复核未完成：{findingsTotal} 条发现中有 {findings} 条、{hotspotsTotal} 个热点中有 {hotspots} 个尚无裁定（见“复核覆盖”）。不要把本次结果描述为没有问题。",
   triageHeading: "复核覆盖",
@@ -3383,6 +3405,36 @@ export function renderMarkdown(input: ReportContext): string {
     }
   }
 
+  // ---- Fix verification ------------------------------------------------
+  const verified = [...context.findings, ...allHotspots]
+    .filter((finding) => finding.fixVerification)
+    .sort((a, b) => a.file.localeCompare(b.file) || a.startLine - b.startLine);
+  if (verified.length > 0) {
+    section(l.fixSection);
+    lines.push(`> ${l.fixNote}`, "");
+    lines.push(
+      tableRow(["ID", l.ruleId, l.file, l.line, l.fixResult, l.fixReason, l.fixChecked, l.fixDetail]),
+      tableRow(["---", "---", "---", "---", "---", "---", "---", "---"]),
+    );
+    for (const finding of verified.slice(0, FIX_ROWS_SHOWN)) {
+      const check = finding.fixVerification as NonNullable<Finding["fixVerification"]>;
+      lines.push(
+        tableRow([
+          escapeMarkdown(finding.id),
+          escapeMarkdown(finding.ruleId),
+          escapeMarkdown(finding.file, PATH_TEXT_MAX),
+          String(finding.startLine),
+          `**${escapeMarkdown(check.result)}**${check.residue?.length ? ` (${l.fixResidue})` : ""}${check.stale ? ` (${l.fixStale})` : ""}`,
+          escapeMarkdown(check.reason ?? "") + (check.notKept ? ` · ${fmt(l.fixNotKept, { n: check.notKept })}` : ""),
+          escapeMarkdown(check.checkedAt.slice(0, 19).replace("T", " ")),
+          neutralizeLinks(escapeMarkdown(redactText(singleLineText(check.detail, FIX_DETAIL_MAX)), FIX_DETAIL_MAX + 100)),
+        ]),
+      );
+    }
+    if (verified.length > FIX_ROWS_SHOWN) lines.push("", fmt(l.fixMore, { n: verified.length - FIX_ROWS_SHOWN }));
+    lines.push("");
+  }
+
   // ---- 7. Fixed since baseline ------------------------------------------
   if (context.baselineFixed && context.baselineFixed.length > 0) {
     section(l.fixedSinceBaseline);
@@ -3559,6 +3611,16 @@ export function renderMarkdown(input: ReportContext): string {
   return `${lines.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;
 }
 
+/** Longest fix verification detail shown in a report. */
+const FIX_DETAIL_MAX = 300;
+/** Rows of the "Fix verification" table; the rest is counted. */
+const FIX_ROWS_SHOWN = 200;
+
+/** The description of a finding's fix template; SARIF stays in English. */
+function fixDescription(finding: Finding): string {
+  return finding.fix ? redactText(finding.fix.description) : "";
+}
+
 function sarifLevel(severity: Severity): "error" | "warning" | "note" {
   if (severity === "critical" || severity === "high") return "error";
   if (severity === "medium") return "warning";
@@ -3709,6 +3771,28 @@ export function renderSarif(input: ReportContext): string {
           }
         : {}),
       countsTowardExitCode: countsTowardExitCode(finding, summary.thresholds),
+      // A fix template without a suggested replacement: its description only
+      // (with a replacement it is the description of `fixes`).
+      ...(finding.fix && !finding.fix.replacements?.length
+        ? { fix: { description: fixDescription(finding) } }
+        : {}),
+      ...(finding.fixVerification
+        ? {
+            fixVerification: {
+              result: finding.fixVerification.result,
+              ...(finding.fixVerification.reason ? { reason: finding.fixVerification.reason } : {}),
+              checkedAt: finding.fixVerification.checkedAt,
+              engine: finding.fixVerification.engine,
+              detail: redactText(singleLineText(finding.fixVerification.detail, FIX_DETAIL_MAX)),
+              ...(finding.fixVerification.newFingerprint ? { newFingerprint: finding.fixVerification.newFingerprint } : {}),
+              ...(finding.fixVerification.residue?.length ? { residue: finding.fixVerification.residue } : {}),
+              ...(finding.fixVerification.fileSha256 ? { fileSha256: finding.fixVerification.fileSha256 } : {}),
+              checks: finding.fixVerification.checks,
+              ...(finding.fixVerification.notKept ? { notKept: finding.fixVerification.notKept } : {}),
+              ...(finding.fixVerification.stale ? { stale: true } : {}),
+            },
+          }
+        : {}),
       // The review state of the result. A proof_gap or needs_review verdict
       // is open, never a suppression.
       ...(finding.review
@@ -3736,6 +3820,29 @@ export function renderSarif(input: ReportContext): string {
           }
         : {}),
     },
+    // SARIF 3.55: a proposed fix, as text replacements in the artifact of the
+    // result. Only the suggestion of the rule's fix template; never applied.
+    ...(finding.fix?.replacements?.length
+      ? {
+          fixes: [
+            {
+              description: { text: fixDescription(finding) },
+              artifactChanges: [
+                {
+                  artifactLocation: {
+                    uri: encodeURI(finding.file).replace(/#/g, "%23"),
+                    uriBaseId: "%SRCROOT%",
+                  },
+                  replacements: finding.fix.replacements.map((item) => ({
+                    deletedRegion: { startLine: item.line, startColumn: item.startColumn, endColumn: item.endColumn },
+                    insertedContent: { text: redactText(item.inserted) },
+                  })),
+                },
+              ],
+            },
+          ],
+        }
+      : {}),
     // SARIF 3.27.23: an empty array states "not suppressed"; a suppressed
     // result names where the suppression lives and the reason given for it.
     // A false_positive verdict is a suppression made outside the source: by
@@ -3780,6 +3887,8 @@ export function renderSarif(input: ReportContext): string {
             rules,
           },
         },
+        // Columns of `fixes` are UTF-16 code units (JavaScript string indexes).
+        columnKind: "utf16CodeUnits",
         originalUriBaseIds: {
           "%SRCROOT%": { uri: `file://${context.coverage.root}/` },
         },

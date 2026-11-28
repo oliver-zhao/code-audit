@@ -65,6 +65,7 @@ rules:
     references:
       - CWE-89
       - OWASP A03:2021
+    residue: ['Query', 'QueryRow', 'Exec', 'QueryContext', 'ExecContext', 'Sprintf']
   - id: go-sql-string-building
     title: Go SQL comparison value spliced into the query text
     title_zh: Go SQL 比较值被拼接进查询文本
@@ -129,6 +130,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['exec.Command', 'exec.CommandContext', 'Command', 'CommandContext']
   - id: go-command-injection
     title: Go shell command built at run time
     title_zh: Go 在运行时拼接 shell 命令
@@ -147,6 +149,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['exec.Command', 'exec.CommandContext', 'Command']
   - id: go-exec-shell
     title: Go executes a command through a shell
     title_zh: Go 通过 shell 执行命令
@@ -289,6 +292,10 @@ rules:
     references:
       - CWE-732
       - OWASP A01:2021
+    fix:
+      description: 'Give the file only the permissions it needs (0o640 for data, 0o750 for a directory); never world-writable.'
+      description_zh: '只授予所需权限（数据文件 0o640、目录 0o750），不要让所有用户可写。'
+    residue: ['Chmod', '0777', '0666', '0o777', '0o666']
   - id: go-file-permissions-api
     title: Go creates a file or directory with a permissive mode
     title_zh: Go 以宽松权限创建文件或目录
@@ -418,6 +425,13 @@ rules:
     references:
       - CWE-295
       - OWASP A02:2021
+    fix:
+      description: 'Verify certificates (InsecureSkipVerify: false); add a private CA to RootCAs instead.'
+      description_zh: '校验证书（InsecureSkipVerify: false）；私有 CA 请加入 RootCAs。'
+      replace:
+        pattern: '\b(?<head>InsecureSkipVerify\s*[:=]\s*)true\b'
+        with: '$<head>false'
+    residue: ['InsecureSkipVerify']
   - id: go-tls-min-version
     title: Go TLS configuration allows SSL 3.0, TLS 1.0 or TLS 1.1
     title_zh: Go TLS 配置允许 SSL 3.0、TLS 1.0 或 TLS 1.1
@@ -435,6 +449,13 @@ rules:
     references:
       - CWE-327
       - OWASP A02:2021
+    fix:
+      description: 'Require TLS 1.2 or later (tls.VersionTLS12).'
+      description_zh: '要求 TLS 1.2 及以上（tls.VersionTLS12）。'
+      replace:
+        pattern: '\btls\.Version(?:SSL30|TLS10|TLS11)\b'
+        with: 'tls.VersionTLS12'
+    residue: ['VersionSSL30', 'VersionTLS10', 'VersionTLS11']
   - id: go-tls-weak-cipher
     title: Go TLS cipher suite with RC4 or 3DES
     title_zh: Go TLS 使用 RC4 或 3DES 密码套件
@@ -472,6 +493,10 @@ rules:
     references:
       - CWE-322
       - OWASP A07:2021
+    fix:
+      description: 'Check host keys with knownhosts.New (golang.org/x/crypto/ssh/knownhosts) or ssh.FixedHostKey.'
+      description_zh: '用 knownhosts.New（golang.org/x/crypto/ssh/knownhosts）或 ssh.FixedHostKey 校验主机密钥。'
+    residue: ['InsecureIgnoreHostKey']
   - id: go-http-server-no-timeout
     title: Go HTTP server without a read header timeout
     title_zh: Go HTTP 服务器未设置读取请求头超时
@@ -636,6 +661,10 @@ rules:
     references:
       - CWE-328
       - OWASP A02:2021
+    fix:
+      description: 'Use crypto/sha256 (sha256.New()) for anything security-relevant.'
+      description_zh: '与安全相关的用途改用 crypto/sha256（sha256.New()）。'
+    residue: ['md5', 'sha1']
   - id: go-weak-password-hash
     title: Go password hashed with MD5/SHA1/SHA-256
     title_zh: Go 使用 MD5/SHA1/SHA-256 哈希口令
@@ -843,6 +872,7 @@ rules:
     references:
       - CWE-347
       - OWASP A02:2021
+    residue: ['SigningMethodNone', 'UnsafeAllowNoneSignatureType']
   - id: go-jwt-hardcoded-secret
     title: Go JWT signed or verified with a literal secret
     title_zh: Go JWT 使用字面量密钥签名或校验
@@ -967,6 +997,13 @@ rules:
       - CWE-614
       - CWE-1004
       - OWASP A05:2021
+    fix:
+      description: 'Set Secure and HttpOnly to true on session cookies.'
+      description_zh: '会话 Cookie 的 Secure 和 HttpOnly 设为 true。'
+      replace:
+        pattern: '\b(?<name>Secure|HttpOnly)(?<sep>\s*:\s*)false\b'
+        with: '$<name>$<sep>true'
+    residue: ['Secure', 'HttpOnly']
   - id: go-cookie-samesite-none
     title: Go cookie with SameSite=None
     title_zh: Go Cookie 设置 SameSite=None
@@ -985,6 +1022,13 @@ rules:
     references:
       - CWE-1275
       - OWASP A01:2021
+    fix:
+      description: 'Use http.SameSiteLaxMode (or SameSiteStrictMode) unless the cookie must be sent cross-site.'
+      description_zh: '使用 http.SameSiteLaxMode（或 SameSiteStrictMode），除非 Cookie 必须跨站发送。'
+      replace:
+        pattern: '\bhttp\.SameSiteNoneMode\b'
+        with: 'http.SameSiteLaxMode'
+    residue: ['SameSiteNoneMode']
 
   # ---------------------------------------------------------------- misc
   - id: go-gob-decode-request

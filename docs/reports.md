@@ -18,7 +18,8 @@ A scan writes a run directory, `<project>/.audit/<run-id>/` by default or
 | `coverage.json` | Scanned and skipped files, engines and their status, warnings. |
 | `run.json` | Options, thresholds, counts and warnings of the run. |
 | `state.json` | Phase and progress (used by `status` and the MCP server while a scan runs). |
-| `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`. |
+| `lines.json` | A salted hash of every line of each file a finding or hotspot is reported in (no source text), for `verify-fix` (see [Fix verification](#fix-verification)). |
+| `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`; `verify-fix` appends its results to `verdicts.json` (`fixes`). |
 
 `<project>/.audit/index.json` lists the runs of a project. With
 `--latest-link`, `findings.json`, `report.md` and `results.sarif` are also
@@ -129,6 +130,12 @@ always taken from `verdicts.json`. SARIF results with a verdict have
 disputed verdict `disputed`, `disputeOpen` and `dissent`), and the run has
 `properties.review` with the unreviewed, open, proof-gap and dispute
 counts.
+
+A finding of a rule with a [fix template](rules.md#fix-templates) has `fix`
+in `findings.json` (`description`, `description_zh` and, when the rule's
+replacement applies to the hit line, `replacements`); its SARIF result has
+`fixes` (one `artifactChanges` entry with `replacements`) or, without a
+replacement, `properties.fix.description`.
 
 **Top risks** are ordered by severity first, with one entry per rule and one
 per vulnerable `package@version` (all its advisories together). At most 3 of
@@ -283,3 +290,147 @@ commits after its boundary, so the history scan is then `partial` with a
 History findings count toward the exit code like any other finding. With
 `--since`, they are kept whatever file they are in: the range of `--history`
 is their scope.
+
+## Fix verification
+
+`code-audit verify-fix <run> <finding-id>` (or `--all` for every finding whose
+status is `confirmed` or `likely`; MCP [`audit_verify_fix`](mcp.md#audit_verify_fix))
+runs the engine that reported a finding again on the project as it is now,
+after an agent or a person changed it. code-audit changes no file. A pattern
+re-scan can never prove that code is fixed, so there is no "fixed" result:
+
+| Result | Meaning |
+|---|---|
+| `still_vulnerable` | The same fingerprint is still reported; the rule or a rule of its group matches near the original lines; a hit of the rule or its group that the run did not report appears anywhere in the project (`moved-or-new`); the same secret value is anywhere in the project (`value-still-present`); the dependency is still present at an affected version. |
+| `not_detected` | The scanner no longer finds it. **This is not proof of a fix.** Whoever changed the code must read the change and state what it changed; nobody should call the finding fixed on the strength of this check alone. |
+| `inconclusive` | Neither could be shown; `reason` says why. |
+
+A `not_detected` result can carry a **residue** warning. Text is NFKC
+normalised first (fullwidth `ｏｓ` reads as `os`, as Python reads it). A
+warning is given when:
+
+- a token of the API or setting the rule is about (the rule's `residue`
+  field, see [rules.md](rules.md#rule-file-schema), or its prefilter
+  literals) still appears near the original lines;
+- the file aliases or reaches it indirectly next to a part of a token;
+- an indirection construct is on a line near the original lines that is not
+  in the scan's line snapshot (a changed line), whatever it names; or
+- an indirection construct is anywhere in a project file of the rule's
+  languages that is new or changed since the scan (lines.json records a
+  content hash of every inventoried file; a file the scan did not have
+  counts as changed).
+
+Indirection constructs: `import X as`, `from X import Y as`, `getattr(`,
+`__import__`, `importlib`, `__builtins__`, `__dict__`, `vars(`,
+`methodcaller`, `attrgetter`, `compile(`, `eval(`/`exec(` with a built
+string, `**` spreading, base64/base32/hex/`fromhex`/`codecs.decode`/
+`decompress` decoding, `chr(` lists, `require(` of a non-literal, and
+`\x`/`\u` escapes inside a string literal. The CLI exits 0 only when every check is
+`not_detected` without residue; otherwise 1 (2 on errors).
+
+"Near" is the original start and end line, mapped onto the new file with the
+line diff of `--diff-lines` over the salted line hashes in `lines.json`, plus
+and minus 20 lines. Without a usable snapshot the original lines +-20 are
+used.
+
+Per engine:
+
+- **Built-in rules**: the finding's rule and the rules of its `group` run over
+  the whole project, with an inventory built like `--untrusted`
+  (`vendor/`, `build/`, `dist/`, `.venv/`, `node_modules/` included) and
+  `code-audit:ignore` comments disabled; extensionless scripts with a `#!`
+  line and backup copies (`*.bak`, `*.orig`, `*.old`, `*~`) are read in the
+  language of their interpreter or original name. A symbolic link to a
+  directory outside the root makes the check `inconclusive`
+  (`unread-files`): code behind it is never read. Any hit that the run did not report
+  is `still_vulnerable` (`moved-or-new`), whatever its text. A file the rule
+  covers that the pass cannot read (over the 1 MiB limit, or an extension of
+  a covered language the inventory does not classify, such as `.pyi`) and
+  that mentions a residue token makes the check `inconclusive`
+  (`unread-files`). A hit hidden only by a comment is `suppressed-not-fixed`;
+  a rule that no longer applies to the file (language, path, skill tree,
+  `filePattern` / `fileAbsentPattern`) is `rule-no-longer-applies`.
+- **Built-in secret detectors** and **Gitleaks**: the scan stores a salted
+  hash of each secret value in `lines.json` (never the value). The check
+  searches every text file of the untrusted inventory (dotfiles and `.env`
+  included) for the same value: as a word, a quoted string or an assignment
+  value, and decoded from base64 and hex. It also searches the bytes of every
+  regular file below the root (binary files included, `.git` and the run
+  directory left out, links not followed, at most 16 MiB a file and 512 MiB
+  in all) for any 12-byte fragment of the value or of its reverse, by keyed
+  rolling hashes stored in lines.json (`fragments`; after a provider prefix
+  such as `ghp_`, no plaintext). Found anywhere: `still_vulnerable`
+  (`value-still-present`); this catches a value that was split into pieces of
+  12 bytes or more, reversed, or moved into a binary file. An indirection
+  construct on a changed line near the original secret gives a residue
+  warning (decoders, `chr` lists, rot13). **Limits:** a value re-encoded with
+  base32, zlib, character codes, rot13 or any other transformation, or split
+  into pieces shorter than 12 bytes, is not found as a value; only the
+  residue warning flags it. Someone with lines.json can test guesses of
+  12-byte fragments against the fragment hashes; a random fragment is about
+  2^70 guesses. A new hit of the detector
+  anywhere is `moved-or-new`. Without a stored hash (older runs, private key
+  blocks): `inconclusive` (`no-value-hash`). A `gitleaks:allow` comment makes
+  `not_detected` `inconclusive`. A secret that was committed stays in the
+  git history: the detail says to rotate it.
+- **Opengrep / Semgrep**: only the finding's rule (copied into a temporary
+  rules directory, removed afterwards) over the whole project; new hits are
+  `moved-or-new`; a `nosemgrep` comment in the file makes `not_detected`
+  `inconclusive`. No residue check (the Opengrep rules have no literal list).
+- **Dependencies** (built-in OSV.dev check and osv-scanner findings alike):
+  the package name is resolved again across every manifest and lockfile of
+  the project (includes such as `-r base.txt`, dev files, an untrusted
+  inventory). Still pinned at the affected version anywhere (also a pin the
+  parser does not resolve, `name==version` in `pyproject.toml`):
+  `still_vulnerable`. Named in a dependency file without a resolved pin (a
+  range, a wildcard): `inconclusive` (`unpinned`). `not_detected` only when
+  every occurrence is pinned at or above the advisory's fixed version (or
+  OSV.dev no longer reports the advisory for it), or the package is gone from
+  every file. When the package is gone from every dependency file, all
+  project text (Dockerfiles, CI files, scripts, `tox.ini`, any `*.txt`) is
+  searched for the name with a version specifier (`name==1.2`, `name@1.2`,
+  `"name": "^1.2"`) or in an install command (`pip install`, `npm i`,
+  `go get`, ...); a hit is `inconclusive` (`pinned-outside-manifests`).
+  Offline, a pin below a known fixed version or without one is
+  `inconclusive` (`offline`).
+- **Git history results**, findings added by an agent without a rule of the
+  rule set, and findings of any other engine (imported results): `inconclusive`
+  (`history-finding`, `no-engine`).
+
+Run-level checks make every finding of the run `inconclusive`:
+
+- `tool-config-changed`: the scan records the SHA-256 (or absence) of
+  `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `osv-scanner.toml`,
+  `.code-audit-ignore`, `.code-audit-baseline.json` and an `--ignore-file` /
+  `--baseline` named on the command line in run.json (`toolConfig`). Any of
+  them added, changed or removed since: inconclusive. Modification times are
+  not used.
+- `run-files-modified`: run.json records a digest of the reported records
+  and the SHA-256 of `lines.json` (`integrity`); the first check copies it to
+  verdicts.json (`runFiles`). When findings.json or lines.json no longer
+  match, nothing is checked; a run that has a line snapshot (written by
+  0.5.0 and later) but no `integrity` record is refused the same way. **Run files are not integrity-protected**:
+  whoever can write the run directory (the agent that edits the code, for
+  example) can rewrite all of them consistently. Keep run directories out of
+  an agent's reach, or scan again, when this matters.
+- `rules-changed`: the rule set in use (`--rules`) is not the one the run was
+  scanned with; `--allow-rules-change` (CLI only) checks with it anyway.
+
+Other `inconclusive` reasons: `removed` (the file no longer exists and no
+moved copy was found; never `not_detected`), `symlink`, `not-a-file`,
+`too-large`, `binary`, `not-scannable`, `outside-root`,
+`rule-not-available`, `engine-unavailable`, `engine-failed`,
+`group-rule-nearby` (a rule of the group matches near the original lines,
+on code the run reported as another finding).
+
+Every check is appended to `verdicts.json` under `fixes` (`type: "fix"`,
+`fingerprint`, `result`, `reason`, `checkedAt`, `engine`, `detail`,
+`fileSha256` of the file as checked, `newFingerprint`, `residue`). A finding
+keeps its first 10 and its newest 40 checks; checks in between are dropped
+and counted (`fixesDropped`, shown as "N older check(s) not kept"), so the
+newest result is always the one shown. The verdicts and the counts do not
+change. The newest check of a finding is `fixVerification` in
+`findings.json`, `properties.fixVerification` in SARIF, and a row of the "Fix
+verification" section of the Markdown report. When the file's current
+content hash differs from the recorded `fileSha256`, the result is marked
+stale (`stale: true`; "stale: the file changed since this check").

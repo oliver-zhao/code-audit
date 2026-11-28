@@ -7,6 +7,45 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
+Fix verification, SARIF import from other scanners, and a benchmark set with
+a CI gate. Every feature went through adversarial review until no high or
+medium finding was left open.
+
+### Added
+
+- **Fix suggestions and `verify-fix`** (MCP `audit_verify_fix`). 87 rules
+  carry a `fix` description, 69 of them a one-line replacement that is safe
+  as written (SARIF `fixes[]`). `verify-fix <run> <id>|--all` re-runs the
+  engine that reported a finding and answers `still_vulnerable`,
+  `not_detected` or `inconclusive` - never "fixed": a regex re-scan cannot
+  prove a fix. It looks for the finding moved anywhere in the project
+  (vendored and build directories included), for the same secret value
+  anywhere (also reversed, split or base64/hex-encoded), for the vulnerable
+  dependency in every manifest, lockfile, Dockerfile or script, and for
+  residue of the dangerous API (aliases, `getattr`/`importlib`, escapes,
+  fullwidth letters). A changed tool configuration or ignore file, edited
+  run files or a different rule set give `inconclusive`. The CLI exits 0
+  only when every check is `not_detected` without residue.
+- **SARIF import** (`code-audit import`, `scan --import`, MCP `audit_start
+  import`): results of CodeQL, Semgrep, Trivy, Checkov, Snyk and other
+  SARIF 2.1.0 producers join the run, deduplicated against code-audit's own
+  findings, with evidence read from the files (never the SARIF snippet) and
+  redacted. Paths must resolve inside the root; files, results, text and run
+  files are budgeted, and `--into` is atomic. See docs/sarif-import.md.
+- **Benchmarks** (`benchmarks/`, `scripts/benchmark.mjs`): 11 hand-written
+  projects, 243 annotated vulnerabilities, 186 safe look-alikes; recall
+  51.0 %, precision 96.9 % for the built-in rules. CI fails on any lost
+  finding or new false positive.
+
+### Changed
+
+- New rule fields `fix` and `residue` (docs/rules.md).
+- Each scan writes `lines.json` (salted line and secret hashes, no source
+  text) and records tool-configuration hashes and a digest in run.json, for
+  `verify-fix`.
+
 ## [0.4.0] - 2026-11-28
 
 Vetting agent skills before install, stricter agent triage, pull-request

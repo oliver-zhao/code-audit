@@ -182,6 +182,34 @@ const RuleObjectSchema = z
      * meaning; see docs/rules.md for the defined tags (`malicious-intent`).
      */
     tags: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "tags must be lowercase letters, digits, or dashes")).min(1).optional(),
+    /**
+     * How to fix a match, for the agent that writes the patch. `replace` is a
+     * suggested regular-expression replacement applied only to the physical
+     * line a hit is reported on (JavaScript replacement syntax: `$1`,
+     * `$<name>`); the suggested text is shown in the finding and in SARIF
+     * `fixes`, never written to a file. See docs/rules.md.
+     */
+    fix: z
+      .object({
+        description: z.string().min(1),
+        description_zh: z.string().min(1).optional(),
+        replace: z
+          .object({
+            pattern: z.string().min(1),
+            with: z.string(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    /**
+     * Literal tokens of the API or setting the rule is about (`yaml`,
+     * `load`, `verify`). `verify-fix` reports a residue warning when one
+     * still appears near a finding the rule no longer matches. Without it
+     * the rule's prefilter literals are used.
+     */
+    residue: z.array(z.string().min(2).max(100)).min(1).max(40).optional(),
   });
 
 /** Every field a rule may have, in schema order (documented in docs/rules.md). */
@@ -211,6 +239,7 @@ const RuleSchema = RuleObjectSchema.superRefine((rule, ctx) => {
       ] as const) {
         if (rule[field] !== undefined) issue(`${field} is not supported for binary rules`, field);
       }
+      if (rule.fix?.replace) issue("fix.replace is not supported for binary rules (there is no line to change)", "fix");
       if (!rule.pattern && !rule.fileMagic && !rule.fileType && !rule.pathInclude) {
         issue("a binary rule needs fileMagic, fileType, pattern (matched against the path) or pathInclude", "fileMagic");
       }
@@ -219,6 +248,11 @@ const RuleSchema = RuleObjectSchema.superRefine((rule, ctx) => {
     if (rule.fileMagic) issue("fileMagic is only supported for rules whose languages are [binary]", "fileMagic");
     if (rule.fileType) issue("fileType is only supported for rules whose languages are [binary]", "fileType");
     if (rule.sourcePresent !== undefined) issue("sourcePresent is only supported for rules whose languages are [binary]", "sourcePresent");
+    // A suggested replacement quotes the matched line; a credential is never
+    // quoted, so a rule that matches one gives a description only.
+    if (rule.fix?.replace && rule.redactEvidence) {
+      issue("fix.replace cannot be combined with redactEvidence (a credential line is never quoted)", "fix");
+    }
     if (rule.withinMcpDescriptions && rule.withinMcpStrings) {
       issue("withinMcpDescriptions and withinMcpStrings are mutually exclusive", "withinMcpStrings");
     }
@@ -282,6 +316,8 @@ export interface CompiledRule {
   fileAbsentPattern?: RegExp;
   /** `inSkillTree` as a regular expression (`true` compiles to one that matches every path). */
   inSkillTree?: RegExp;
+  /** `fix.replace.pattern` with the rule's flags and `g`: every match on the hit line is replaced. */
+  fixReplace?: RegExp;
   /**
    * Literals of which every match of the rule contains one (see
    * `prefilter.ts`); a unit that contains none is not matched. Absent when
@@ -378,6 +414,14 @@ function compileRule(definition: RuleDefinition, sourceFile: string): LoadedRule
         "im",
       ),
       prefilter: rulePrefilter(definition),
+      fixReplace: definition.fix?.replace
+        ? compile(
+            definition.fix.replace.pattern,
+            sourceFile,
+            "fix.replace.pattern",
+            `${(definition.flags ?? "i").replace(/[gy]/g, "")}g`,
+          )
+        : undefined,
       inSkillTree:
         definition.inSkillTree === undefined
           ? undefined
@@ -491,6 +535,11 @@ function expandRuleDefinitions(
         typeof item === "string" ? expandDefinition(item, definitions, file) : item,
       );
     }
+  }
+  // `fix.replace.pattern` is a regular expression too.
+  const fix = rule.fix as { replace?: { pattern?: unknown } } | undefined;
+  if (fix && typeof fix === "object" && fix.replace && typeof fix.replace === "object" && typeof fix.replace.pattern === "string") {
+    rule.fix = { ...fix, replace: { ...fix.replace, pattern: expandDefinition(fix.replace.pattern, definitions, file) } };
   }
   return rule;
 }

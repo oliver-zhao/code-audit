@@ -17,10 +17,22 @@ import {
   sortFindings,
   type Confidence,
   type Finding,
+  type FindingFix,
   type Severity,
 } from "./finding.js";
 import { scanBinaryRules } from "./binaryRules.js";
-import { inventory, type InventoryResult } from "./inventory.js";
+import { inventory, MAX_TEXT_FILE_BYTES, type InventoryResult } from "./inventory.js";
+import { suggestFix } from "./fix.js";
+import {
+  buildLineSnapshot,
+  LINE_SNAPSHOT_FILE,
+  recordsDigest,
+  secretValueKey,
+  sha256Hex,
+  toolConfigHashes,
+} from "./lineSnapshot.js";
+import { secretHash } from "./external/gitleaks.js";
+import { readFileNoFollow } from "./safeFs.js";
 import { SOURCE_LIKE_LANGUAGES, type Language } from "./language.js";
 import { defaultRulesDir, TOOL_NAME, TOOL_VERSION } from "./meta.js";
 import { validateAuditRoot } from "./pathJail.js";
@@ -52,7 +64,7 @@ import {
   type RuleScanResult,
   type RuleSet,
 } from "./rules.js";
-import { isCredentialFinding, redactText } from "./redact.js";
+import { isCredentialFinding, redactText, splitLines } from "./redact.js";
 import {
   prepareRunOutput,
   registerRunIndex,
@@ -688,12 +700,47 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       : emptyRuleScan();
     // Files recognised as the tool's own output are not matched against rules
     // but still go through the secret detectors.
+    // SHA-256 of each secret value, in memory, for the run's line snapshot.
+    const secretValueHashes = new Map<string, string>();
+    // The values themselves, in memory only, for fragment hashes.
+    const secretValues = new Map<string, string>();
     const secretScan = builtinEnabled
       ? scanSecrets([...inv.files, ...inv.toolOutput], {
           lineRedactions: (file) => ruleScan.redactions.get(file),
+          onValue: (finding, value) => {
+            if (value !== undefined) {
+              secretValueHashes.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), secretHash(value));
+              secretValues.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), value);
+            }
+          },
         })
       : emptySecretScan();
 
+    // Fix templates (`fix` of a rule): the suggested replacement is computed
+    // on the physical line of the hit, read again here (only for rules with
+    // a `fix.replace`; a few files at a time are kept).
+    const fixLines = new Map<string, string[] | undefined>();
+    const hitLine = (hit: RuleHit): string | undefined => {
+      if (!hit.rule.fix?.replace) return undefined;
+      const key = hit.file.absPath;
+      if (!fixLines.has(key)) {
+        if (fixLines.size >= 16) fixLines.clear();
+        let lines: string[] | undefined;
+        try {
+          const buffer = readFileNoFollow(key, MAX_TEXT_FILE_BYTES);
+          lines = buffer === undefined ? undefined : splitLines(buffer.toString("utf8"));
+        } catch {
+          lines = undefined;
+        }
+        fixLines.set(key, lines);
+      }
+      return fixLines.get(key)?.[hit.line - 1];
+    };
+    const fixOfHit = (hit: RuleHit): { fix?: FindingFix } => {
+      if (!hit.rule.fix) return {};
+      const fix = suggestFix(hit.rule, hitLine(hit), hit.line);
+      return fix ? { fix } : {};
+    };
     const findingOfHit = (hit: RuleHit): Finding =>
       createFinding({
         ruleId: hit.rule.id,
@@ -716,6 +763,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ],
         provenance: { engine: "builtin-rules", rule: hit.rule.id, version: TOOL_VERSION },
         ...(hit.tags ?? hit.rule.tags ? { tags: hit.tags ?? hit.rule.tags } : {}),
+        ...fixOfHit(hit),
       });
 
     const ruleFindings: Finding[] = [];
@@ -981,6 +1029,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         root: validated.root,
         toolPath: info.path,
         version: info.version,
+        onSecret: (finding, value) => secretValues.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), value),
       });
       const durationMs = Date.now() - startedAt;
       const base = { name: "gitleaks", enabled: true, durationMs };
@@ -1038,6 +1087,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       } else {
         for (const finding of outcome.findings) {
           const hash = outcome.secretHashes?.get(finding);
+          if (hash !== undefined) secretValueHashes.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), hash);
           if (hash !== undefined) {
             const key = `${finding.ruleId}\0${finding.file}\0${hash}`;
             const list = currentSecretIndex.get(key) ?? [];
@@ -1731,11 +1781,24 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       rules: ruleSet.rules,
     });
 
+    // Line hashes of the files with findings and salted secret value hashes,
+    // for `verify-fix` (no source text, no secret). The tool configuration
+    // and a digest of what was reported go into run.json.
+    const snapshotText = `${JSON.stringify(buildLineSnapshot(validated.root, [...findings, ...hotspots], secretValueHashes, undefined, secretValues, inv.files))}\n`;
+    run.toolConfig = toolConfigHashes(validated.root, [
+      ...(explicitIgnoreFile !== undefined ? [explicitIgnoreFile] : []),
+      ...(explicitBaseline !== undefined ? [explicitBaseline] : []),
+    ]);
+    run.integrity = {
+      records: recordsDigest([...findings, ...hotspots]),
+      lines: sha256Hex(snapshotText),
+    };
     // Every file of the run is rendered before the first one is written.
     // With imported results none may exceed what the run store reads
     // (findings.json: half of it); otherwise the import is refused and
     // nothing of the run is written.
     const runFiles: Array<[string, string]> = [
+      [LINE_SNAPSHOT_FILE, snapshotText],
       ["run.json", `${JSON.stringify(run, null, 2)}\n`],
       ["coverage.json", `${JSON.stringify(coverage, null, 2)}\n`],
       ["findings.json", renderFindingsJson(findingsJsonRun(run), findings, hotspots)],

@@ -77,6 +77,7 @@ rules:
     message_zh: 请求参数被直接拼接进传给 JDBC、JdbcTemplate 或 JPA 的 SQL 文本（SQL 注入）。
     remediation: Keep the SQL text constant and bind the value (PreparedStatement with ?, named parameters in JdbcTemplate or setParameter in JPA).
     remediation_zh: 保持 SQL 文本为常量并绑定参数（PreparedStatement 的 ?、JdbcTemplate 命名参数或 JPA 的 setParameter）。
+    residue: ['executeQuery', 'executeUpdate', 'execute', 'createStatement', 'prepareStatement', 'createQuery', 'createNativeQuery']
   - id: java-sql-injection
     title: Java SQL statement built with string concatenation
     title_zh: Java SQL 语句通过字符串拼接构造
@@ -185,6 +186,7 @@ rules:
     message_zh: 请求参数在同一语句中进入 Runtime.exec 或 ProcessBuilder（系统命令注入）。
     remediation: Do not build commands from request data. Map the input to a fixed command, pass arguments as a list without a shell, and allowlist values.
     remediation_zh: 不要用请求数据构造命令。将输入映射为固定命令，以参数列表方式调用且不经过 shell，并对取值做白名单校验。
+    residue: ['Runtime', 'exec', 'ProcessBuilder']
   - id: java-command-injection
     title: Java command execution with a concatenated command
     title_zh: Java 用拼接的命令执行系统命令
@@ -260,6 +262,7 @@ rules:
     message_zh: 请求参数被当作 SpEL/OGNL/MVEL/EL 表达式、模板或脚本求值，客户端可以在服务器上执行代码。
     remediation: Never evaluate request data as an expression. Pass it as a variable into a constant expression, or use SimpleEvaluationContext for SpEL.
     remediation_zh: 不要把请求数据当作表达式求值。应将其作为变量传入常量表达式；SpEL 使用 SimpleEvaluationContext。
+    residue: ['parseExpression', 'SpelExpressionParser', 'getValue', 'ScriptEngine', 'eval']
   - id: java-expression-eval-api
     title: Java evaluates a non-constant expression, template or script
     title_zh: Java 对非常量表达式、模板或脚本求值
@@ -294,6 +297,7 @@ rules:
     message_zh: 客户端发送的字节被 Java 原生序列化或 XMLDecoder 反序列化；类路径上的 gadget 链可导致远程代码执行。
     remediation: Accept JSON with a fixed target type instead. If native serialization is unavoidable, set an ObjectInputFilter allowlist.
     remediation_zh: 改为接收绑定固定目标类型的 JSON。若必须使用原生序列化，设置 ObjectInputFilter 白名单。
+    residue: ['ObjectInputStream', 'XMLDecoder', 'readObject']
   - id: java-insecure-deserialization
     title: Java ObjectInputStream deserialization
     title_zh: Java ObjectInputStream 反序列化
@@ -410,6 +414,7 @@ rules:
     message_zh: 开启 autoType 后，Fastjson 会实例化 JSON 中 "@type" 指定的类，历史上多次导致远程代码执行。
     remediation: Keep autoType off (enable safeMode in Fastjson 1.2.68+, or use Fastjson2 / Jackson with fixed types).
     remediation_zh: 保持 autoType 关闭（Fastjson 1.2.68+ 开启 safeMode，或改用 Fastjson2 / Jackson 并绑定固定类型）。
+    residue: ['setAutoTypeSupport', 'SupportAutoType']
 
   # ---------------------------------------------------------------- XXE ----
   - id: java-xxe-request
@@ -770,6 +775,10 @@ rules:
     message_zh: '只写 "AES" 等同于 AES/ECB；ECB 会把相同明文块加密为相同密文且没有完整性保护，数据中的模式会泄露，密文可被重排。'
     remediation: Use AES/GCM/NoPadding with a fresh random 12-byte IV per message.
     remediation_zh: 使用 AES/GCM/NoPadding，并为每条消息生成新的 12 字节随机 IV。
+    fix:
+      description: 'Use AES/GCM/NoPadding with a fresh random 12-byte IV per message (GCMParameterSpec).'
+      description_zh: '改用 AES/GCM/NoPadding，每条消息使用新的随机 12 字节 IV（GCMParameterSpec）。'
+    residue: ['ECB', 'Cipher.getInstance']
   - id: java-rsa-no-oaep
     title: Java RSA encryption with PKCS#1 v1.5 padding
     title_zh: Java RSA 加密使用 PKCS#1 v1.5 填充
@@ -804,6 +813,13 @@ rules:
     references:
       - CWE-328
       - OWASP A02:2021
+    fix:
+      description: 'Use SHA-256 or stronger (MessageDigest.getInstance("SHA-256")); for passwords use a password hashing function.'
+      description_zh: '改用 SHA-256 或更强（MessageDigest.getInstance("SHA-256")）；口令请用专门的口令哈希函数。'
+      replace:
+        pattern: '(?<head>MessageDigest\.getInstance\(\s*)\"(?:MD2|MD4|MD5|SHA-?1|SHA)\"'
+        with: '$<head>"SHA-256"'
+    residue: ['MD5', 'MD2', 'MD4', 'SHA-1', 'SHA1', 'DigestUtils']
   - id: java-static-iv
     title: Java cipher IV is a constant
     title_zh: Java 加密 IV 为常量
@@ -989,6 +1005,13 @@ rules:
     message_zh: 连接被限定为（或允许）SSL 3、TLS 1.0 或 TLS 1.1，这些协议已被弃用（RFC 8996）且存在已知攻击。
     remediation: Use SSLContext.getInstance("TLSv1.3") or "TLS" and enable only TLSv1.2 and TLSv1.3.
     remediation_zh: 使用 SSLContext.getInstance("TLSv1.3") 或 "TLS"，并只启用 TLSv1.2 与 TLSv1.3。
+    fix:
+      description: 'Request TLS 1.3 (or at least TLS 1.2): SSLContext.getInstance("TLSv1.3").'
+      description_zh: '请求 TLS 1.3（至少 TLS 1.2）：SSLContext.getInstance("TLSv1.3")。'
+      replace:
+        pattern: '(?<head>\bSSLContext\.getInstance\s*\(\s*)\"(?:SSLv2|SSLv3|TLSv1|TLSv1\.1)\"'
+        with: '$<head>"TLSv1.3"'
+    residue: ['SSLv2', 'SSLv3', 'TLSv1', 'TLSv1.1', 'SSLv2Hello']
   - id: java-sslcontext-generic-ssl
     title: Java SSLContext requested as "SSL"
     title_zh: Java 以 "SSL" 获取 SSLContext
@@ -1006,6 +1029,13 @@ rules:
     message_zh: SSLContext.getInstance("SSL") 启用哪些协议取决于提供者；需确认未启用旧协议。
     remediation: Request "TLS" or "TLSv1.3" explicitly.
     remediation_zh: 显式请求 "TLS" 或 "TLSv1.3"。
+    fix:
+      description: 'Name a current protocol: SSLContext.getInstance("TLSv1.3") (or "TLSv1.2").'
+      description_zh: '指定当前协议：SSLContext.getInstance("TLSv1.3")（或 "TLSv1.2"）。'
+      replace:
+        pattern: '(?<head>\bSSLContext\.getInstance\s*\(\s*)\"SSL\"'
+        with: '$<head>"TLSv1.3"'
+    residue: ['SSL']
 
   # ---------------------------------------------------- Spring Security ----
   - id: java-spring-csrf-disabled-form-login
@@ -1224,6 +1254,13 @@ rules:
     message_zh: 该 Cookie 被显式设为不带 Secure（可经明文 HTTP 发送）或不带 HttpOnly（可被脚本读取）。
     remediation: Set Secure and HttpOnly (and SameSite) on session and authentication cookies.
     remediation_zh: 为会话和认证 Cookie 设置 Secure、HttpOnly（以及 SameSite）。
+    fix:
+      description: 'Set the flag to true (setHttpOnly(true), setSecure(true)).'
+      description_zh: '把标志设为 true（setHttpOnly(true)、setSecure(true)）。'
+      replace:
+        pattern: '(?<head>\.(?:setHttpOnly|setSecure|httpOnly|secure)\s*\(\s*)false(?=\s*\))'
+        with: '$<head>true'
+    residue: ['setHttpOnly', 'setSecure', 'httpOnly', 'secure']
 
   # ------------------------------------------------- JNDI / reflection ----
   - id: java-jndi-injection
@@ -1242,6 +1279,7 @@ rules:
     message_zh: 查找由客户端指定的 JNDI 名称；ldap:// 或 rmi:// 名称会加载远程对象（即 Log4Shell 的利用方式）。
     remediation: Look up only constant names; never pass request data to Context.lookup.
     remediation_zh: 只查找常量名称；不要把请求数据传给 Context.lookup。
+    residue: ['lookup', 'InitialContext']
   - id: java-log4j-request-logging
     title: Log4j 2 logs request data
     title_zh: Log4j 2 记录请求数据

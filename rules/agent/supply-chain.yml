@@ -36,6 +36,7 @@ rules:
     references:
       - CWE-829
       - OWASP A08:2021
+    residue: ['curl', 'wget', 'iex', 'Invoke-Expression', 'bash', 'sh']
   - id: agent-mcp-unpinned-npx
     title: MCP server config runs an unpinned package
     title_zh: MCP 服务器配置运行未固定版本的包

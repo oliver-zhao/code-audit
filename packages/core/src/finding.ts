@@ -120,6 +120,48 @@ const ReviewHistoryItemSchema = z.object({
   replace: z.boolean().optional(),
 });
 
+/** One suggested replacement on the hit line (see `fix` in docs/rules.md). */
+export const FixReplacementSchema = z.object({
+  /** 1-based line of the file. */
+  line: z.number().int().positive(),
+  /** 1-based column of the first replaced character (UTF-16 code units). */
+  startColumn: z.number().int().positive(),
+  /** 1-based column after the last replaced character (SARIF `endColumn`). */
+  endColumn: z.number().int().positive(),
+  deleted: z.string(),
+  inserted: z.string(),
+});
+export type FixReplacement = z.infer<typeof FixReplacementSchema>;
+
+/** The fix template of a rule applied to a hit: what to change, never written to a file. */
+export const FindingFixSchema = z.object({
+  description: z.string(),
+  description_zh: z.string().optional(),
+  replacements: z.array(FixReplacementSchema).optional(),
+});
+export type FindingFix = z.infer<typeof FindingFixSchema>;
+
+/** The latest `code-audit verify-fix` result of a finding (see runstore `FixRecord`). */
+export const FixVerificationViewSchema = z.object({
+  result: z.enum(["still_vulnerable", "not_detected", "inconclusive"]),
+  reason: z.string().optional(),
+  checkedAt: z.string(),
+  engine: z.string(),
+  detail: z.string(),
+  newFingerprint: z.string().optional(),
+  /** SHA-256 of the file as it was checked. */
+  fileSha256: z.string().optional(),
+  /** Residue warnings (`<kind>:<token>:<line>`) of a `not_detected` result. */
+  residue: z.array(z.string()).optional(),
+  /** Number of verification records of the finding that are kept. */
+  checks: z.number().int().positive(),
+  /** Older checks that were not kept. */
+  notKept: z.number().int().positive().optional(),
+  /** The file changed since this check (its hash differs from `fileSha256`). */
+  stale: z.boolean().optional(),
+});
+export type FixVerificationView = z.infer<typeof FixVerificationViewSchema>;
+
 export const FindingSchema = z
   .object({
     id: z.string().min(1),
@@ -155,6 +197,14 @@ export const FindingSchema = z
      * rule matched the same expression.
      */
     tags: z.array(z.string()).optional(),
+    /** The fix template of the rule applied to this hit (built-in rules with `fix`). */
+    fix: FindingFixSchema.optional(),
+    /**
+     * The latest fix verification of the run, present only on records read
+     * through the run store (recomputed from verdicts.json every time, never
+     * trusted from findings.json).
+     */
+    fixVerification: FixVerificationViewSchema.optional(),
     provenance: ProvenanceSchema,
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     /** Present when the finding was suppressed by an ignore file or inline comment. */
@@ -287,6 +337,7 @@ export interface FindingInit {
   message?: string;
   references?: string[];
   tags?: string[];
+  fix?: FindingFix;
   provenance: { engine: string; rule?: string; version?: string; engines?: string[] };
   package?: string;
   ecosystem?: string;

@@ -30,6 +30,13 @@ rules:
     message_zh: debug="true" 会关闭批量编译和超时设置，并在错误页中加入调试信息；不应用于已部署的网站。项目模板默认设置该值，通常由 Web.Release.config 转换移除，需确认实际部署的配置。
     remediation: Set debug="false" (or remove it in Web.Release.config with xdt:Transform="RemoveAttributes(debug)").
     remediation_zh: 设置 debug="false"（或在 Web.Release.config 中通过 xdt:Transform="RemoveAttributes(debug)" 移除）。
+    fix:
+      description: 'Compile release builds without debug (debug="false"), for example with a Web.Release.config transform.'
+      description_zh: '发布版本关闭调试编译（debug="false"），例如通过 Web.Release.config 转换。'
+      replace:
+        pattern: '(?<head><compilation\b[^>]{0,600}\bdebug\s*=\s*)(?<q>[\"\x27])true\k<q>'
+        with: '$<head>$<q>false$<q>'
+    residue: ['debug']
   - id: cs-config-custom-errors-off
     title: ASP.NET custom errors off (web.config)
     title_zh: ASP.NET 关闭了自定义错误页（web.config）
@@ -45,6 +52,13 @@ rules:
     message_zh: customErrors mode="Off" 会向所有访问者显示带堆栈跟踪的详细错误页。
     remediation: Use mode="RemoteOnly" or "On" with a defaultRedirect error page.
     remediation_zh: 使用 mode="RemoteOnly" 或 "On"，并配置 defaultRedirect 错误页。
+    fix:
+      description: 'Show detailed errors only locally (mode="RemoteOnly" or "On").'
+      description_zh: '详细错误只在本机显示（mode="RemoteOnly" 或 "On"）。'
+      replace:
+        pattern: '(?<head><customErrors\b[^>]{0,600}\bmode\s*=\s*)(?<q>[\"\x27])Off\k<q>'
+        with: '$<head>$<q>RemoteOnly$<q>'
+    residue: ['customErrors', 'Off']
   - id: cs-config-insecure-cookies
     title: ASP.NET cookies without HttpOnly or Secure (web.config)
     title_zh: ASP.NET Cookie 不带 HttpOnly 或 Secure（web.config）
@@ -76,6 +90,13 @@ rules:
     message_zh: 应用跟踪已开启；trace.axd（以及 pageOutput）会显示请求详情、会话值和请求头，localOnly="false" 时对所有客户端可见。
     remediation: Set <trace enabled="false" /> on deployed sites, or at least keep localOnly="true".
     remediation_zh: 已部署的网站设置 <trace enabled="false" />，至少保持 localOnly="true"。
+    fix:
+      description: 'Turn tracing off in production (enabled="false"), or at least localOnly="true".'
+      description_zh: '生产环境关闭跟踪（enabled="false"），至少设置 localOnly="true"。'
+      replace:
+        pattern: '(?<head><trace\b[^>]{0,600}\benabled\s*=\s*)(?<q>[\"\x27])true\k<q>'
+        with: '$<head>$<q>false$<q>'
+    residue: ['trace']
   - id: cs-config-request-validation-disabled
     title: ASP.NET request validation disabled (web.config)
     title_zh: ASP.NET 关闭了请求校验（web.config）

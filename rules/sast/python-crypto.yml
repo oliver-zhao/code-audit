@@ -23,6 +23,13 @@ rules:
     references:
       - CWE-295
       - OWASP A02:2021
+    fix:
+      description: 'Turn certificate verification back on (verify=True, the default); for a private CA pass its bundle path as verify instead.'
+      description_zh: '重新开启证书校验（verify=True，即默认值）；私有 CA 请把 CA 证书路径作为 verify 的值。'
+      replace:
+        pattern: '(?<!\w)(?<name>verify|verify_ssl|ssl_verify|verify_tls|verify_certs?)(?<eq>\s*=\s*)False\b'
+        with: '$<name>$<eq>True'
+    residue: ['verify', 'verify_ssl', 'ssl_verify', 'verify_tls', 'verify_certs']
   - id: py-ssl-unverified
     title: Python SSL context without certificate verification
     title_zh: Python SSL 上下文不校验证书
@@ -37,6 +44,13 @@ rules:
     message_zh: ssl._create_unverified_context 接受任意证书，易受中间人攻击。
     remediation: Use ssl.create_default_context() with certificate verification enabled.
     remediation_zh: 使用启用证书校验的 ssl.create_default_context()。
+    fix:
+      description: 'Use ssl.create_default_context(), which verifies certificates and host names.'
+      description_zh: '改用 ssl.create_default_context()，它会校验证书和主机名。'
+      replace:
+        pattern: '\bssl\._create_unverified_context(?=\s*\(\s*\))'
+        with: 'ssl.create_default_context'
+    residue: ['_create_unverified_context']
   - id: py-ssl-cert-none
     title: Python SSL verification mode set to CERT_NONE
     title_zh: Python SSL 校验模式设为 CERT_NONE
@@ -53,6 +67,13 @@ rules:
     message_zh: CERT_NONE 会关闭 SSL 上下文或连接池的证书校验。
     remediation: Use ssl.CERT_REQUIRED and verify the hostname.
     remediation_zh: 使用 ssl.CERT_REQUIRED 并校验主机名。
+    fix:
+      description: 'Require a valid certificate (ssl.CERT_REQUIRED) and keep host name checking on.'
+      description_zh: '要求有效证书（ssl.CERT_REQUIRED），并保持主机名校验开启。'
+      replace:
+        pattern: '\bCERT_NONE\b'
+        with: 'CERT_REQUIRED'
+    residue: ['CERT_NONE']
   - id: py-ssl-check-hostname
     title: Python SSL hostname check disabled
     title_zh: Python SSL 关闭主机名校验
@@ -67,6 +88,13 @@ rules:
     message_zh: 关闭主机名校验会接受其他主机的有效证书。
     remediation: Keep check_hostname=True and verify the certificate chain.
     remediation_zh: 保持 check_hostname=True 并校验证书链。
+    fix:
+      description: 'Keep host name checking on (check_hostname = True) so a valid certificate for another host is refused.'
+      description_zh: '保持主机名校验开启（check_hostname = True），拒绝属于其他主机的证书。'
+      replace:
+        pattern: '\b(?<head>check_hostname\s*=\s*)False\b'
+        with: '$<head>True'
+    residue: ['check_hostname']
   - id: py-paramiko-auto-add
     title: Paramiko accepts unknown SSH host keys
     title_zh: Paramiko 接受未知 SSH 主机密钥
@@ -81,6 +109,13 @@ rules:
     message_zh: AutoAddPolicy / WarningPolicy 在首次连接时信任任意主机密钥，易受中间人攻击。
     remediation: Load known_hosts and keep the default RejectPolicy, or pin the expected key.
     remediation_zh: 加载 known_hosts 并保持默认的 RejectPolicy，或固定预期密钥。
+    fix:
+      description: 'Refuse unknown host keys (paramiko.RejectPolicy) and load the known hosts with load_system_host_keys() or load_host_keys().'
+      description_zh: '拒绝未知主机密钥（paramiko.RejectPolicy），并用 load_system_host_keys() 或 load_host_keys() 加载已知主机。'
+      replace:
+        pattern: '\b(?:AutoAddPolicy|WarningPolicy)\b'
+        with: 'RejectPolicy'
+    residue: ['AutoAddPolicy', 'WarningPolicy']
 
   # ---- Ciphers, hashes, randomness ----
   - id: py-weak-cipher
@@ -111,6 +146,10 @@ rules:
     message_zh: ECB 模式对相同块产生相同密文，泄露明文结构。
     remediation: Use an authenticated mode such as AES-GCM.
     remediation_zh: 使用 AES-GCM 等带认证的模式。
+    fix:
+      description: 'Use an authenticated mode (AES-GCM) with a fresh random nonce per message instead of ECB.'
+      description_zh: '改用带认证的模式（AES-GCM），每条消息使用新的随机 nonce，不要使用 ECB。'
+    residue: ['MODE_ECB', 'ECB']
   - id: py-static-iv
     title: Literal key, IV or nonce passed to a cipher
     title_zh: 向加密算法传入字面量密钥、IV 或 nonce
@@ -142,6 +181,10 @@ rules:
     message_zh: 对名称像口令的值计算快速、无盐的哈希（MD5/SHA1）；这类哈希很容易被暴力破解。
     remediation: Hash passwords with argon2, scrypt or bcrypt.
     remediation_zh: 使用 argon2、scrypt 或 bcrypt 存储口令。
+    fix:
+      description: 'Hash passwords with a password hashing function (hashlib.scrypt, argon2-cffi or bcrypt) and a per-user salt.'
+      description_zh: '使用专门的口令哈希函数（hashlib.scrypt、argon2-cffi 或 bcrypt）并为每个用户加盐。'
+    residue: ['md5', 'sha1', 'sha256', 'sha512']
   - id: py-weak-hash
     title: Python weak hash algorithm (MD5/SHA1)
     title_zh: Python 使用 MD5/SHA1
@@ -161,6 +204,13 @@ rules:
     references:
       - CWE-328
       - OWASP A02:2021
+    fix:
+      description: 'Use hashlib.sha256 (or another SHA-2/SHA-3 function); for a non-security checksum pass usedforsecurity=False instead.'
+      description_zh: '改用 hashlib.sha256（或其他 SHA-2/SHA-3 函数）；若只是非安全用途的校验和，改为传入 usedforsecurity=False。'
+      replace:
+        pattern: '\bhashlib\.(?:md5|sha1)(?=\s*\()'
+        with: 'hashlib.sha256'
+    residue: ['md5', 'sha1']
   - id: py-weak-random
     title: Python random module used for a secret value
     title_zh: Python 使用 random 模块生成机密值
@@ -178,6 +228,13 @@ rules:
     references:
       - CWE-338
       - OWASP A02:2021
+    fix:
+      description: 'Use a cryptographic generator: random.SystemRandom() (as suggested) or the secrets module (secrets.token_hex, secrets.choice).'
+      description_zh: '使用密码学安全的随机数：random.SystemRandom()（建议文本）或 secrets 模块（secrets.token_hex、secrets.choice）。'
+      replace:
+        pattern: '\brandom\.(?<fn>random|randint|choice|choices|randrange|getrandbits|sample|randbytes)(?=\s*\()'
+        with: 'random.SystemRandom().$<fn>'
+    residue: ['random', 'randint', 'choice', 'choices', 'randrange', 'getrandbits', 'sample', 'randbytes']
 
   # ---- JWT ----
   - id: py-jwt-verify-false
@@ -194,6 +251,10 @@ rules:
     message_zh: verify=False 使 jwt.decode 不校验签名就返回声明，令牌可被伪造。
     remediation: Verify the signature with the expected key and a fixed algorithms list.
     remediation_zh: 使用预期密钥和固定的 algorithms 列表校验签名。
+    fix:
+      description: 'Verify the signature: remove verify=False and pass the verification key and the list of algorithms the tokens are signed with (algorithms=[...]); never decode without both.'
+      description_zh: '校验签名：去掉 verify=False，并传入验证密钥和令牌实际使用的算法列表（algorithms=[...]）；两者缺一不可。'
+    residue: ['verify', 'verify_signature']
   - id: py-jwt-options
     title: JWT signature verification disabled through options
     title_zh: 通过 options 禁用 JWT 签名校验
@@ -207,6 +268,7 @@ rules:
     message_zh: verify_signature 为 False 时攻击者可伪造令牌。
     remediation: Keep verify_signature enabled and pin the algorithm.
     remediation_zh: 保持 verify_signature 启用并固定算法。
+    residue: ['verify_signature', 'options']
   - id: py-jwt-alg-none
     title: JWT handled with the none algorithm
     title_zh: JWT 使用 none 算法
@@ -220,6 +282,7 @@ rules:
     message_zh: 接受或签发 none 算法的令牌会完全移除签名校验。
     remediation: Allow only a fixed asymmetric or HMAC algorithm.
     remediation_zh: 仅允许固定的非对称或 HMAC 算法。
+    residue: ['none', 'algorithms']
 
   # ---- XML ----
   - id: py-xml-external-entities
@@ -237,6 +300,13 @@ rules:
     message_zh: 解析器被显式配置为解析外部实体、加载 DTD 或访问网络资源（lxml XMLParser 选项或 xml.sax 的 feature_external_ges/pes）；文档不可信时可造成 XXE。
     remediation: Use resolve_entities=False, no_network=True, do not load DTDs, and leave the xml.sax external-entity features off.
     remediation_zh: 设置 resolve_entities=False、no_network=True，不加载 DTD，并保持 xml.sax 外部实体特性关闭。
+    fix:
+      description: 'Do not resolve external entities: resolve_entities=False (lxml), or leave the SAX external-entity features off; defusedxml is a drop-in alternative.'
+      description_zh: '不要解析外部实体：lxml 使用 resolve_entities=False，SAX 保持外部实体特性关闭；也可以直接改用 defusedxml。'
+      replace:
+        pattern: '(?<head>(?:\b(?:resolve_entities|load_dtd)\s*=|\bfeature_external_[gp]es\s*,)\s*)(?:True|1)\b'
+        with: '$<head>False'
+    residue: ['resolve_entities', 'load_dtd', 'no_network', 'feature_external_ges', 'feature_external_pes']
   - id: py-lxml-parser-default
     title: lxml parser without explicit entity protection
     title_zh: lxml 解析器未显式防护实体
@@ -255,6 +325,13 @@ rules:
     message_zh: lxml 默认解析内部实体（lxml 5 之前还解析外部实体）；需确认解析器不用于不可信 XML，或传入 resolve_entities=False。
     remediation: Pass resolve_entities=False explicitly.
     remediation_zh: 显式传入 resolve_entities=False。
+    fix:
+      description: 'Create the parser with resolve_entities=False (and no_network=True, the default).'
+      description_zh: '创建解析器时传入 resolve_entities=False（并保持默认的 no_network=True）。'
+      replace:
+        pattern: '\bXMLParser\s*\((?![^)\n]{0,300}\bresolve_entities\b)'
+        with: 'XMLParser(resolve_entities=False, '
+    residue: ['XMLParser']
   - id: py-xml-stdlib-parse
     title: Standard library XML parser on possibly untrusted input
     title_zh: 标准库 XML 解析器处理可能不可信的输入

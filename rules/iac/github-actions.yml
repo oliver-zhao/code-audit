@@ -161,6 +161,7 @@ rules:
     message_zh: 外部贡献者可控的值被写入 GITHUB_ENV、GITHUB_PATH 或 GITHUB_OUTPUT；值中的换行可为后续每个步骤设置环境变量或输出，进而以作业的密钥执行代码。
     remediation: Do not write untrusted text to these files; if needed, validate it against a strict pattern and use a random heredoc delimiter.
     remediation_zh: 不要把不可信文本写入这些文件；确有需要时先用严格模式校验，并使用随机的 heredoc 分隔符。
+    residue: ['GITHUB_ENV', 'github.event', 'github.head_ref']
   - id: gha-github-env-untrusted-var
     title: GitHub Actions writes a shell variable to GITHUB_ENV in a workflow that reads untrusted fields
     title_zh: 读取不可信字段的 GitHub Actions 工作流把 shell 变量写入 GITHUB_ENV
@@ -205,6 +206,7 @@ rules:
     remediation_zh: 在没有密钥的 pull_request 工作流中构建和测试 PR 代码；把结果作为 artifact 传给特权工作流并仅当作数据处理。
     references:
       - https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
+    residue: ['refs/pull', 'head_ref', 'pull_request', 'workflow_run', 'checkout']
   - id: gha-checkout-persist-credentials
     title: Checkout keeps the token on disk in a privileged workflow
     title_zh: 特权工作流中 checkout 将令牌保留在磁盘上
@@ -223,6 +225,10 @@ rules:
     message_zh: actions/checkout 默认把 GITHUB_TOKEN 写入 .git/config；在由 pull_request_target、workflow_run 或 issue_comment 触发的工作流中，后续运行贡献者代码的任何步骤都能读取它。
     remediation: Add with persist-credentials false to the checkout step.
     remediation_zh: 为 checkout 步骤添加 persist-credentials 并设为 false。
+    fix:
+      description: 'Add persist-credentials: false to the with: block of actions/checkout unless a later step pushes with the token.'
+      description_zh: '在 actions/checkout 的 with: 中加入 persist-credentials: false，除非后续步骤需要用该令牌推送。'
+    residue: ['actions/checkout', 'persist-credentials']
   - id: gha-unpinned-action
     title: GitHub Actions uses a third-party action without a commit SHA
     title_zh: GitHub Actions 使用未固定到提交 SHA 的第三方 action
@@ -244,6 +250,10 @@ rules:
     remediation_zh: 将 action 固定到完整的 40 位提交 SHA（在注释中保留版本号），并用 Dependabot 或 Renovate 更新。
     references:
       - https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions
+    fix:
+      description: 'Pin the action to the full 40-character commit SHA of the release you reviewed (keep the version in a comment).'
+      description_zh: '把 action 固定到已审查版本的完整 40 位提交 SHA（版本号写在注释中）。'
+    residue: ['uses']
   - id: gha-permissions-write-all
     title: GitHub Actions grants write-all permissions
     title_zh: GitHub Actions 授予 write-all 权限
@@ -258,6 +268,13 @@ rules:
     message_zh: GITHUB_TOKEN 获得所有范围（contents、packages、actions 等）的写权限，任何被攻破的步骤都能推送代码或发布版本。
     remediation: Set permissions to the minimum, for example contents read, and grant write scopes per job.
     remediation_zh: 将 permissions 设为最小值（例如 contents 设为 read），按作业单独授予写权限。
+    fix:
+      description: 'Grant read-only access by default (permissions: read-all, or contents: read) and give write scopes only to the jobs that need them.'
+      description_zh: '默认只授予只读权限（permissions: read-all 或 contents: read），只给需要的 job 写权限。'
+      replace:
+        pattern: '^(?<head>\s*permissions\s*:\s*[\"\x27]?)write-all\b'
+        with: '$<head>read-all'
+    residue: ['write-all', 'write']
   - id: gha-missing-permissions
     title: Privileged GitHub Actions workflow does not restrict token permissions
     title_zh: 特权 GitHub Actions 工作流未限制令牌权限
@@ -321,6 +338,13 @@ rules:
     message_zh: 启用 ACTIONS_ALLOW_UNSECURE_COMMANDS 后，任何打印到日志的文本（测试名、文件内容）都能为后续步骤设置环境变量和 PATH。
     remediation: Remove the variable and use the GITHUB_ENV and GITHUB_PATH files.
     remediation_zh: 删除该变量，改用 GITHUB_ENV 和 GITHUB_PATH 文件。
+    fix:
+      description: 'Remove ACTIONS_ALLOW_UNSECURE_COMMANDS (or set it to false) and use the GITHUB_ENV and GITHUB_PATH files.'
+      description_zh: '删除 ACTIONS_ALLOW_UNSECURE_COMMANDS（或设为 false），改用 GITHUB_ENV 和 GITHUB_PATH 文件。'
+      replace:
+        pattern: '\b(?<head>ACTIONS_ALLOW_UNSECURE_COMMANDS[\"\x27]?\s*[:=]\s*[\"\x27]?)true\b'
+        with: '$<head>false'
+    residue: ['ACTIONS_ALLOW_UNSECURE_COMMANDS']
   - id: gha-set-env-command
     title: GitHub Actions uses the deprecated set-env or add-path command
     title_zh: GitHub Actions 使用了已弃用的 set-env 或 add-path 命令

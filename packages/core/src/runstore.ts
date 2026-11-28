@@ -79,6 +79,9 @@ import {
   AgentFindingsSchema,
   CoverageSchema,
   ImportedFindingsSchema,
+  FIX_RECORDS_KEPT_FIRST,
+  MAX_FIX_RECORDS_PER_FINDING,
+  type FixRecordSchema,
   FindingsEnvelopeSchema,
   MAX_RUN_FILE_BYTES,
   MAX_TRACE_STEPS,
@@ -217,12 +220,19 @@ export interface VerdictRecord {
   severityOverride?: { severity: Severity; reason: string };
 }
 
+/** One fix verification record of verdicts.json (see `FixRecordSchema`). */
+export type FixRecord = z.infer<typeof FixRecordSchema>;
+
 export interface VerdictsDocument {
   schemaVersion: 1 | 2;
   runId: string;
   /** See `VerdictsSchema.strictEvidence`. */
   strictEvidence?: boolean;
   entries: VerdictRecord[];
+  /** Fix verification records, oldest first (`code-audit verify-fix`). */
+  fixes?: FixRecord[];
+  fixesDropped?: Record<string, number>;
+  runFiles?: { records: string; lines: string | null };
 }
 
 /** One entry of a finding's review history, as reports show it. */
@@ -321,6 +331,10 @@ interface RunSession {
   /** Error code of `rootProblem` (default ROOT_UNCONFIRMED). */
   rootProblemCode?: string;
   coverageProblem?: string;
+  /** File hashes read for stale fix checks. */
+  fileHashes?: Map<string, string | null>;
+  /** `latestFixChecks` of a verdicts document. */
+  fixChecks?: { document: VerdictsDocument; map: Map<string, { record: FixRecord; checks: number }> };
 }
 
 /** Run ids are one path component: letters, digits, `.`, `_`, `-`. */
@@ -823,6 +837,9 @@ export function initRunVerdicts(runDir: string, runId: string, settings: { stric
     runId,
     ...(settings.strictEvidence || existing.strictEvidence ? { strictEvidence: true } : {}),
     entries: existing.entries,
+    ...(existing.fixes ? { fixes: existing.fixes } : {}),
+    ...(existing.fixesDropped ? { fixesDropped: existing.fixesDropped } : {}),
+    ...(existing.runFiles ? { runFiles: existing.runFiles } : {}),
   } satisfies VerdictsDocument);
 }
 
@@ -1364,11 +1381,71 @@ function historyView(item: VerdictHistoryItem): VerdictHistoryItem {
   };
 }
 
+/** The latest fix verification of every fingerprint, with the number of checks. */
+function latestFixChecks(run: LoadedRun): Map<string, { record: FixRecord; checks: number }> {
+  const cached = run.session.fixChecks;
+  if (cached && cached.document === run.verdictsDocument) return cached.map;
+  const map = new Map<string, { record: FixRecord; checks: number }>();
+  for (const record of run.verdictsDocument.fixes ?? []) {
+    const previous = map.get(record.fingerprint);
+    map.set(record.fingerprint, { record, checks: (previous?.checks ?? 0) + 1 });
+  }
+  run.session.fixChecks = { document: run.verdictsDocument, map };
+  return map;
+}
+
+/** SHA-256 of a project file's text as it is now, or null when it cannot be read (cached per loaded run). */
+function currentFileSha256(run: LoadedRun, file: string): string | null {
+  const cache = (run.session.fileHashes ??= new Map<string, string | null>());
+  if (cache.has(file)) return cache.get(file) ?? null;
+  let hash: string | null = null;
+  if (run.root !== undefined && !path.isAbsolute(file) && !file.split("/").includes("..")) {
+    try {
+      const buffer = readFileNoFollow(path.join(run.root, ...file.split("/")), MAX_TEXT_FILE_BYTES);
+      hash = buffer === undefined ? null : crypto.createHash("sha256").update(buffer.toString("utf8")).digest("hex");
+    } catch {
+      hash = null;
+    }
+  }
+  cache.set(file, hash);
+  return hash;
+}
+
+function withFixVerification(run: LoadedRun, finding: Finding): Finding {
+  const latest = latestFixChecks(run).get(finding.fingerprint);
+  if (!latest) return finding;
+  const { record, checks } = latest;
+  // The file changed (or went away) since the check: the result is stale.
+  const stale = record.fileSha256 !== undefined && run.root !== undefined && currentFileSha256(run, finding.file) !== record.fileSha256;
+  return {
+    ...finding,
+    fixVerification: {
+      result: record.result,
+      ...(record.reason ? { reason: record.reason } : {}),
+      checkedAt: record.checkedAt,
+      engine: record.engine,
+      detail: redactText(record.detail),
+      ...(record.newFingerprint ? { newFingerprint: record.newFingerprint } : {}),
+      ...(record.fileSha256 ? { fileSha256: record.fileSha256 } : {}),
+      ...(record.residue?.length ? { residue: record.residue } : {}),
+      checks,
+      ...(stale ? { stale: true } : {}),
+      ...(run.verdictsDocument.fixesDropped?.[finding.fingerprint]
+        ? { notKept: run.verdictsDocument.fixesDropped[finding.fingerprint] }
+        : {}),
+    },
+  };
+}
+
 function withVerdict(run: LoadedRun, finding: Finding): Finding {
+  return withFixVerification(run, withReview(run, finding));
+}
+
+function withReview(run: LoadedRun, finding: Finding): Finding {
   const verdict = run.verdicts[finding.fingerprint];
-  // `review` always comes from verdicts.json, never from what findings.json
-  // says about itself.
-  const { review: _stale, ...stored } = finding;
+  // `review` and `fixVerification` always come from verdicts.json, never
+  // from what findings.json says about itself.
+  const { review: _stale, fixVerification: _staleFix, ...stored } = finding;
   if (!verdict) return applyVerdictConfidence(stored);
   return applyVerdictConfidence({
     ...stored,
@@ -2286,6 +2363,9 @@ export function recordVerdict(
       runId: run.runId,
       ...(run.verdictsDocument.strictEvidence ? { strictEvidence: true } : {}),
       entries: [...run.verdictsDocument.entries, entry],
+      ...(run.verdictsDocument.fixes ? { fixes: run.verdictsDocument.fixes } : {}),
+      ...(run.verdictsDocument.fixesDropped ? { fixesDropped: run.verdictsDocument.fixesDropped } : {}),
+      ...(run.verdictsDocument.runFiles ? { runFiles: run.verdictsDocument.runFiles } : {}),
     };
     const current = currentVerdicts(document, [...run.findings, ...run.hotspots]);
     const updated: LoadedRun = { ...run, verdictsDocument: document, verdicts: current };
@@ -3385,6 +3465,74 @@ function writeLatestOnly(run: LoadedRun, files: ReadonlyMap<string, string>): st
     written.push(writeText(latestDir, name, text));
   }
   return written;
+}
+
+/** The rule set commands after the scan use for this run (see `runRuleSet`). */
+export function ruleSetOfRun(run: LoadedRun): RuleSet | null {
+  return runRuleSet(run);
+}
+
+export interface RecordFixChecksResult {
+  recorded: number;
+  refreshed: string[];
+  notices: string[];
+}
+
+/**
+ * Append fix verification records to verdicts.json (under the run lock) and
+ * render the derived files again. A finding keeps its first
+ * `FIX_RECORDS_KEPT_FIRST` records and the newest ones up to
+ * `MAX_FIX_RECORDS_PER_FINDING`: older ones in between are dropped and
+ * counted (`fixesDropped`), so the newest result is always kept and shown.
+ * Verdicts are never changed. `runFiles` is stored with the first check.
+ */
+export function recordFixChecks(
+  ref: string,
+  records: readonly FixRecord[],
+  options: ResolveRunOptions = {},
+  runFiles: { records?: string; lines?: string | null } = {},
+): RecordFixChecksResult {
+  const runDir = resolveRun(ref, options).runDir;
+  return withRunLock(runDir, () => {
+    const run = loadRun(ref, options);
+    const notices: string[] = [];
+    let fixes = [...(run.verdictsDocument.fixes ?? [])];
+    const dropped: Record<string, number> = { ...(run.verdictsDocument.fixesDropped ?? {}) };
+    for (const record of records) {
+      fixes.push({ ...record, detail: redactText(record.detail).slice(0, MAX_VERDICT_TEXT) });
+      const mine = fixes.filter((item) => item.fingerprint === record.fingerprint);
+      if (mine.length > MAX_FIX_RECORDS_PER_FINDING) {
+        // The oldest record after the first ones goes.
+        const victim = mine[FIX_RECORDS_KEPT_FIRST] as FixRecord;
+        fixes = fixes.filter((item) => item !== victim);
+        dropped[record.fingerprint] = (dropped[record.fingerprint] ?? 0) + 1;
+      }
+    }
+    for (const [fingerprint, count] of Object.entries(dropped)) {
+      if (count > (run.verdictsDocument.fixesDropped?.[fingerprint] ?? 0)) {
+        notices.push(`${count} older fix check(s) of ${printable(fingerprint.slice(0, 12), 20)}… not kept (the first ${FIX_RECORDS_KEPT_FIRST} and the newest are)`);
+      }
+    }
+    const document: VerdictsDocument = {
+      ...run.verdictsDocument,
+      schemaVersion: VERDICTS_SCHEMA_VERSION,
+      fixes,
+      ...(Object.keys(dropped).length > 0 ? { fixesDropped: dropped } : {}),
+      ...(run.verdictsDocument.runFiles
+        ? {}
+        : typeof runFiles.records === "string"
+          ? { runFiles: { records: runFiles.records, lines: runFiles.lines ?? null } }
+          : {}),
+    };
+    const updated: LoadedRun = { ...run, verdictsDocument: document };
+    const verdictsText = `${JSON.stringify(document, null, 2)}\n`;
+    assertStorable("verdicts.json", verdictsText);
+    const artifacts = renderDerived(updated);
+    for (const [name, text] of artifacts.files) assertStorable(name, text);
+    writeText(run.runDir, "verdicts.json", verdictsText);
+    const refreshed = writeDerived(updated, artifacts);
+    return { recorded: records.length, refreshed, notices: [...run.notices, ...notices] };
+  });
 }
 
 export function renderRunReport(

@@ -30,3 +30,4 @@ if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8000)  # seed: py-bind-all
     app.run(debug=True)  # seed: py-flask-debug
     app.debug = True  # seed: py-flask-debug
+    jwt.decode(raw_token, public_key, verify=False)  # seed: py-jwt-verify-false

@@ -109,6 +109,7 @@ rules:
     references:
       - CWE-242
       - OWASP A03:2021
+    residue: ['gets', '_getws', '_getts']
   - id: cpp-sprintf
     title: C/C++ sprintf writes command-line or environment data with an unbounded %s
     title_zh: C/C++ sprintf 以无界 %s 写入命令行或环境变量数据
@@ -288,6 +289,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['system', 'popen']
   - id: cpp-system-concat
     title: C++ system()/popen() with a concatenated command string
     title_zh: C++ system()/popen() 使用拼接的命令字符串
@@ -307,6 +309,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['system', 'popen']
   - id: cpp-exec-shell-c
     title: C/C++ exec of a shell with -c and a non-literal command
     title_zh: C/C++ 以 -c 和非字面量命令执行 shell

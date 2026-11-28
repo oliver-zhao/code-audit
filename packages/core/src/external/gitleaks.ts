@@ -241,6 +241,8 @@ export async function runGitleaks(options: {
   version?: string;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  /** Receives each finding with its raw secret (in memory only; `verify-fix` hashes fragments of it). */
+  onSecret?: (finding: Finding, value: string) => void;
 }): Promise<GitleaksResult> {
   const warnings: string[] = [];
   const findings: Finding[] = [];
@@ -380,7 +382,10 @@ export async function runGitleaks(options: {
     const result = placeholder
       ? lowerConfidence(finding, ADJUSTMENT_PLACEHOLDER, "low")
       : finding;
-    if (identity !== undefined) secretHashes.set(result, secretHash(identity));
+    if (identity !== undefined) {
+      secretHashes.set(result, secretHash(identity));
+      options.onSecret?.(result, identity);
+    }
     findings.push(result);
   }
 

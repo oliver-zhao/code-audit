@@ -78,6 +78,7 @@ rules:
     references:
       - CWE-89
       - OWASP A03:2021
+    residue: ['FromSqlRaw', 'ExecuteSqlRaw', 'SqlCommand', 'CommandText', 'ExecuteReader', 'ExecuteNonQuery', 'SqlDataAdapter']
   - id: cs-sql-string-built
     title: C# SQL statement string built with a value in value position
     title_zh: C# SQL 语句字符串在取值位置拼入了值
@@ -158,6 +159,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['Process.Start', 'ProcessStartInfo', 'Arguments', 'cmd.exe', '/bin/sh']
   - id: cs-command-injection
     title: C# process started with a command line built at runtime
     title_zh: C# 以运行时拼装的命令行启动进程
@@ -391,6 +393,13 @@ rules:
     message_zh: ProhibitDtd = false 允许 DTD，从而允许外部实体和实体扩展（XXE、billion laughs）。
     remediation: Use XmlReaderSettings with DtdProcessing = DtdProcessing.Prohibit and XmlResolver = null.
     remediation_zh: 使用 XmlReaderSettings 并设置 DtdProcessing = DtdProcessing.Prohibit、XmlResolver = null。
+    fix:
+      description: 'Prohibit DTDs (ProhibitDtd = true, or DtdProcessing = DtdProcessing.Prohibit).'
+      description_zh: '禁止 DTD（ProhibitDtd = true，或 DtdProcessing = DtdProcessing.Prohibit）。'
+      replace:
+        pattern: '\b(?<head>ProhibitDtd\s*=\s*)false\b'
+        with: '$<head>true'
+    residue: ['ProhibitDtd', 'DtdProcessing.Parse']
   - id: cs-xmltextreader
     title: C# XmlTextReader created directly
     title_zh: C# 直接创建 XmlTextReader
@@ -427,6 +436,13 @@ rules:
     references:
       - CWE-328
       - OWASP A02:2021
+    fix:
+      description: 'Use SHA256 (SHA256.Create(), SHA256.HashData) or stronger; for passwords use Rfc2898DeriveBytes with many iterations or a dedicated library.'
+      description_zh: '改用 SHA256（SHA256.Create()、SHA256.HashData）或更强；口令请用高迭代次数的 Rfc2898DeriveBytes 或专用库。'
+      replace:
+        pattern: '\b(?:MD5|SHA1)\.(?=(?:Create|HashData|HashDataAsync|TryHashData)\s*\()'
+        with: 'SHA256.'
+    residue: ['MD5', 'SHA1', 'MD5CryptoServiceProvider', 'SHA1CryptoServiceProvider', 'SHA1Managed']
   - id: cs-weak-hmac
     title: C# HMAC with MD5 or SHA1
     title_zh: C# 使用 MD5 或 SHA1 的 HMAC
@@ -491,6 +507,10 @@ rules:
     message_zh: ECB 模式下相同明文块加密为相同密文块，会暴露数据模式并允许替换密文块。
     remediation: Use an authenticated mode (AesGcm) with a random nonce per message.
     remediation_zh: 使用认证加密模式（AesGcm），每条消息使用随机 nonce。
+    fix:
+      description: 'Do not use ECB: use AesGcm, or CBC with a random IV and a MAC (encrypt-then-MAC).'
+      description_zh: '不要使用 ECB：改用 AesGcm，或带随机 IV 和 MAC 的 CBC（先加密后 MAC）。'
+    residue: ['ECB', 'EncryptEcb', 'DecryptEcb']
   - id: cs-pbkdf2-weak
     title: C# PBKDF2 with SHA1 defaults or a low iteration count
     title_zh: C# PBKDF2 使用 SHA1 默认值或迭代次数过低
@@ -571,6 +591,13 @@ rules:
     message_zh: SSL 3.0、TLS 1.0 和 TLS 1.1 已被废弃（RFC 8996），存在降级和已知协议攻击。
     remediation: Leave the protocol choice to the operating system (SecurityProtocolType.SystemDefault / SslProtocols.None) or require TLS 1.2 and 1.3.
     remediation_zh: 由操作系统选择协议（SecurityProtocolType.SystemDefault / SslProtocols.None），或只允许 TLS 1.2 和 1.3。
+    fix:
+      description: 'Use Tls12 (or Tls13), or better leave the protocol to the operating system (SslProtocols.None / SystemDefault).'
+      description_zh: '改用 Tls12（或 Tls13），更好的做法是交给操作系统决定（SslProtocols.None / SystemDefault）。'
+      replace:
+        pattern: '\b(?<type>SecurityProtocolType|SslProtocols)\.(?:Ssl2|Ssl3|Tls|Tls11)\b'
+        with: '$<type>.Tls12'
+    residue: ['Ssl2', 'Ssl3', 'Tls', 'Tls11']
   - id: cs-tls-revocation-check-disabled
     title: C# certificate revocation check disabled
     title_zh: C# 关闭了证书吊销检查
@@ -586,6 +613,13 @@ rules:
     message_zh: 显式关闭了吊销检查，已被吊销（例如被盗）的证书仍会被接受。
     remediation: Set CheckCertificateRevocationList = true / X509RevocationMode.Online where the revocation endpoints are reachable.
     remediation_zh: 在可访问吊销端点的环境中设置 CheckCertificateRevocationList = true / X509RevocationMode.Online。
+    fix:
+      description: 'Check certificate revocation (CheckCertificateRevocationList = true).'
+      description_zh: '检查证书吊销（CheckCertificateRevocationList = true）。'
+      replace:
+        pattern: '\b(?<head>CheckCertificateRevocationList\s*=\s*)false\b'
+        with: '$<head>true'
+    residue: ['CheckCertificateRevocationList', 'NoCheck']
 
   # ---- Authentication: JWT and OpenID Connect ----
   - id: cs-jwt-unsigned-tokens
@@ -603,6 +637,7 @@ rules:
     message_zh: 令牌校验接受没有（经校验的）签名的令牌，任何人都能伪造带任意声明的令牌。
     remediation: Keep RequireSignedTokens = true and let the handler validate signatures against the issuer keys.
     remediation_zh: 保持 RequireSignedTokens = true，由处理器根据颁发者密钥校验签名。
+    residue: ['RequireSignedTokens', 'SignatureValidator']
   - id: cs-jwt-lifetime-disabled
     title: C# JWT validation ignores token expiry
     title_zh: C# JWT 校验忽略令牌过期
@@ -618,6 +653,13 @@ rules:
     message_zh: 令牌过期后（或没有过期时间时）仍被接受，泄露的令牌将永久有效。（在刷新流程中读取过期令牌的声明是唯一合理的用途；此类处理器绝不能用于认证请求。）
     remediation: Keep ValidateLifetime and RequireExpirationTime at true and issue short-lived tokens.
     remediation_zh: 保持 ValidateLifetime 和 RequireExpirationTime 为 true，并签发短期令牌。
+    fix:
+      description: 'Validate the token lifetime (ValidateLifetime = true, RequireExpirationTime = true).'
+      description_zh: '校验令牌有效期（ValidateLifetime = true、RequireExpirationTime = true）。'
+      replace:
+        pattern: '\b(?<head>(?:ValidateLifetime|RequireExpirationTime)\s*=\s*)false\b'
+        with: '$<head>true'
+    residue: ['ValidateLifetime', 'RequireExpirationTime']
   - id: cs-jwt-claims-validation-disabled
     title: C# JWT validation skips issuer, audience or signing-key checks
     title_zh: C# JWT 校验跳过颁发者、受众或签名密钥检查
@@ -649,6 +691,13 @@ rules:
     message_zh: 发现文档和签名密钥可能通过明文 HTTP 获取；路径上的攻击者可以替换为自己的密钥并伪造令牌。
     remediation: Keep RequireHttpsMetadata = true, or set it from the environment so that only local development turns it off.
     remediation_zh: 保持 RequireHttpsMetadata = true，或根据环境设置，只在本地开发时关闭。
+    fix:
+      description: 'Fetch the metadata over HTTPS only (RequireHttpsMetadata = true).'
+      description_zh: '只通过 HTTPS 获取元数据（RequireHttpsMetadata = true）。'
+      replace:
+        pattern: '\b(?<head>RequireHttpsMetadata\s*=\s*)false\b'
+        with: '$<head>true'
+    residue: ['RequireHttpsMetadata']
   - id: cs-jwt-hardcoded-key
     title: C# JWT signing key is a literal
     title_zh: C# JWT 签名密钥是字面量
@@ -700,6 +749,13 @@ rules:
     message_zh: 该 Cookie 可经明文 HTTP 发送（未设 Secure）或可被脚本读取（未设 HttpOnly）；会话和认证 Cookie 两者都需要。
     remediation: Set HttpOnly = true and Secure = true (CookieSecurePolicy.Always) on session and authentication cookies.
     remediation_zh: 为会话和认证 Cookie 设置 HttpOnly = true 和 Secure = true（CookieSecurePolicy.Always）。
+    fix:
+      description: 'Set the cookie flag to true (HttpOnly = true, Secure = true, or CookieSecurePolicy.Always).'
+      description_zh: '把 Cookie 标志设为 true（HttpOnly = true、Secure = true，或 CookieSecurePolicy.Always）。'
+      replace:
+        pattern: '\b(?<head>(?:HttpOnly|Secure)\s*=(?!=)\s*)false\b'
+        with: '$<head>true'
+    residue: ['HttpOnly', 'Secure', 'CookieSecurePolicy.None']
   - id: cs-cookie-samesite-none
     title: C# cookie with SameSite=None
     title_zh: C# Cookie 设置 SameSite=None
@@ -716,6 +772,13 @@ rules:
     message_zh: SameSite=None 会在跨站请求中发送 Cookie；需确认确有需要（例如 OpenID Connect 关联 Cookie）、已设置 Secure，且修改状态的请求有 CSRF 防护。
     remediation: Use SameSite=Lax or Strict unless cross-site delivery is required.
     remediation_zh: 除非必须跨站发送，否则使用 SameSite=Lax 或 Strict。
+    fix:
+      description: 'Use SameSiteMode.Lax (or Strict) unless the cookie must be sent cross-site.'
+      description_zh: '使用 SameSiteMode.Lax（或 Strict），除非 Cookie 必须跨站发送。'
+      replace:
+        pattern: '\bSameSiteMode\.None\b'
+        with: 'SameSiteMode.Lax'
+    residue: ['SameSiteMode.None']
   - id: cs-developer-exception-page
     title: ASP.NET Core developer exception page not limited to development
     title_zh: ASP.NET Core 开发者异常页未限制在开发环境

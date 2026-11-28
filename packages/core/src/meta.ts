@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Version of the tool. Must equal `version` in every package.json (tested). */
-export const TOOL_VERSION = "0.4.0";
+export const TOOL_VERSION = "0.5.0";
 export const TOOL_NAME = "code-audit";
 
 /** Directory of the `@code-audit/core` package (the parent of `dist/`). */
@@ -69,6 +69,8 @@ export const RUN_OUTPUT_FILES: ReadonlySet<string> = new Set([
   "results.sarif",
   "verdicts.json",
   "agent-findings.json",
+  // Line hashes of the files with findings, for verify-fix.
+  "lines.json",
   // Written by `code-audit skill`.
   "skill.json",
   "skill.md",

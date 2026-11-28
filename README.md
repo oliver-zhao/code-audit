@@ -130,7 +130,7 @@ code-audit doctor
 ```
 
 ```text
-code-audit doctor (0.4.0)
+code-audit doctor (0.5.0)
 Node.js: 24.22.1 OK
 Rules: 623 built-in: 406 finding, 217 hotspot (<checkout>/rules)
 Opengrep rules: 47 (<checkout>/rules/opengrep)
@@ -593,6 +593,7 @@ guarantees are in [docs/security-model.md](docs/security-model.md).
 | `--fail-on-existing` | off | Findings already in the baseline count toward the exit code. |
 | `--strict-evidence` | off | Every verdict of this run needs structured evidence: a trace with a source and a sink for `confirmed`, a sink for `likely`, a control for `false_positive`, `missing` for `proof_gap` (see [docs/mcp.md](docs/mcp.md)). |
 | `--since <git-ref>` | off | Report only findings in files changed since the ref. |
+| `--import <sarif>` | off | Also import a SARIF 2.1.0 file from another scanner (CodeQL, Semgrep, Trivy, Checkov, Snyk, ...): its results join the run, deduplicated against code-audit's own, with evidence read from the files and redacted. Repeatable; paths must be inside the root. See [docs/sarif-import.md](docs/sarif-import.md). |
 | `--diff-lines` | off | With `--since`: report only findings on lines added or changed since the ref (dependency and secret findings are kept per file; a file with unusual line breaks counts as changed in full). |
 | `--history[=<range>]` | off | Also scan the git history for secrets with Gitleaks, in an isolated clone (all refs, or `<ref>`, `<ref>..<ref>`, `<ref>...<ref>`). A shallow clone is scanned only partially: fetch the full history first (`fetch-depth: 0` in GitHub Actions). || `--ci` | off | CI output (annotations, Markdown summary). |
 | `--latest-link` | off | Also copy the reports to `<out>/latest/`. |
@@ -604,6 +605,8 @@ Other commands (`code-audit --help` prints the full synopsis):
 | Command | Purpose |
 |---|---|
 | `baseline <run> [--output <file>]` | Write a baseline from a run. |
+| `import <sarif>... [--into <run>] [--root <dir>]` | Import SARIF from other scanners into a new run or an existing one. |
+| `verify-fix <run> <finding-id>\|--all [--root <dir>] [--json]` | After a change, re-run the engine that reported a finding: `still_vulnerable`, `not_detected` (the scanner no longer finds it, which is not proof of a fix; residue of the dangerous API is reported) or `inconclusive`. Also MCP `audit_verify_fix`. |
 | `status`, `findings`, `read`, `search`, `verdict`, `add-finding`, `report` | Review a run (see [Reviewing findings](#reviewing-findings)). All accept `--json`, `--root <dir>`, `--rules <dir>` and `--allow-sensitive-root`; `search` also `--glob`, `--regex`, `--max-results`, `--timeout-ms`. |
 | `install --host <host> [--project <dir>] [--mcp-command <path> \| --absolute] [--force] [--dry-run] [--uninstall]` | Install or remove a host adapter. |
 | `doctor [--project <dir>] [--json]` | Environment report; exit 1 when Node is older than 22. |
@@ -705,7 +708,7 @@ The scan prints the reason, for example
   are honoured by those tools; the scan only warns.
 
 What changed in this release, with its known limits, is in
-[CHANGELOG.md](CHANGELOG.md) (0.4.0). Measured results on public
+[CHANGELOG.md](CHANGELOG.md) (0.5.0). Measured results on public
 repositories and the known limits found then are recorded in the reports of
 earlier development stages, [docs/M4_REPORT.md](docs/M4_REPORT.md) and
 [docs/PY1_REPORT.md](docs/PY1_REPORT.md); their numbers predate 0.3.0.
@@ -718,6 +721,18 @@ earlier development stages, [docs/M4_REPORT.md](docs/M4_REPORT.md) and
 - [docs/security-model.md](docs/security-model.md): threat model and guarantees
 - [docs/README.md](docs/README.md): index of the documentation
 - [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
+
+## Benchmarks
+
+`benchmarks/` holds 11 small projects written for this purpose (Flask, Express,
+Spring, Go net/http, ASP.NET Core, Rust axum, C, Terraform + Kubernetes,
+GitHub Actions, an agent skill pack, an MCP server) with 243 annotated
+vulnerabilities and 186 safe look-alikes. `node scripts/benchmark.mjs`
+scores the built-in rules (offline, untrusted): recall 51.0 %, precision
+96.9 % at release 0.5.0 (`benchmarks/RESULTS.md`). CI fails when any
+annotated finding is lost or a safe line starts being reported. The weakest
+classes (open redirect, XSS, information exposure, memory safety) are where
+rule work goes next.
 
 ## Testing
 

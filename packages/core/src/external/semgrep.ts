@@ -1,3 +1,4 @@
+import path from "node:path";
 import { safeLineRange } from "./lines.js";
 import { splitLines } from "../redact.js";
 import { createFinding, type Confidence, type Finding, type Severity } from "../finding.js";
@@ -99,11 +100,19 @@ export function sastArgs(options: {
   engine: "opengrep" | "semgrep";
   rulesDir: string;
   root: string;
+  /** Files to scan instead of the root (verify-fix: one file). */
+  targets?: readonly string[];
 }): string[] {
   const args = ["scan", "--json", "--quiet"];
   // Opengrep 1.33 has no --metrics flag and exits 2 when it is passed.
   if (options.engine === "semgrep") args.push("--metrics=off");
-  args.push("--disable-version-check", "--config", options.rulesDir, options.root);
+  args.push("--disable-version-check", "--config", options.rulesDir);
+  if (options.targets && options.targets.length > 0) {
+    // Absolute paths (callers pass them), so a target never reads as a flag.
+    for (const target of options.targets) args.push(path.resolve(options.root, target));
+  } else {
+    args.push(options.root);
+  }
   return args;
 }
 
@@ -121,6 +130,8 @@ export async function runSemgrep(options: {
   version?: string;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  /** Absolute paths of files inside the root to scan instead of the whole root. */
+  targets?: readonly string[];
 }): Promise<SemgrepResult> {
   const warnings: string[] = [];
   const findings: Finding[] = [];
@@ -128,6 +139,7 @@ export async function runSemgrep(options: {
     engine: options.engine,
     rulesDir: options.rulesDir,
     root: options.root,
+    ...(options.targets ? { targets: options.targets } : {}),
   });
   const knownRuleIds = new Set(
     loadOpengrepRules(options.rulesDir).rules.map((rule) => rule.id),
