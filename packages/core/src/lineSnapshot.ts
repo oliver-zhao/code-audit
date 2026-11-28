@@ -284,23 +284,21 @@ export function toolConfigHashes(root: string, extra: readonly string[] = []): R
 }
 
 /**
- * A digest of what the scan reported: fingerprint, rule, location, evidence
- * and engine of every record, so `verify-fix` can tell that findings.json was
- * edited. Verdicts, agent-added findings and promotions do not change it.
+ * A digest of what the scan itself reported: fingerprint, rule, file,
+ * evidence and the dependency fields of every record the scan wrote. The
+ * caller passes exactly that subset (see `scanRecordsOf` in runstore.ts):
+ * verdicts, agent-added findings, hotspot promotions and `import --into`
+ * do not change it. Fields a merge or a promotion may rewrite (engine,
+ * severity, confidence, kind, lines) are not part of it.
  */
 export function recordsDigest(records: readonly Finding[]): string {
   const rows = records
-    .filter((record) => record.provenance.engine !== "agent" || record.source === "hotspot promotion")
     .map((record) =>
       JSON.stringify([
         record.fingerprint,
         record.ruleId,
         record.file,
-        record.startLine,
-        record.endLine,
         record.evidence,
-        record.category,
-        record.provenance.engine === "agent" ? "" : record.provenance.engine,
         record.package ?? "",
         record.installedVersion ?? "",
         record.advisoryId ?? "",

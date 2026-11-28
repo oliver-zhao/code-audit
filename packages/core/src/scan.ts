@@ -351,6 +351,10 @@ export interface ScanResult {
   durationMs: number;
 }
 
+/** Added to the remediation of every finding of a rule that matches a credential (`redactEvidence`). */
+export const CODE_SECRET_ROTATE =
+  "Remove the credential from the code and rotate it: deleting it is not enough, because it stays in the git history and in every copy of the code.";
+
 export function makeRunId(date: Date): string {
   const stamp = date
     .toISOString()
@@ -748,13 +752,24 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       const fix = suggestFix(hit.rule, hitLine(hit), hit.line);
       return fix ? { fix } : {};
     };
+    // `confidenceByMatch`: the first entry whose pattern matches the evidence.
+    const variantOfHit = (hit: RuleHit): { confidence: Confidence; message?: string } => {
+      const entries = hit.rule.confidenceByMatch ?? [];
+      const compiled = hit.rule.compiled.confidenceByMatch ?? [];
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        const pattern = compiled[index];
+        if (entry && pattern?.test(hit.evidence)) return { confidence: entry.confidence, ...(entry.message ? { message: entry.message } : {}) };
+      }
+      return { confidence: hit.rule.confidence };
+    };
     const findingOfHit = (hit: RuleHit): Finding =>
       createFinding({
         ruleId: hit.rule.id,
         title: hit.rule.title,
         category: categoryFor(hit.rule, hit.file.language),
         severity: hit.rule.severity,
-        confidence: hit.rule.confidence,
+        confidence: variantOfHit(hit).confidence,
         kind: hit.rule.kind,
         cwe: hit.rule.cwe,
         owasp: hit.rule.owasp,
@@ -762,8 +777,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         file: hit.file.relPath,
         startLine: hit.line,
         evidence: hit.evidence,
-        message: hit.rule.message,
-        remediation: hit.rule.remediation,
+        message: variantOfHit(hit).message ?? hit.rule.message,
+        // A credential found by a code rule gets the advice of the secret engines.
+        remediation: hit.rule.redactEvidence ? `${hit.rule.remediation} ${CODE_SECRET_ROTATE}` : hit.rule.remediation,
         references: hit.rule.references ?? [
           hit.rule.cwe,
           ...(hit.rule.owasp ? [hit.rule.owasp] : []),

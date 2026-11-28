@@ -36,6 +36,7 @@ rules:
         pattern: '^(?<head>\s*privileged\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
     residue: ['privileged']
+    residueSafe: ['\bprivileged[\"'']?\s*[:=]\s*[\"'']?(?:false|no|off|0)\b']
   - id: compose-docker-sock
     title: docker-compose mounts the Docker socket
     title_zh: docker-compose 挂载 docker.sock
@@ -70,6 +71,7 @@ rules:
     remediation: Remove the host mode and publish only the ports that are needed.
     remediation_zh: 删除 host 模式，只发布需要的端口。
     residue: ['network_mode', 'pid', 'ipc', 'host']
+    residueSafe: ['\bnetwork_mode\s*:\s*[\"'']?(?:bridge|none|service:[\w-]{1,100})']
   - id: compose-cap-add-critical
     title: docker-compose adds a root-equivalent capability
     title_zh: docker-compose 添加了等同 root 的 capability
@@ -86,6 +88,7 @@ rules:
     remediation: Remove the capability; run the privileged task on the host or in a dedicated, isolated job.
     remediation_zh: 删除该 capability；在宿主机或专用隔离任务中执行需要特权的操作。
     residue: ['cap_add', 'SYS_ADMIN', 'ALL', 'SYS_MODULE', 'SYS_RAWIO', 'DAC_READ_SEARCH', 'BPF']
+    residueSafe: ['\bcap_drop\b']
   - id: compose-cap-add-elevated
     title: docker-compose adds a sensitive capability
     title_zh: docker-compose 添加了敏感 capability

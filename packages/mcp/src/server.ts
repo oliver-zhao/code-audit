@@ -1840,6 +1840,7 @@ async function verifyFixTool(base: ServerBase, args: Record<string, unknown>): P
     run_id: result.runId,
     summary: result.summary,
     passed: result.passed,
+    ...(result.hint ? { hint: result.hint } : {}),
     recorded: result.recorded,
     untrusted_content: true,
     note: TRUSTED_NOTE,
