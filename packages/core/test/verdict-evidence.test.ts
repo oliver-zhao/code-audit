@@ -1278,7 +1278,7 @@ describe("strict evidence on dependency records (0.6.0 host test)", () => {
     writeFile(project, "app.js", "const x = 1;\neval(process.argv[2]);\n");
     const ctx = await runOf(project);
     const base = { file: "app.js", startLine: 2, title: "eval of input", severity: "critical" as const, cwe: "CWE-94", rationale: "argv reaches eval" };
-    for (const ruleId of ["dep-typosquat", "license-denied", "import:codeql:x"]) {
+    for (const ruleId of ["dep-typosquat", " Dep-Typosquat", "license-denied", "IMPORT:codeql:x"]) {
       expect(() => addFinding(ctx.runId, { ...base, ruleId }, ctx.options)).toThrow(/reserved/);
     }
     const hotspot = ctx.run.hotspots.find((item) => item.ruleId === "dep-typosquat") as Finding;

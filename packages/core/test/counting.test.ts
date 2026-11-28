@@ -390,7 +390,7 @@ describe("headline block", () => {
       "Dependency advisories: 6 · vulnerable packages (distinct package@version): 3 — by scope, advisories / packages: runtime 3 / 1 · dev/optional 2 / 1 · unknown scope 1 / 1",
     );
     expect(block).toContain("Low-confidence candidates (confidence below medium, not counted above): 4");
-    expect(block).toContain("Review hotspots (uses of dangerous APIs, not counted above): 2");
+    expect(block).toContain("Review hotspots (dangerous API uses and look-alike dependency names, not counted above): 2");
     expect(block).toContain("3 suppressed (ignore file 1, inline comments 2) · 1 marked false positive");
   });
 

@@ -255,7 +255,7 @@ describe("step summary", () => {
     expect(md).toContain("**4 findings count toward the exit code**");
     expect(md).toContain("| **Total** | **1** | **3** | **0** | **0** | **0** | **4** |");
     expect(md).toContain("Low-confidence candidates (confidence below medium, not counted above): 1");
-    expect(md).toContain("Review hotspots (uses of dangerous APIs, not counted above): 1");
+    expect(md).toContain("Review hotspots (dangerous API uses and look-alike dependency names, not counted above): 1");
   });
 
   it("shows the same headline block as the report cover", () => {

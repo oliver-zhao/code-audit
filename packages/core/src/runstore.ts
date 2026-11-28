@@ -1827,7 +1827,8 @@ function assertFieldsFitStatus(status: VerdictStatus, evidence: StructuredEviden
 
 /** Rule ids an agent may not give its own finding (records of code-audit's own engines). */
 function isReservedRuleId(ruleId: string): boolean {
-  return ruleId === "dep-typosquat" || ruleId.startsWith("license-") || ruleId.startsWith("import:");
+  const id = ruleId.trim().toLowerCase();
+  return id === "dep-typosquat" || id.startsWith("license-") || id.startsWith("import:");
 }
 
 /**
