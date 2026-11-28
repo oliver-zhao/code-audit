@@ -109,6 +109,7 @@ import {
   runTrufflehog,
   mergeSecretsByValue,
   maskTokenRuns,
+  holdsSecretWindow,
   secretPieces,
   verifySecretsRefusal,
   isHistoryEngine,
@@ -1521,11 +1522,15 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // and every token-like run are masked in its evidence too (the evidence
     // may be another engine's, which knew only its own value).
     const trufflehogPieces = new Map<string, string[]>();
+    const trufflehogValues = new Map<string, string[]>();
     for (const entry of trufflehogSecrets) {
       if (entry.value === undefined) continue;
       const list = trufflehogPieces.get(entry.finding.file) ?? [];
       for (const piece of secretPieces([entry.value])) list.push(piece);
       trufflehogPieces.set(entry.finding.file, list);
+      const values = trufflehogValues.get(entry.finding.file) ?? [];
+      values.push(entry.value);
+      trufflehogValues.set(entry.finding.file, values);
     }
     // Any other finding of such a file: TruffleHog's values are masked in it
     // as well (a second secret on its line that only TruffleHog reported).
@@ -1536,6 +1541,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       if (finding.provenance.engine === "trufflehog" || finding.provenance.engines?.includes("trufflehog")) {
         evidence = maskTokenRuns(evidence);
       }
+      // Fail-safe: any 8-character window of a TruffleHog value left.
+      if (holdsSecretWindow(evidence, trufflehogValues.get(finding.file) ?? [])) evidence = "[redacted secret]";
       return evidence === finding.evidence ? finding : { ...finding, evidence };
     };
     let mergedSastSecrets = [

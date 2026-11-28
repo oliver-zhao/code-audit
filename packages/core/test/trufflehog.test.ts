@@ -11,7 +11,9 @@ import {
   runTrufflehog,
   sweepStaleTempEntries,
   trufflehogEvidence,
+  trufflehogExcludePatterns,
   trufflehogFindings,
+  holdsSecretWindow,
   trufflehogRangeArgs,
   trufflehogRuleSlug,
   verifySecretsRefusal,
@@ -826,9 +828,7 @@ describe("review LOW findings", () => {
     const flag = call?.args.find((arg) => arg.startsWith("--exclude-paths=")) as string;
     expect(path.dirname(flag.slice("--exclude-paths=".length))).toBe(call?.tmpdir);
     const patterns = fs.readFileSync(path.join(dir, "exclude-copy.txt"), "utf8").split("\n").filter(Boolean);
-    expect(patterns).toContain("(?i)(^|/)\\.git/");
-    expect(patterns).toContain("(?i)(^|/)node_modules/");
-    const matches = (file: string) => patterns.some((pattern) => new RegExp(pattern.replace("(?i)", ""), "i").test(file));
+    const matches = (file: string) => patterns.some((pattern) => goRegex(pattern).test(file));
     expect(matches(`${root}/.git/config`)).toBe(true);
     expect(matches(`${root}/node_modules/pkg/index.js`)).toBe(true);
     expect(matches(`${root}/src/client.js`)).toBe(false);
@@ -887,5 +887,79 @@ describe("review LOW findings", () => {
     const on = trufflehogFindings(records, { root, verify: true });
     expect(on.findings.map((finding) => finding.confidence)).toEqual(off.findings.map((finding) => finding.confidence));
     expect(on.findings.every((finding) => finding.secretVerification === "unverified")).toBe(true);
+  });
+});
+
+/** A Go-style pattern of the exclude file as a JavaScript RegExp (`(?i:x)` -> case-insensitive group). */
+function goRegex(pattern: string): RegExp {
+  return new RegExp(pattern.replace(/\(\?i:([^)]*)\)/g, (_all, body: string) =>
+    `(?:${body.replace(/[A-Za-z]/g, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`)})`));
+}
+
+describe("re-verification NEW-M1: the rest of RawV2 beside Raw is masked; fail-safe", () => {
+  const keyid = ["AKIA", "RV3QX8WB2NC6ZY1K"].join("");
+  const cases = [
+    ["Sh0rt", "S3cr3t9"].join(""),
+    ["zz_fake", "_snake_secret_value"].join(""),
+    ["zzFAKEletterOnly", "/BaseSixtyFour/SecretValueX"].join(""),
+  ];
+  for (const secret of cases) {
+    it(`id + ${secret.length}-character secret joined without a separator`, () => {
+      const record: TrufflehogRecord = {
+        detector: "AWS", decoder: "PLAIN", file: "f", line: 1, verified: false, verificationError: false,
+        secret: keyid, secretAlt: `${keyid}${secret}`,
+      };
+      const evidence = trufflehogEvidence(record, `creds ${keyid} ${secret}`, "attack.txt");
+      for (const value of [keyid, secret]) {
+        for (let at = 0; at + 8 <= value.length; at += 1) expect(evidence).not.toContain(value.slice(at, at + 8));
+      }
+      expect(evidence).not.toContain(secret);
+    });
+  }
+
+  it("scan output carries no fragment of the three secrets (with and without builtin)", async () => {
+    const root = path.join(temp, "m1-scan");
+    fs.mkdirSync(root, { recursive: true });
+    const body = cases.map((secret, index) => `creds ${keyid}${index} ${secret}`).join("\n");
+    fs.writeFileSync(path.join(root, "attack.txt"), `${body}\n`);
+    const real = fs.realpathSync(root);
+    const output = writeOutput(
+      "m1-output",
+      `${cases.map((secret, index) => thLine(`${real}/attack.txt`, index + 1, "AWS", `${keyid}${index}`, `${keyid}${index}${secret}`)).join("\n")}\n`,
+    );
+    for (const engines of [["trufflehog"], ["builtin", "trufflehog"]] as const) {
+      const dir = path.join(temp, `bin-m1-${engines.length}`);
+      fakeTrufflehog(dir, { output });
+      const result = await scanProject({ root: real, offline: true, engines: [...engines], pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter) });
+      const text = readAllOutputFiles(result.runDir);
+      for (const secret of cases) {
+        for (let at = 0; at + 8 <= secret.length; at += 1) expect(text, secret).not.toContain(secret.slice(at, at + 8));
+      }
+    }
+  });
+
+  it("holdsSecretWindow sees a value whole or any 8-character window of it", () => {
+    expect(holdsSecretWindow("x Sh0rtS3c y", ["Sh0rtS3cr3t9"])).toBe(true);
+    expect(holdsSecretWindow("x abcd y", ["abcd"])).toBe(true);
+    expect(holdsSecretWindow("x Sh****t9 y", ["Sh0rtS3cr3t9"])).toBe(false);
+  });
+});
+
+describe("re-verification NEW-M2: exclude patterns are anchored at the scan root", () => {
+  it("a project under /x/build/proj is scanned; its own build/, node_modules/ and .git/ are not", () => {
+    const patterns = trufflehogExcludePatterns("/x/build/proj").split("\n").filter(Boolean);
+    const excluded = (file: string) => patterns.some((pattern) => goRegex(pattern).test(file));
+    expect(excluded("/x/build/proj/src/app.js")).toBe(false);
+    expect(excluded("/x/build/proj/attack.txt")).toBe(false);
+    expect(excluded("/x/build/proj/build/out.js")).toBe(true);
+    expect(excluded("/x/build/proj/src/node_modules/pkg/a.js")).toBe(true);
+    expect(excluded("/x/build/proj/.git/config")).toBe(true);
+    expect(excluded("/x/build/proj/Node_Modules/pkg/a.js")).toBe(true);
+    // Outside the root: never matched by the absolute form.
+    expect(excluded("/other/node_modules/a.js")).toBe(false);
+    // The root is a literal (dots and brackets escaped).
+    const dotted = trufflehogExcludePatterns("/x/a.b[1]/proj").split("\n").filter(Boolean);
+    expect(dotted.some((pattern) => goRegex(pattern).test("/x/aXb11/proj/node_modules/a.js"))).toBe(false);
+    expect(dotted.some((pattern) => goRegex(pattern).test("/x/a.b[1]/proj/node_modules/a.js"))).toBe(true);
   });
 });

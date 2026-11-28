@@ -10,6 +10,7 @@ import {
   runOsvScanner,
   runTool,
   runTrufflehog,
+  trufflehogExcludePatterns,
   TRUFFLEHOG_HISTORY_ENGINE,
 } from "../src/external/index.js";
 import { scanProject } from "../src/scan.js";
@@ -514,6 +515,30 @@ describe.skipIf(!trufflehog)("real trufflehog", () => {
     const outputs = fs.readdirSync(result.runDir).map((name) => fs.readFileSync(path.join(result.runDir, name), "utf8")).join("\n");
     expect(outputs).not.toContain(token);
   }, 300_000);
+
+  // Re-verification NEW-M2: the exclude file of --verify-secrets, given to the
+  // real binary WITHOUT verification (no secret leaves the machine in tests).
+  it("the --exclude-paths file keeps a project under a build/ parent scanned and excludes its own node_modules/", async () => {
+    const root = path.join(temp, "build", "proj");
+    fs.mkdirSync(path.join(root, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(root, "client.js"), `const token = "${token}";\n`);
+    fs.writeFileSync(path.join(root, "node_modules", "pkg", "index.js"), `const token = "${token}";\n`);
+    const real = fs.realpathSync(root);
+    const excludeFile = path.join(temp, "exclude-paths.txt");
+    fs.writeFileSync(excludeFile, trufflehogExcludePatterns(real));
+    const run = await runTool(
+      trufflehog as string,
+      ["filesystem", real, "--json", "--no-update", "--no-verification", `--exclude-paths=${excludeFile}`],
+      { cwd: real, timeoutMs: 120_000 },
+    );
+    expect(run.exitCode).toBe(0);
+    const files = run.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => (JSON.parse(line) as { SourceMetadata?: { Data?: { Filesystem?: { file?: string } } } }).SourceMetadata?.Data?.Filesystem?.file ?? "");
+    expect(files.some((file) => file.endsWith("/build/proj/client.js") || file === "client.js")).toBe(true);
+    expect(files.some((file) => file.includes("node_modules"))).toBe(false);
+  }, 180_000);
 
   // Review LOW-4: TruffleHog alone (no gitleaks on PATH).
   const trufflehogOnlyPath = (): string => {

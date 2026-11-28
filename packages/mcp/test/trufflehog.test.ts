@@ -55,7 +55,8 @@ beforeAll(async () => {
   fs.mkdirSync(path.join(project, "config"), { recursive: true });
   fs.mkdirSync(path.join(project, "src"), { recursive: true });
   fs.writeFileSync(path.join(project, "config", "creds.csv"), `profile,key,secret\ndefault,${KEYID},${SECRET}\n`);
-  fs.writeFileSync(path.join(project, "src", "tw.txt"), `twilio ${SID} ${TWKEY}\n`);
+  // Line 2 holds the same values again; TruffleHog reports line 1 only.
+  fs.writeFileSync(path.join(project, "src", "tw.txt"), `twilio ${SID} ${TWKEY}\nagain ${SID}${TWKEY}\n`);
   fs.writeFileSync(path.join(project, "src", "two.txt"), `k ${TOK_A} ${TOK_B}\n`);
   fs.writeFileSync(path.join(project, "config", "aws.json"), `{"id":"${KEYID2}","secret":"${SECRET2}"}\n`);
   const real = fs.realpathSync(project);

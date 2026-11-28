@@ -236,7 +236,40 @@ export function secretPieces(values: readonly (string | undefined)[]): string[] 
       if (part.length >= MIN_PIECE) pieces.add(part);
     }
   }
+  // A value that contains another (`RawV2` = id + secret, joined with or
+  // without a separator): what is left beside the contained one is a secret
+  // part of its own, masked from four characters on.
+  const strings = values.filter((value): value is string => typeof value === "string" && value.length >= 4);
+  for (const outer of strings) {
+    for (const inner of strings) {
+      if (inner === outer || !outer.includes(inner)) continue;
+      for (const rest of outer.split(inner)) {
+        const trimmed = rest.replace(/^[:,;|=\s"'`]+|[:,;|=\s"'`]+$/g, "");
+        if (trimmed.length >= 4) pieces.add(trimmed);
+      }
+    }
+  }
   return [...pieces];
+}
+
+/** Every 8-character window of a value (the fail-safe check of evidence). */
+function windowsOf(value: string): string[] {
+  const out: string[] = [];
+  for (let at = 0; at + 8 <= value.length && out.length < 4096; at += 1) out.push(value.slice(at, at + 8));
+  return out;
+}
+
+/**
+ * True when `text` still holds a value whole or any 8-character window of
+ * it: the evidence is then replaced by the fixed text.
+ */
+export function holdsSecretWindow(text: string, values: readonly (string | undefined)[]): boolean {
+  for (const value of values) {
+    if (typeof value !== "string" || value.length === 0) continue;
+    if (value.length >= 4 && text.includes(value)) return true;
+    if (windowsOf(value).some((window) => text.includes(window))) return true;
+  }
+  return false;
 }
 
 /** A run of token characters long enough to be a credential. */
@@ -285,7 +318,10 @@ export function trufflehogEvidence(
   // never leave a piece of them.
   const scrubbed = scrubValues(sourceLine, pieces);
   const evidence = maskTokenRuns(scrubValues(redactEvidence(scrubbed, { file, maskAllStrings: true }), pieces));
-  return pieces.some((piece) => piece.length >= MIN_PIECE && evidence.includes(piece))
+  // Fail-safe: anything left of this result's values (whole, or any
+  // 8-character window), or a piece of another value of the line.
+  return holdsSecretWindow(evidence, [record.secret, record.secretAlt]) ||
+    pieces.some((piece) => piece.length >= MIN_PIECE && evidence.includes(piece))
     ? "[redacted secret]"
     : evidence;
 }
@@ -301,14 +337,32 @@ export function trufflehogExcludedPath(relative: string, untrusted: boolean): bo
   );
 }
 
+/** A literal for a Go (RE2) regular expression. */
+function goRegexLiteral(text: string): string {
+  return text.replace(/[\\.+*?()|[\]{}^$]/g, "\\$&");
+}
+
 /**
  * Regular expressions (one per line) for TruffleHog's `--exclude-paths`:
- * `.git` and the scan's default-excluded directories, so that nothing the
- * scan does not inventory is ever read for verification.
+ * `.git` and the scan's default-excluded directories BELOW the scan root.
+ * TruffleHog walks the absolute root it is given and matches the patterns
+ * against the paths it reaches (which start with that root), so each pattern
+ * is anchored at the escaped root: a project that itself lies under a
+ * directory named `build/` or `vendor/` is still scanned. A second form of
+ * each pattern matches only relative paths (in case a version matches paths
+ * relative to the root); it can never match an absolute path.
  */
-export function trufflehogExcludePatterns(): string {
+export function trufflehogExcludePatterns(root: string): string {
+  const prefix = goRegexLiteral(root.replace(/\/+$/, ""));
   const names = [...new Set([".git", ...DEFAULT_EXCLUDED_DIRS])];
-  return `${names.map((name) => `(?i)(^|/)${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`).join("\n")}\n`;
+  const lines: string[] = [];
+  for (const name of names) {
+    const dir = `(?i:${goRegexLiteral(name)})`;
+    // An absolute path below the root, and (should a version match paths
+    // relative to the root) a relative path, never an absolute one.
+    lines.push(`^${prefix}/(?:.*/)?${dir}/`, `^(?:[^/].*/)?${dir}/`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 /**
@@ -615,7 +669,7 @@ export async function runTrufflehog(options: {
   let excludeFile: string | undefined;
   if (verify) {
     excludeFile = path.join(tmp, "exclude-paths.txt");
-    fs.writeFileSync(excludeFile, trufflehogExcludePatterns(), { mode: 0o600 });
+    fs.writeFileSync(excludeFile, trufflehogExcludePatterns(options.root), { mode: 0o600 });
   }
   const args = [
     "filesystem",

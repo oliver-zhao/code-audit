@@ -1163,10 +1163,11 @@ function sourceRedactor(run: LoadedRun): SourceRedactor {
 }
 
 /**
- * Lines of the project on which the run reported a secret: there every
- * token-like run is masked as well (`maskTokenRuns`), because the rule-based
- * line redaction does not know the value, and a credential reported only in
- * part (an id whose secret follows unquoted) or a second secret next to it
+ * Files of the project in which the run reported a secret: on every line of
+ * them every token-like run is masked as well (`maskTokenRuns`), because the
+ * rule-based line redaction does not know the value, and a credential
+ * reported only in part (an id whose secret follows unquoted), a second
+ * secret next to it, or the same value on a line the run did not report
  * would otherwise be read in clear.
  */
 function secretLineMasker(run: LoadedRun): (file: string, lineIndex: number, text: string) => string {
@@ -1177,11 +1178,10 @@ function secretLineMasker(run: LoadedRun): (file: string, lineIndex: number, tex
     list.push([record.startLine, Math.min(record.endLine, record.startLine + 400)]);
     byFile.set(record.file, list);
   }
-  return (file, lineIndex, text) => {
-    const ranges = byFile.get(file);
-    const line = lineIndex + 1;
-    return ranges?.some(([from, to]) => line >= from && line <= to) ? maskTokenRuns(text) : text;
-  };
+  // Every line of such a file: a value an engine reported once can be on
+  // another line too (TruffleHog reports a value once per chunk), and the
+  // values themselves are not kept after the scan.
+  return (file, _lineIndex, text) => (byFile.has(file) ? maskTokenRuns(text) : text);
 }
 
 function recordedRootOf(run: Record<string, unknown>): string | undefined {
