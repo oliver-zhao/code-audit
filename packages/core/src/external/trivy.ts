@@ -7,7 +7,6 @@ import { redactText } from "../redact.js";
 import { normalizePackageName, parseLockfile } from "../sca.js";
 import { registerCleanup } from "./cleanup.js";
 import { safeLine, safeLineRange } from "./lines.js";
-import { absorbInto } from "./merge.js";
 import { runTool } from "./run.js";
 import type { ExternalRunOutcome } from "./gitleaks.js";
 
@@ -20,14 +19,20 @@ import type { ExternalRunOutcome } from "./gitleaks.js";
  * report is written to a private temporary directory and read back with
  * size and count limits; every value in it is treated as data.
  *
+ * Trivy runs twice, one scanner each, so that a failure of the license
+ * scan (for example Trivy refusing to start the jar analyzer without its Java
+ * database) never costs the misconfiguration results.
+ *
  * Flags (verified against the Trivy CLI reference, `trivy filesystem`, of
  * v0.50 to v0.76; see docs/engines.md):
- *   fs --scanners misconfig,license --format json --output <file>
+ *   fs --scanners misconfig|license --format json --output <file>
  *      --exit-code 0 --quiet --timeout 5m
  *      --skip-db-update --skip-java-db-update --offline-scan
- *   without network (--offline or --untrusted):
- *      --skip-check-update (Trivy < 0.53: --skip-policy-update)
- *      --misconfig-scanners <every default scanner but terraform>
+ *   misconfig run: --misconfig-scanners <default scanners without terraform
+ *      and ansible> (+ terraform with --trivy-terraform; + ansible online on
+ *      Trivy >= 0.69)
+ *   misconfig run without network (--offline or --untrusted):
+ *      --skip-check-update (Trivy < 0.51: --skip-policy-update)
  *   --untrusted: --config <empty file> --ignorefile <empty file>
  *   Trivy >= 0.63: --disable-telemetry --skip-version-check (the same two
  *   are always set through TRIVY_DISABLE_TELEMETRY / TRIVY_SKIP_VERSION_CHECK,
@@ -51,13 +56,15 @@ const MAX_LOOKUP_FILE_BYTES = 32 * 1024 * 1024;
 export const TRIVY_TIMEOUT_MS = 330_000;
 
 /**
- * Misconfiguration scanners used when Trivy must not reach the network: the
- * default list of every Trivy release from 0.50 to 0.76 without `terraform`
- * (and without `ansible`, added in 0.7x). Trivy's Terraform scanner fetches
- * remote modules named in the scanned files (git, https, registries) and has
- * no switch to turn that off; the built-in Terraform rules still run.
+ * Misconfiguration scanners always passed: the default list of every Trivy
+ * release from 0.50 to 0.76 without `terraform` (and without `ansible`, a
+ * default since 0.69). Trivy's Terraform scanner fetches remote modules named
+ * in the scanned files (git, https, ssh, registries) with the user's own git
+ * and ssh configuration and has no switch to turn that off; the built-in
+ * Terraform rules cover Terraform. `--trivy-terraform` adds it back (online,
+ * trusted scans only).
  */
-export const TRIVY_OFFLINE_MISCONFIG_SCANNERS = [
+export const TRIVY_MISCONFIG_SCANNERS = [
   "azure-arm",
   "cloudformation",
   "dockerfile",
@@ -89,8 +96,14 @@ function atLeast(version: TrivyVersion | undefined, major: number, minor: number
   return version.major > major || (version.major === major && version.minor >= minor);
 }
 
+export type TrivyScanner = "misconfig" | "license";
+
 export interface TrivyArgsOptions {
   root: string;
+  /** Which of the two runs. */
+  scanner: TrivyScanner;
+  /** Also run Trivy's Terraform scanner (`--trivy-terraform`; never without network). */
+  terraform?: boolean;
   reportPath: string;
   /** No network: `--offline`, or `--untrusted`. */
   noNetwork: boolean;
@@ -107,10 +120,13 @@ export interface TrivyArgsOptions {
 /** The argument list of a Trivy run; see the comment at the top of the file. */
 export function trivyArgs(options: TrivyArgsOptions): string[] {
   const version = parseTrivyVersion(options.version);
+  if (options.terraform && (options.noNetwork || options.untrusted)) {
+    throw new Error("trivyArgs: the Terraform scanner needs network and a trusted repository");
+  }
   const args = [
     "fs",
     "--scanners",
-    "misconfig,license",
+    options.scanner,
     "--format",
     "json",
     "--output",
@@ -124,10 +140,19 @@ export function trivyArgs(options: TrivyArgsOptions): string[] {
     "--skip-java-db-update",
     "--offline-scan",
   ];
-  if (options.noNetwork) {
-    // Renamed in 0.53; an unknown version is taken to be a current one.
-    args.push(version && !atLeast(version, 0, 53) ? "--skip-policy-update" : "--skip-check-update");
-    args.push("--misconfig-scanners", TRIVY_OFFLINE_MISCONFIG_SCANNERS.join(","));
+  if (options.scanner === "misconfig") {
+    const scanners: string[] = [...TRIVY_MISCONFIG_SCANNERS];
+    if (options.terraform) scanners.push("terraform");
+    // Ansible is a scanner since 0.69; only online and trusted, as it was
+    // not reviewed for network use.
+    if (!options.noNetwork && !options.untrusted && atLeast(version, 0, 69)) scanners.push("ansible");
+    args.push("--misconfig-scanners", scanners.join(","));
+    if (options.noNetwork) {
+      // `--skip-check-update` exists since 0.51 (`--skip-policy-update`
+      // remains a deprecated alias); an unknown version is taken to be a
+      // current one.
+      args.push(version && !atLeast(version, 0, 51) ? "--skip-policy-update" : "--skip-check-update");
+    }
   }
   if (options.untrusted) {
     if (!options.emptyConfigPath || !options.emptyIgnorePath) {
@@ -185,153 +210,182 @@ export function canonicalTrivyId(raw: unknown): string | undefined {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) ? value : undefined;
 }
 
-export interface TrivyCheckMapping {
-  /** Built-in rules that report the same weakness (any of them absorbs the result). */
-  builtin: readonly string[];
-  /** The CWE of those rules (they share one), given to the Trivy finding. */
-  cwe: string;
-}
-
 /**
- * Trivy checks that report what a built-in IaC rule reports. A Trivy result
- * of one of these checks that overlaps a hit of a listed rule in the same
- * file is folded into the built-in finding, which keeps its rule id and
- * fingerprint (see `mergeTrivyIntoBuiltin`). Every other Trivy result is a
- * finding of its own with CWE-16 (Configuration), so it never merges with an
- * unrelated built-in finding that happens to share a CWE.
- *
- * Only pairs that test the same condition are listed; for example KSV-0030
- * ("seccomp profile not set") is not k8s-seccomp-unconfined ("explicitly
- * unconfined"). `trivy.test.ts` checks that each rule exists and has the CWE.
+ * Trivy checks that test the same condition as a built-in IaC rule (a
+ * finding or a hotspot rule). A Trivy result of one of these checks whose
+ * lines overlap a hit of a listed rule in the same file is folded into that
+ * hit (see `mergeTrivyIntoBuiltin`); nothing else is ever merged. Pairs that
+ * only overlap in part are not listed: KSV-0030 ("seccomp profile not set")
+ * is not k8s-seccomp-unconfined ("explicitly unconfined"), KSV-0023 (any
+ * hostPath) is not k8s-hostpath-mount (host root or runtime socket), KSV-0050
+ * (manage RBAC resources) is not k8s-rbac-escalation-verbs, AWS-0016 (log
+ * validation) is not tf-cloudtrail-logging-disabled (logging or validation).
+ * `trivy.test.ts` checks that each listed rule exists.
  */
-export const TRIVY_BUILTIN_MAP: Readonly<Record<string, TrivyCheckMapping>> = {
+export const TRIVY_BUILTIN_MAP: Readonly<Record<string, readonly string[]>> = {
   // Dockerfile
-  "DS-0001": { builtin: ["dockerfile-latest-tag", "dockerfile-untagged-base-image"], cwe: "CWE-1104" },
-  "DS-0002": { builtin: ["dockerfile-no-user", "dockerfile-user-root"], cwe: "CWE-250" },
-  "DS-0004": { builtin: ["dockerfile-expose-ssh"], cwe: "CWE-284" },
-  "DS-0010": { builtin: ["dockerfile-sudo"], cwe: "CWE-250" },
-  "DS-0031": { builtin: ["dockerfile-secret-env"], cwe: "CWE-798" },
+  "DS-0001": ["dockerfile-latest-tag", "dockerfile-untagged-base-image"],
+  "DS-0002": ["dockerfile-no-user", "dockerfile-user-root"],
+  "DS-0004": ["dockerfile-expose-ssh"],
+  "DS-0010": ["dockerfile-sudo"],
+  "DS-0031": ["dockerfile-secret-env"],
   // Kubernetes
-  "KSV-0001": { builtin: ["k8s-allow-privilege-escalation"], cwe: "CWE-269" },
-  "KSV-0003": { builtin: ["k8s-capabilities-not-dropped"], cwe: "CWE-250" },
-  "KSV-0004": { builtin: ["k8s-capabilities-not-dropped"], cwe: "CWE-250" },
-  "KSV-0005": { builtin: ["k8s-cap-add-critical"], cwe: "CWE-250" },
-  "KSV-0006": { builtin: ["k8s-hostpath-mount"], cwe: "CWE-552" },
-  "KSV-0008": { builtin: ["k8s-host-network"], cwe: "CWE-250" },
-  "KSV-0009": { builtin: ["k8s-host-network"], cwe: "CWE-250" },
-  "KSV-0010": { builtin: ["k8s-host-network"], cwe: "CWE-250" },
-  "KSV-0011": { builtin: ["k8s-missing-resource-limits"], cwe: "CWE-770" },
-  "KSV-0012": { builtin: ["k8s-run-as-root"], cwe: "CWE-250" },
-  "KSV-0013": { builtin: ["k8s-image-latest-tag"], cwe: "CWE-1104" },
-  "KSV-0014": { builtin: ["k8s-readonly-rootfs-disabled"], cwe: "CWE-732" },
-  "KSV-0017": { builtin: ["k8s-privileged-container"], cwe: "CWE-250" },
-  "KSV-0018": { builtin: ["k8s-missing-resource-limits"], cwe: "CWE-770" },
-  "KSV-0022": { builtin: ["k8s-cap-add-elevated", "k8s-cap-add-critical"], cwe: "CWE-250" },
-  "KSV-0023": { builtin: ["k8s-hostpath-mount", "k8s-hostpath-sensitive-dir"], cwe: "CWE-552" },
-  "KSV-0026": { builtin: ["k8s-unsafe-sysctl"], cwe: "CWE-269" },
-  "KSV-0027": { builtin: ["k8s-proc-mount-unmasked"], cwe: "CWE-200" },
-  "KSV-0036": { builtin: ["k8s-automount-sa-token"], cwe: "CWE-269" },
-  "KSV-0041": { builtin: ["k8s-rbac-secrets-access"], cwe: "CWE-732" },
-  "KSV-0043": { builtin: ["k8s-rbac-escalation-verbs"], cwe: "CWE-269" },
-  "KSV-0044": { builtin: ["k8s-rbac-wildcard"], cwe: "CWE-732" },
-  "KSV-0045": { builtin: ["k8s-rbac-wildcard"], cwe: "CWE-732" },
-  "KSV-0046": { builtin: ["k8s-rbac-wildcard"], cwe: "CWE-732" },
-  "KSV-0050": { builtin: ["k8s-rbac-escalation-verbs"], cwe: "CWE-269" },
-  "KSV-0104": { builtin: ["k8s-seccomp-unconfined"], cwe: "CWE-693" },
-  "KSV-0105": { builtin: ["k8s-run-as-root"], cwe: "CWE-250" },
-  "KSV-0111": { builtin: ["k8s-rbac-cluster-admin-binding"], cwe: "CWE-269" },
-  "KSV-0112": { builtin: ["k8s-rbac-wildcard"], cwe: "CWE-732" },
-  "KSV-0113": { builtin: ["k8s-rbac-secrets-access"], cwe: "CWE-732" },
-  "KSV-0119": { builtin: ["k8s-cap-add-critical", "k8s-cap-add-elevated"], cwe: "CWE-250" },
-  "KSV-0120": { builtin: ["k8s-cap-add-critical", "k8s-cap-add-elevated"], cwe: "CWE-250" },
-  "KSV-0122": { builtin: ["k8s-rbac-anonymous-subject"], cwe: "CWE-306" },
-  "KSV-01011": { builtin: ["k8s-rbac-authenticated-subject"], cwe: "CWE-285" },
+  "KSV-0001": ["k8s-allow-privilege-escalation"],
+  "KSV-0003": ["k8s-capabilities-not-dropped"],
+  "KSV-0004": ["k8s-capabilities-not-dropped"],
+  "KSV-0005": ["k8s-cap-add-critical"],
+  "KSV-0006": ["k8s-hostpath-mount"],
+  "KSV-0008": ["k8s-host-network"],
+  "KSV-0009": ["k8s-host-network"],
+  "KSV-0010": ["k8s-host-network"],
+  "KSV-0011": ["k8s-missing-resource-limits"],
+  "KSV-0012": ["k8s-run-as-root"],
+  "KSV-0013": ["k8s-image-latest-tag"],
+  "KSV-0014": ["k8s-readonly-rootfs-disabled"],
+  "KSV-0017": ["k8s-privileged-container"],
+  "KSV-0018": ["k8s-missing-resource-limits"],
+  "KSV-0022": ["k8s-cap-add-elevated", "k8s-cap-add-critical"],
+  "KSV-0026": ["k8s-unsafe-sysctl"],
+  "KSV-0027": ["k8s-proc-mount-unmasked"],
+  "KSV-0036": ["k8s-automount-sa-token"],
+  "KSV-0041": ["k8s-rbac-secrets-access"],
+  "KSV-0043": ["k8s-rbac-escalation-verbs"],
+  "KSV-0044": ["k8s-rbac-wildcard"],
+  "KSV-0045": ["k8s-rbac-wildcard"],
+  "KSV-0046": ["k8s-rbac-wildcard"],
+  "KSV-0104": ["k8s-seccomp-unconfined"],
+  "KSV-0105": ["k8s-run-as-root"],
+  "KSV-0111": ["k8s-rbac-cluster-admin-binding"],
+  "KSV-0112": ["k8s-rbac-wildcard"],
+  "KSV-0113": ["k8s-rbac-secrets-access"],
+  "KSV-0119": ["k8s-cap-add-critical", "k8s-cap-add-elevated"],
+  "KSV-0120": ["k8s-cap-add-critical", "k8s-cap-add-elevated"],
+  "KSV-0122": ["k8s-rbac-anonymous-subject"],
+  "KSV-01011": ["k8s-rbac-authenticated-subject"],
   // Terraform: AWS
-  "AWS-0012": { builtin: ["tf-cloudfront-allow-http"], cwe: "CWE-319" },
-  "AWS-0013": { builtin: ["tf-cloudfront-outdated-tls"], cwe: "CWE-326" },
-  "AWS-0016": { builtin: ["tf-cloudtrail-logging-disabled"], cwe: "CWE-778" },
-  "AWS-0028": { builtin: ["tf-ec2-imdsv1"], cwe: "CWE-918" },
-  "AWS-0047": { builtin: ["tf-lb-outdated-ssl-policy"], cwe: "CWE-326" },
-  "AWS-0054": { builtin: ["tf-lb-http-listener"], cwe: "CWE-319" },
-  "AWS-0057": {
-    builtin: ["tf-iam-wildcard", "tf-iam-wildcard-with-deny", "tf-iam-service-wildcard"],
-    cwe: "CWE-732",
-  },
-  "AWS-0065": { builtin: ["tf-kms-rotation-disabled", "tf-kms-rotation-not-enabled"], cwe: "CWE-320" },
-  "AWS-0086": { builtin: ["tf-s3-public-access-block-disabled"], cwe: "CWE-732" },
-  "AWS-0087": { builtin: ["tf-s3-public-access-block-disabled"], cwe: "CWE-732" },
-  "AWS-0091": { builtin: ["tf-s3-public-access-block-disabled"], cwe: "CWE-732" },
-  "AWS-0092": { builtin: ["tf-public-s3-acl"], cwe: "CWE-732" },
-  "AWS-0093": { builtin: ["tf-s3-public-access-block-disabled"], cwe: "CWE-732" },
-  "AWS-0107": { builtin: ["tf-sg-open-ssh", "tf-sg-admin-port-open"], cwe: "CWE-284" },
-  "AWS-0130": { builtin: ["tf-ec2-imdsv1"], cwe: "CWE-918" },
-  "AWS-0180": { builtin: ["tf-rds-publicly-accessible"], cwe: "CWE-668" },
+  "AWS-0012": ["tf-cloudfront-allow-http"],
+  "AWS-0013": ["tf-cloudfront-outdated-tls"],
+  "AWS-0028": ["tf-ec2-imdsv1"],
+  "AWS-0047": ["tf-lb-outdated-ssl-policy"],
+  "AWS-0054": ["tf-lb-http-listener"],
+  "AWS-0057": ["tf-iam-wildcard", "tf-iam-wildcard-with-deny", "tf-iam-service-wildcard"],
+  "AWS-0065": ["tf-kms-rotation-disabled", "tf-kms-rotation-not-enabled"],
+  "AWS-0086": ["tf-s3-public-access-block-disabled"],
+  "AWS-0087": ["tf-s3-public-access-block-disabled"],
+  "AWS-0091": ["tf-s3-public-access-block-disabled"],
+  "AWS-0092": ["tf-public-s3-acl"],
+  "AWS-0093": ["tf-s3-public-access-block-disabled"],
+  "AWS-0107": ["tf-sg-open-ssh", "tf-sg-admin-port-open"],
+  "AWS-0130": ["tf-ec2-imdsv1"],
+  "AWS-0180": ["tf-rds-publicly-accessible"],
   // Terraform: Azure
-  "AZU-0007": { builtin: ["tf-azure-storage-public-access"], cwe: "CWE-732" },
-  "AZU-0008": { builtin: ["tf-azure-https-only-disabled"], cwe: "CWE-319" },
-  "AZU-0011": { builtin: ["tf-outdated-tls-version"], cwe: "CWE-326" },
-  "AZU-0012": { builtin: ["tf-azure-network-default-allow"], cwe: "CWE-284" },
+  "AZU-0007": ["tf-azure-storage-public-access"],
+  "AZU-0008": ["tf-azure-https-only-disabled"],
+  "AZU-0011": ["tf-outdated-tls-version"],
+  "AZU-0012": ["tf-azure-network-default-allow"],
   // Terraform: Google Cloud
-  "GCP-0001": { builtin: ["tf-gcp-public-bucket-acl", "tf-gcp-public-member"], cwe: "CWE-732" },
-  "GCP-0015": { builtin: ["tf-db-ssl-not-required"], cwe: "CWE-319" },
+  "GCP-0001": ["tf-gcp-public-bucket-acl", "tf-gcp-public-member"],
+  "GCP-0015": ["tf-db-ssl-not-required"],
 };
 
-/** CWE of a Trivy check that no built-in rule maps to: CWE-16, Configuration. */
+/** CWE of every Trivy finding of its own: CWE-16, Configuration. */
 export const TRIVY_DEFAULT_CWE = "CWE-16";
 
 /** Rule id prefix of Trivy findings (`trivy:KSV-0017`). */
 export const TRIVY_RULE_PREFIX = "trivy:";
 
+/** Built-in rules a Trivy rule id (`trivy:KSV-0017`) may fold into. */
+export function trivyPartnerRules(ruleId: string): readonly string[] {
+  const id = ruleId.startsWith(TRIVY_RULE_PREFIX) ? ruleId.slice(TRIVY_RULE_PREFIX.length) : ruleId;
+  return Object.prototype.hasOwnProperty.call(TRIVY_BUILTIN_MAP, id) ? (TRIVY_BUILTIN_MAP[id] as readonly string[]) : [];
+}
+
 /**
- * Fold Trivy findings of mapped checks into the built-in findings they
- * duplicate: same file, overlapping lines and a rule listed for the check.
- * The built-in finding keeps its rule id, fingerprint, location and
- * evidence; it takes the higher severity and confidence and lists both
- * engines (and rules). Trivy findings that found no partner are returned
- * unchanged in `remaining`.
+ * True for a Trivy result without a line of its own in the reported file: a
+ * check about the file as a whole (Trivy gave no line), a file inside an
+ * archive, a remote module placed at its call. Such a result never folds.
+ */
+export function isUnplacedTrivyFinding(finding: Finding): boolean {
+  return (finding.provenance as { unplaced?: unknown }).unplaced === true;
+}
+
+function rulesOf(finding: Finding): string[] {
+  const rules = (finding.provenance as { rules?: unknown }).rules;
+  if (Array.isArray(rules) && rules.length > 0) {
+    return rules.filter((rule): rule is string => typeof rule === "string");
+  }
+  return [finding.provenance.rule ?? finding.ruleId];
+}
+
+const SEVERITY_RANK: Record<Severity, number> = { info: 1, low: 2, medium: 3, high: 4, critical: 5 };
+
+/**
+ * Record Trivy result `trivy` on built-in hit `target`. Everything that
+ * identifies the hit stays: rule id, fingerprint, kind, location, evidence,
+ * status, confidence and the merges already made. Only the severity can rise
+ * (to Trivy's), `trivy` is added to `provenance.engines` and the Trivy rule
+ * id to `provenance.rules`.
+ */
+function attachTrivy(target: Finding, trivy: Finding): Finding {
+  const engines = [
+    ...new Set([target.provenance.engine, ...(target.provenance.engines ?? []), "trivy"]),
+  ];
+  const rules = [...new Set([...rulesOf(target), trivy.ruleId])].slice(0, 100);
+  return {
+    ...target,
+    severity: SEVERITY_RANK[trivy.severity] > SEVERITY_RANK[target.severity] ? trivy.severity : target.severity,
+    provenance: { ...target.provenance, engines, rules },
+  };
+}
+
+/**
+ * Fold Trivy results into the built-in hits the map pairs them with, after
+ * every other merge of the scan: same file, a rule listed for the check, and
+ * overlapping lines. A result without a line of its own (about the whole
+ * file) never folds. Findings are tried before hotspots, each in order; a hit
+ * can take several Trivy results. Inline-suppressed hits take nothing.
+ * Results without a partner are returned unchanged in `remaining`: they stay
+ * findings of their own (`trivy:<ID>`, CWE-16) and are never merged with
+ * anything else.
  */
 export function mergeTrivyIntoBuiltin(
-  builtin: readonly Finding[],
+  findings: readonly Finding[],
+  hotspots: readonly Finding[],
   trivy: readonly Finding[],
-): { builtin: Finding[]; remaining: Finding[]; merged: number } {
-  const result = [...builtin];
-  const byFile = new Map<string, number[]>();
-  result.forEach((finding, index) => {
-    if (finding.kind !== "finding" || finding.status === "suppressed") return;
-    if (finding.provenance.engine !== "builtin-rules") return;
-    const list = byFile.get(finding.file);
-    if (list) list.push(index);
-    else byFile.set(finding.file, [index]);
-  });
+): { findings: Finding[]; hotspots: Finding[]; remaining: Finding[]; merged: number } {
+  const lists = [[...findings], [...hotspots]];
+  const byFile = new Map<string, Array<[number, number]>>();
+  lists.forEach((list, which) =>
+    list.forEach((finding, index) => {
+      if (finding.status === "suppressed" || finding.provenance.engine === "trivy") return;
+      const entry = byFile.get(finding.file);
+      if (entry) entry.push([which, index]);
+      else byFile.set(finding.file, [[which, index]]);
+    }),
+  );
   const remaining: Finding[] = [];
   let merged = 0;
   for (const finding of trivy) {
-    const id = finding.ruleId.startsWith(TRIVY_RULE_PREFIX)
-      ? finding.ruleId.slice(TRIVY_RULE_PREFIX.length)
-      : finding.ruleId;
-    const mapping = Object.prototype.hasOwnProperty.call(TRIVY_BUILTIN_MAP, id)
-      ? TRIVY_BUILTIN_MAP[id]
-      : undefined;
-    const candidates = mapping ? byFile.get(finding.file) : undefined;
-    let target = -1;
-    if (mapping && candidates) {
-      for (const index of candidates) {
-        const existing = result[index] as Finding;
-        if (!mapping.builtin.includes(existing.ruleId)) continue;
-        if (existing.startLine <= finding.endLine && finding.startLine <= existing.endLine) {
-          target = index;
-          break;
-        }
+    const partners = isUnplacedTrivyFinding(finding) ? [] : trivyPartnerRules(finding.ruleId);
+    const candidates = partners.length > 0 ? byFile.get(finding.file) : undefined;
+    let target: [number, number] | undefined;
+    for (const [which, index] of candidates ?? []) {
+      const existing = lists[which]?.[index] as Finding;
+      if (!partners.includes(existing.ruleId)) continue;
+      if (existing.startLine <= finding.endLine && finding.startLine <= existing.endLine) {
+        target = [which, index];
+        break;
       }
     }
-    if (target < 0) {
+    if (!target) {
       remaining.push(finding);
       continue;
     }
-    result[target] = absorbInto(result[target] as Finding, finding);
+    const list = lists[target[0]] as Finding[];
+    list[target[1]] = attachTrivy(list[target[1]] as Finding, finding);
     merged += 1;
   }
-  return { builtin: result, remaining, merged };
+  return { findings: lists[0] as Finding[], hotspots: lists[1] as Finding[], remaining, merged };
 }
 
 // ---------------------------------------------------------------------------
@@ -350,8 +404,8 @@ export interface ExternalLicenseRecord {
   package?: string;
   /**
    * Package version. Trivy's license results carry none: it is read from the
-   * lockfile (or the package's own package.json) when exactly one version of
-   * the package is pinned there, else absent.
+   * lockfile Trivy named when exactly one version of the package is pinned
+   * there, else absent (never from installed packages in node_modules).
    */
   version?: string;
   /** License strings as reported (SPDX ids or expressions, or `CUSTOM LICENSE: ...`), cleaned and capped. */
@@ -464,21 +518,6 @@ export function trivyReference(value: unknown): string | undefined {
 
 const ARCHIVE_TARGET = /^(.+?\.(?:tgz|tar\.gz|tar|zip)):(.+)$/i;
 
-function countLines(abs: string): number | undefined {
-  try {
-    const stat = fs.statSync(abs);
-    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return undefined;
-    const buffer = fs.readFileSync(abs);
-    let lines = 1;
-    for (let index = 0; index < buffer.length; index += 1) {
-      if (buffer[index] === 0x0a && index < buffer.length - 1) lines += 1;
-    }
-    return lines;
-  } catch {
-    return undefined;
-  }
-}
-
 /** A regular file inside the root, by a path Trivy reported; undefined otherwise. */
 function fileInside(root: string, reported: string): { abs: string; rel: string } | "outside" | undefined {
   let abs: string;
@@ -546,7 +585,6 @@ export function parseTrivyReport(
   }
 
   const seen = new Set<string>();
-  const lineCounts = new Map<string, number | undefined>();
   const licenseIndex = new Map<string, ExternalLicenseRecord>();
   const versionLookup = new VersionLookup(options.root);
   let findingLimitWarned = false;
@@ -574,7 +612,7 @@ export function parseTrivyReport(
             continue;
           }
           try {
-            const finding = misconfigurationFinding(entry, target, options, lineCounts, drop);
+            const finding = misconfigurationFinding(entry, target, options, drop);
             if (!finding) continue;
             const key = `${finding.ruleId}\u0000${finding.file}\u0000${finding.startLine}\u0000${finding.endLine}`;
             if (seen.has(key)) {
@@ -636,7 +674,6 @@ export function parseTrivyReport(
     entry: TrivyMisconfiguration,
     target: string,
     context: { root: string; version?: string },
-    counts: Map<string, number | undefined>,
     count: (reason: string) => void,
   ): Finding | undefined {
     if (!entry || typeof entry !== "object") {
@@ -706,18 +743,16 @@ export function parseTrivyReport(
 
     const lineWarnings: string[] = [];
     let range: { startLine: number; endLine: number };
+    // No line of Trivy's own in this file: never folded into a built-in hit.
+    let unplaced = !fromCause;
     if (fromCause) {
       const hasStart = entry.CauseMetadata?.StartLine !== undefined && entry.CauseMetadata?.StartLine !== null;
       range = safeLineRange(entry.CauseMetadata?.StartLine, entry.CauseMetadata?.EndLine, (field, value) =>
         lineWarnings.push(`${field} ${String(value).slice(0, 40)}`),
       );
-      if (!hasStart) {
-        // A check about the file as a whole (no USER instruction): the
-        // finding covers the file, so it overlaps a built-in hit anywhere.
-        if (!counts.has(location.abs)) counts.set(location.abs, countLines(location.abs));
-        const total = counts.get(location.abs);
-        range = { startLine: 1, endLine: total ?? 1 };
-      }
+      // A check about the file as a whole (no USER instruction) has no
+      // line: it is reported on line 1 and never folds into a built-in hit.
+      if (!hasStart) unplaced = true;
     } else {
       const start = startLine ?? 1;
       range = { startLine: start, endLine: endLine !== undefined && endLine >= start ? endLine : start };
@@ -728,8 +763,7 @@ export function parseTrivyReport(
       );
     }
 
-    const mapping = Object.prototype.hasOwnProperty.call(TRIVY_BUILTIN_MAP, id) ? TRIVY_BUILTIN_MAP[id] : undefined;
-    const cwe = mapping?.cwe ?? TRIVY_DEFAULT_CWE;
+    const cwe = TRIVY_DEFAULT_CWE;
     const title = cleanText(entry.Title, 200) || id;
     const message = redactText(cleanText(entry.Message, 500) || cleanText(entry.Description, 500) || title);
     const reference = trivyReference(entry.PrimaryURL);
@@ -753,6 +787,7 @@ export function parseTrivyReport(
         engine: "trivy",
         rule: cleanText(rawId, 64) || id,
         ...(context.version ? { version: context.version } : {}),
+        ...(unplaced ? { unplaced: true } : {}),
       },
     });
   }
@@ -777,6 +812,9 @@ class VersionLookup {
   }
 
   private read(file: string): Map<string, Set<string>> | undefined {
+    // Installed packages (node_modules) are not read: reading them is the
+    // license model's `--license-from-installed` decision.
+    if (file.split("/").includes("node_modules")) return undefined;
     const located = fileInside(this.root, file);
     if (!located || located === "outside") return undefined;
     try {
@@ -791,14 +829,6 @@ class VersionLookup {
           index.set(key, set);
         }
       };
-      if (path.posix.basename(located.rel) === "package.json") {
-        // An installed package (node_modules/<name>/package.json).
-        const manifest = JSON.parse(content) as { name?: unknown; version?: unknown };
-        if (typeof manifest.name === "string" && typeof manifest.version === "string") {
-          add(manifest.name, manifest.version);
-        }
-        return index;
-      }
       const parsed = parseLockfile(located.rel, content, { root: this.root });
       for (const pkg of parsed.packages) {
         if (pkg.file !== located.rel) continue;
@@ -897,23 +927,41 @@ export function filesWithTrivyIgnore(
 // Running Trivy
 // ---------------------------------------------------------------------------
 
+/** Outcome of one of the two Trivy runs. */
+export interface TrivyRunPart {
+  /** True when this run finished and its report was read. */
+  ok: boolean;
+  outcome: ExternalRunOutcome;
+  /** The arguments of the run (private paths replaced by placeholders). */
+  args: string[];
+  /** Why the run gave no results, when `ok` is false. */
+  error?: string;
+}
+
 export interface TrivyResult {
   findings: Finding[];
   licenses: ExternalLicenseRecord[];
   warnings: string[];
+  /** The misconfiguration run: its outcome decides the engine's status. */
   outcome: ExternalRunOutcome;
-  /** True when Trivy ran and its report was read. */
+  /** True when the misconfiguration run worked (its findings are complete). */
   ok: boolean;
+  /** The license run; a failure loses only the license records. */
+  license: TrivyRunPart;
+  misconfig: TrivyRunPart;
   /** Config files Trivy reported on. */
   configFiles: number;
-  /** The arguments Trivy was run with (the report path replaced by `<report>`). */
+  /** The arguments of the misconfiguration run (the report path replaced by `<report>`). */
   args: string[];
 }
 
+const EMPTY_OUTCOME: ExternalRunOutcome = { exitCode: -1, timedOut: false, truncated: false, stdout: "", stderr: "" };
+
 /**
- * Run `trivy fs` over the audit root for misconfigurations and licenses and
- * convert its report. A failing, slow or missing tool never fails the scan:
- * `ok` is false and a warning says why.
+ * Run `trivy fs` over the audit root twice, once for misconfigurations and
+ * once for licenses, and convert the reports. A failing, slow or missing
+ * tool never fails the scan: `ok` is false (or `license.ok`) and a warning
+ * says why. The license run cannot cost the misconfiguration results.
  */
 export async function runTrivy(options: {
   root: string;
@@ -923,27 +971,96 @@ export async function runTrivy(options: {
   offline?: boolean;
   /** Do not read the repository's Trivy configuration; no network. */
   untrusted?: boolean;
+  /** Also run Trivy's Terraform scanner (online, trusted scans only). */
+  terraform?: boolean;
+  /** Time limit of each run. */
   timeoutMs?: number;
   maxOutputBytes?: number;
 }): Promise<TrivyResult> {
   const warnings: string[] = [];
   const untrusted = options.untrusted === true;
   const noNetwork = options.offline === true || untrusted;
+  const failedPart = (error: string): TrivyRunPart => ({ ok: false, outcome: EMPTY_OUTCOME, args: [], error });
   let realRoot: string;
   try {
     realRoot = validateAuditRoot(options.root, { allowSensitive: true }).root;
   } catch (error) {
+    const message = `trivy was not run: ${error instanceof Error ? error.message : String(error)}`;
     return {
       findings: [],
       licenses: [],
-      warnings: [`trivy was not run: ${error instanceof Error ? error.message : String(error)}`],
-      outcome: { exitCode: -1, timedOut: false, truncated: false, stdout: "", stderr: "" },
+      warnings: [message],
+      outcome: EMPTY_OUTCOME,
       ok: false,
+      license: failedPart(message),
+      misconfig: failedPart(message),
+      configFiles: 0,
+      args: [],
+    };
+  }
+  if (options.terraform && noNetwork) {
+    const message = "trivy was not run: its Terraform scanner needs network and a trusted repository (not with --offline or --untrusted)";
+    return {
+      findings: [],
+      licenses: [],
+      warnings: [message],
+      outcome: EMPTY_OUTCOME,
+      ok: false,
+      license: failedPart(message),
+      misconfig: failedPart(message),
       configFiles: 0,
       args: [],
     };
   }
 
+  const misconfig = await runTrivyOnce({ ...options, scanner: "misconfig", root: realRoot, untrusted, noNetwork });
+  const license = await runTrivyOnce({ ...options, scanner: "license", root: realRoot, untrusted, noNetwork });
+  let findings: Finding[] = [];
+  let licenses: ExternalLicenseRecord[] = [];
+  let configFiles = 0;
+  if (misconfig.part.ok) {
+    const parsed = parseTrivyReport(misconfig.document, {
+      root: realRoot,
+      ...(options.version ? { version: options.version } : {}),
+    });
+    findings = parsed.findings;
+    configFiles = parsed.configFiles;
+    for (const warning of parsed.warnings) warnings.push(warning);
+  } else {
+    warnings.push(`${misconfig.part.error ?? "trivy failed"}; its misconfiguration results were not used`);
+  }
+  if (license.part.ok) {
+    const parsed = parseTrivyReport(license.document, { root: realRoot });
+    licenses = parsed.licenses;
+    for (const warning of parsed.warnings) if (!warnings.includes(warning)) warnings.push(warning);
+  } else {
+    warnings.push(`${license.part.error ?? "trivy failed"} in the license scan; no license results were used`);
+  }
+  return {
+    findings,
+    licenses,
+    warnings,
+    outcome: misconfig.part.outcome,
+    ok: misconfig.part.ok,
+    license: license.part,
+    misconfig: misconfig.part,
+    configFiles,
+    args: misconfig.part.args,
+  };
+}
+
+/** One `trivy fs` run with one scanner; returns the parsed report document. */
+async function runTrivyOnce(options: {
+  root: string;
+  toolPath: string;
+  version?: string;
+  scanner: TrivyScanner;
+  untrusted: boolean;
+  noNetwork: boolean;
+  terraform?: boolean;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+}): Promise<{ part: TrivyRunPart; document?: unknown }> {
   // A private directory (mode 0700) for the report and the empty
   // configuration files; swept by a later run if this one is killed.
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-trivy-"));
@@ -952,101 +1069,76 @@ export async function runTrivy(options: {
   const emptyIgnorePath = path.join(workDir, "trivyignore");
   const registration = registerCleanup([workDir]);
   let released = false;
-  const cleanup = {
-    track: registration.track,
-    release: (): void => {
-      if (released) return;
-      released = true;
-      registration.release();
-    },
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    registration.release();
   };
-  let args: string[];
-  let result: Awaited<ReturnType<typeof runTool>>;
   try {
-    if (untrusted) {
+    if (options.untrusted) {
       fs.writeFileSync(emptyConfigPath, "{}\n", { mode: 0o600 });
       fs.writeFileSync(emptyIgnorePath, "", { mode: 0o600 });
     }
-    args = trivyArgs({
-      root: realRoot,
+    const args = trivyArgs({
+      root: options.root,
+      scanner: options.scanner,
       reportPath,
-      noNetwork,
-      untrusted,
-      ...(untrusted ? { emptyConfigPath, emptyIgnorePath } : {}),
+      noNetwork: options.noNetwork,
+      untrusted: options.untrusted,
+      ...(options.terraform ? { terraform: true } : {}),
+      ...(options.untrusted ? { emptyConfigPath, emptyIgnorePath } : {}),
       ...(options.version ? { version: options.version } : {}),
     });
-    result = await runTool(options.toolPath, args, {
+    const shownArgs = args.map((arg) =>
+      arg === reportPath
+        ? "<report>"
+        : arg === emptyConfigPath
+          ? "<empty-config>"
+          : arg === emptyIgnorePath
+            ? "<empty-ignorefile>"
+            : arg,
+    );
+    const result = await runTool(options.toolPath, args, {
       // The repository's trivy.yaml and .trivyignore are read from the
       // working directory: the root normally, a private directory with
       // --untrusted (where --config and --ignorefile name empty files too).
-      cwd: untrusted ? workDir : realRoot,
+      cwd: options.untrusted ? workDir : options.root,
       timeoutMs: options.timeoutMs ?? TRIVY_TIMEOUT_MS,
       maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024,
-      env: trivyEnv(noNetwork),
-      onSpawn: cleanup.track,
+      env: trivyEnv(options.noNetwork),
+      onSpawn: registration.track,
     });
-  } catch (error) {
-    cleanup.release();
-    throw error;
-  }
-  const shownArgs = args.map((arg) =>
-    arg === reportPath ? "<report>" : arg === emptyConfigPath ? "<empty-config>" : arg === emptyIgnorePath ? "<empty-ignorefile>" : arg,
-  );
-  const outcome: ExternalRunOutcome = {
-    exitCode: result.exitCode,
-    timedOut: result.timedOut,
-    truncated: result.truncated,
-    stdout: result.stdout,
-    stderr: result.stderr,
-  };
-  const fail = (message: string): TrivyResult => {
-    cleanup.release();
-    warnings.push(message);
-    return { findings: [], licenses: [], warnings, outcome, ok: false, configFiles: 0, args: shownArgs };
-  };
-
-  if (result.timedOut) return fail("trivy timed out; its results were not used");
-  if (result.exitCode !== 0) {
-    const detail = redactText(cleanText(lastLines(result.stderr), 300));
-    return fail(
-      `trivy exited with code ${result.exitCode}; its results were not used${detail ? ` (${detail})` : ""}`,
-    );
-  }
-
-  let document: unknown;
-  try {
-    const stat = fs.lstatSync(reportPath);
-    if (!stat.isFile()) return fail("trivy did not write a regular report file; its results were not used");
-    if (stat.size > MAX_REPORT_BYTES) {
-      return fail(`trivy report is larger than ${MAX_REPORT_BYTES / (1024 * 1024)} MiB; its results were not used`);
+    const outcome: ExternalRunOutcome = {
+      exitCode: result.exitCode,
+      timedOut: result.timedOut,
+      truncated: result.truncated,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
+    const fail = (error: string): { part: TrivyRunPart } => ({ part: { ok: false, outcome, args: shownArgs, error } });
+    if (result.timedOut) return fail("trivy timed out");
+    if (result.exitCode !== 0) {
+      const detail = redactText(cleanText(lastLines(result.stderr), 300));
+      return fail(`trivy exited with code ${result.exitCode}${detail ? ` (${detail})` : ""}`);
     }
-    document = JSON.parse(fs.readFileSync(reportPath, "utf8"));
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return fail(
-      code === "ENOENT"
-        ? "trivy wrote no report; its results were not used"
-        : `trivy report could not be parsed: ${cleanText(error instanceof Error ? error.message : String(error), 200)}`,
-    );
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(reportPath);
+    } catch {
+      return fail("trivy wrote no report");
+    }
+    if (!stat.isFile()) return fail("trivy did not write a regular report file");
+    if (stat.size > MAX_REPORT_BYTES) return fail(`trivy report is larger than ${MAX_REPORT_BYTES / (1024 * 1024)} MiB`);
+    try {
+      const document = JSON.parse(fs.readFileSync(reportPath, "utf8")) as unknown;
+      return { part: { ok: true, outcome, args: shownArgs }, document };
+    } catch (error) {
+      return fail(`trivy report could not be parsed: ${cleanText(error instanceof Error ? error.message : String(error), 200)}`);
+    }
   } finally {
     // Removes the report and the empty configuration files.
-    cleanup.release();
+    release();
   }
-
-  const parsed = parseTrivyReport(document, {
-    root: realRoot,
-    ...(options.version ? { version: options.version } : {}),
-  });
-  for (const warning of parsed.warnings) warnings.push(warning);
-  return {
-    findings: parsed.findings,
-    licenses: parsed.licenses,
-    warnings,
-    outcome,
-    ok: true,
-    configFiles: parsed.configFiles,
-    args: shownArgs,
-  };
 }
 
 function lastLines(text: string): string {

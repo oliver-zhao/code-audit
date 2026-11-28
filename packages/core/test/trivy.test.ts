@@ -5,10 +5,11 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   TRIVY_BUILTIN_MAP,
   TRIVY_DEFAULT_CWE,
-  TRIVY_OFFLINE_MISCONFIG_SCANNERS,
+  TRIVY_MISCONFIG_SCANNERS,
   canonicalTrivyId,
   cleanText,
   filesWithTrivyIgnore,
+  findTool,
   mergeTrivyIntoBuiltin,
   parseTrivyReport,
   parseTrivyVersion,
@@ -113,11 +114,21 @@ const BOOLEAN_FLAGS = [
 function fakeTrivy(
   name: string,
   report: string | undefined,
-  options: { version?: string; exitCode?: number; sleepMs?: number; flags?: string[] } = {},
+  options: {
+    version?: string;
+    exitCode?: number;
+    /** Exit code of the license run only. */
+    licenseExitCode?: number;
+    /** Report of the license run (default: `report`). */
+    licenseReport?: string;
+    sleepMs?: number;
+    flags?: string[];
+  } = {},
 ): { dir: string; exe: string; calls: () => Array<{ argv: string[]; cwd: string; env: Record<string, string> }> } {
   const dir = path.join(temp, name);
   fs.mkdirSync(dir, { recursive: true });
   if (report) fs.copyFileSync(report, path.join(dir, "report.json"));
+  if (options.licenseReport) fs.copyFileSync(options.licenseReport, path.join(dir, "report-license.json"));
   const valueFlags = VALUE_FLAGS;
   const booleanFlags = options.flags ?? BOOLEAN_FLAGS;
   // Works whether Node loads the file as CommonJS or as an ES module.
@@ -132,19 +143,23 @@ function fakeTrivy(
     `const valueFlags = ${JSON.stringify(valueFlags)};`,
     `const booleanFlags = ${JSON.stringify(booleanFlags)};`,
     "if (args[0] !== 'fs') { process.stderr.write('unknown command'); process.exit(1); }",
-    "let output;",
+    "let output; let scanner;",
     "for (let i = 1; i < args.length; i++) {",
     "  const a = args[i];",
     "  if (!a.startsWith('-')) continue;",
-    "  if (valueFlags.includes(a)) { if (a === '--output') output = args[i + 1]; i++; continue; }",
+    "  if (valueFlags.includes(a)) { if (a === '--output') output = args[i + 1]; if (a === '--scanners') scanner = args[i + 1]; i++; continue; }",
     "  if (booleanFlags.includes(a)) continue;",
     "  process.stderr.write('Error: unknown flag: ' + a + '\\n'); process.exit(1);",
     "}",
     `const sleep = ${options.sleepMs ?? 0};`,
+    "if (scanner !== 'misconfig' && scanner !== 'license') { process.stderr.write('bad scanners ' + scanner); process.exit(1); }",
     "const finish = () => {",
-    "  const report = path.join(__dirname, 'report.json');",
+    "  const own = path.join(__dirname, 'report-' + scanner + '.json');",
+    "  const report = fs.existsSync(own) ? own : path.join(__dirname, 'report.json');",
+    `  const code = scanner === 'license' ? ${options.licenseExitCode ?? options.exitCode ?? 0} : ${options.exitCode ?? 0};`,
+    "  if (code !== 0) { process.stderr.write('FATAL ' + scanner + ' scan error\\n'); process.exit(code); }",
     "  if (output && fs.existsSync(report)) fs.copyFileSync(report, output);",
-    `  process.exit(${options.exitCode ?? 0});`,
+    "  process.exit(0);",
     "};",
     "if (sleep > 0) setTimeout(finish, sleep); else finish();",
     "})();",
@@ -194,18 +209,24 @@ describe("trivy check ids", () => {
     expect(canonicalTrivyId("KSV\n017")).toBeUndefined();
   });
 
-  it("maps only to built-in IaC rules that exist and share the CWE", () => {
+  it("maps only to built-in IaC rules (findings or hotspots) that exist", () => {
     const rules = new Map(loadRules(RULES_DIR).rules.map((rule) => [rule.id, rule]));
-    for (const [id, mapping] of Object.entries(TRIVY_BUILTIN_MAP)) {
+    let hotspotPartners = 0;
+    for (const [id, partners] of Object.entries(TRIVY_BUILTIN_MAP)) {
       expect(canonicalTrivyId(id), id).toBe(id);
-      expect(mapping.builtin.length, id).toBeGreaterThan(0);
-      for (const ruleId of mapping.builtin) {
+      expect(partners.length, id).toBeGreaterThan(0);
+      for (const ruleId of partners) {
         const rule = rules.get(ruleId);
         expect(rule, `${id} -> ${ruleId}`).toBeDefined();
-        expect(rule?.cwe, `${id} -> ${ruleId}`).toBe(mapping.cwe);
+        expect(ruleId.startsWith("dockerfile-") || ruleId.startsWith("k8s-") || ruleId.startsWith("tf-"), ruleId).toBe(true);
+        if (rule?.kind === "hotspot") hotspotPartners += 1;
       }
     }
-    expect(TRIVY_BUILTIN_MAP["KSV-0017"]?.builtin).toContain("k8s-privileged-container");
+    // Hotspot rules are partners too (they absorb the result and stay hotspots).
+    expect(hotspotPartners).toBeGreaterThan(0);
+    expect(TRIVY_BUILTIN_MAP["KSV-0017"]).toContain("k8s-privileged-container");
+    // Pairs that test a different condition are not mapped.
+    for (const weak of ["KSV-0050", "KSV-0023", "AWS-0016", "KSV-0030"]) expect(TRIVY_BUILTIN_MAP[weak], weak).toBeUndefined();
     expect(TRIVY_DEFAULT_CWE).toBe("CWE-16");
   });
 });
@@ -213,10 +234,10 @@ describe("trivy check ids", () => {
 describe("trivy arguments", () => {
   const base = { root: "/abs/root", reportPath: "/tmp/x/report.json" };
 
-  it("scans for misconfigurations and licenses only, writing JSON to a file", () => {
-    const args = trivyArgs({ ...base, noNetwork: false, untrusted: false, version: "Version: 0.67.2" });
+  it("scans for misconfigurations or licenses only, writing JSON to a file", () => {
+    const args = trivyArgs({ ...base, scanner: "misconfig", noNetwork: false, untrusted: false, version: "Version: 0.67.2" });
     expect(args[0]).toBe("fs");
-    expect(args[args.indexOf("--scanners") + 1]).toBe("misconfig,license");
+    expect(args[args.indexOf("--scanners") + 1]).toBe("misconfig");
     expect(args[args.indexOf("--format") + 1]).toBe("json");
     expect(args[args.indexOf("--output") + 1]).toBe(base.reportPath);
     expect(args[args.indexOf("--exit-code") + 1]).toBe("0");
@@ -226,16 +247,32 @@ describe("trivy arguments", () => {
     expect(args.join(" ")).not.toMatch(/vuln|secret/);
     // Online and trusted: Trivy may update its checks bundle.
     expect(args).not.toContain("--skip-check-update");
-    expect(args).not.toContain("--misconfig-scanners");
+    // Terraform is off in every mode unless asked for.
+    expect(args[args.indexOf("--misconfig-scanners") + 1]?.split(",")).toEqual([...TRIVY_MISCONFIG_SCANNERS]);
     expect(args).not.toContain("--config");
     expect(args[args.length - 1]).toBe(base.root);
+    const license = trivyArgs({ ...base, scanner: "license", noNetwork: true, untrusted: false, version: "Version: 0.67.2" });
+    expect(license[license.indexOf("--scanners") + 1]).toBe("license");
+    expect(license).not.toContain("--misconfig-scanners");
+    expect(license).not.toContain("--skip-check-update");
+  });
+
+  it("adds the Terraform scanner only on request, never without network", () => {
+    const on = trivyArgs({ ...base, scanner: "misconfig", noNetwork: false, untrusted: false, terraform: true });
+    expect(on[on.indexOf("--misconfig-scanners") + 1]?.split(",")).toContain("terraform");
+    expect(() => trivyArgs({ ...base, scanner: "misconfig", noNetwork: true, untrusted: false, terraform: true })).toThrow();
+    // Ansible (a scanner since 0.69) only online and trusted.
+    const online = trivyArgs({ ...base, scanner: "misconfig", noNetwork: false, untrusted: false, version: "Version: 0.69.0" });
+    expect(online[online.indexOf("--misconfig-scanners") + 1]?.split(",")).toContain("ansible");
+    const offline = trivyArgs({ ...base, scanner: "misconfig", noNetwork: true, untrusted: false, version: "Version: 0.69.0" });
+    expect(offline[offline.indexOf("--misconfig-scanners") + 1]?.split(",")).not.toContain("ansible");
   });
 
   it("keeps Trivy off the network with --offline", () => {
-    const args = trivyArgs({ ...base, noNetwork: true, untrusted: false, version: "Version: 0.67.2" });
+    const args = trivyArgs({ ...base, scanner: "misconfig", noNetwork: true, untrusted: false, version: "Version: 0.67.2" });
     expect(args).toContain("--skip-check-update");
     const scanners = args[args.indexOf("--misconfig-scanners") + 1]?.split(",");
-    expect(scanners).toEqual([...TRIVY_OFFLINE_MISCONFIG_SCANNERS]);
+    expect(scanners).toEqual([...TRIVY_MISCONFIG_SCANNERS]);
     expect(scanners).not.toContain("terraform");
     expect(trivyEnv(true).HTTPS_PROXY).toBe("http://127.0.0.1:9");
     expect(trivyEnv(false).HTTPS_PROXY).toBeUndefined();
@@ -245,6 +282,7 @@ describe("trivy arguments", () => {
   it("names empty configuration and ignore files with --untrusted", () => {
     const args = trivyArgs({
       ...base,
+      scanner: "misconfig",
       noNetwork: true,
       untrusted: true,
       emptyConfigPath: "/tmp/x/trivy.yaml",
@@ -253,18 +291,21 @@ describe("trivy arguments", () => {
     expect(args[args.indexOf("--config") + 1]).toBe("/tmp/x/trivy.yaml");
     expect(args[args.indexOf("--ignorefile") + 1]).toBe("/tmp/x/trivyignore");
     expect(args).toContain("--skip-check-update");
-    expect(() => trivyArgs({ ...base, noNetwork: true, untrusted: true })).toThrow();
+    expect(() => trivyArgs({ ...base, scanner: "license", noNetwork: true, untrusted: true })).toThrow();
   });
 
   it("uses only flags the installed release has", () => {
-    const old = trivyArgs({ ...base, noNetwork: true, untrusted: false, version: "Version: 0.50.4" });
+    const old = trivyArgs({ ...base, scanner: "misconfig", noNetwork: true, untrusted: false, version: "Version: 0.50.4" });
     expect(old).toContain("--skip-policy-update");
     expect(old).not.toContain("--skip-check-update");
     expect(old).not.toContain("--disable-telemetry");
-    const mid = trivyArgs({ ...base, noNetwork: true, untrusted: false, version: "Version: 0.62.1" });
+    // `--skip-check-update` exists since 0.51.
+    const renamed = trivyArgs({ ...base, scanner: "misconfig", noNetwork: true, untrusted: false, version: "Version: 0.51.0" });
+    expect(renamed).toContain("--skip-check-update");
+    const mid = trivyArgs({ ...base, scanner: "misconfig", noNetwork: true, untrusted: false, version: "Version: 0.62.1" });
     expect(mid).toContain("--skip-check-update");
     expect(mid).not.toContain("--disable-telemetry");
-    const unknown = trivyArgs({ ...base, noNetwork: true, untrusted: false });
+    const unknown = trivyArgs({ ...base, scanner: "misconfig", noNetwork: true, untrusted: false });
     expect(unknown).toContain("--skip-check-update");
     expect(unknown).not.toContain("--skip-version-check");
     expect(parseTrivyVersion("Version: 0.76.2")).toEqual({ major: 0, minor: 76, patch: 2 });
@@ -301,11 +342,13 @@ describe("trivy report parsing", () => {
       endLine: 10,
       severity: "high",
       confidence: "high",
-      cwe: "CWE-250",
+      // Mapped or not, a Trivy finding of its own has CWE-16.
+      cwe: "CWE-16",
     });
     expect(privileged.provenance.rule).toBe("KSV017");
+    expect((privileged.provenance as { unplaced?: boolean }).unplaced).toBeUndefined();
     expect(privileged.evidence).toBe("- name: app");
-    expect(privileged.references).toEqual(["https://avd.aquasec.com/misconfig/ksv017", "CWE-250"]);
+    expect(privileged.references).toEqual(["https://avd.aquasec.com/misconfig/ksv017", "CWE-16"]);
     expect(privileged.remediation).toContain("privileged");
     // Unmapped check: CWE-16, and an http:// URL is not a reference.
     const namespace = byRule("trivy:KSV-0110")[0] as Finding;
@@ -315,9 +358,10 @@ describe("trivy report parsing", () => {
     expect(parsed.configFiles).toBe(6);
   });
 
-  it("gives a check about the whole file the whole file", () => {
+  it("reports a check about the whole file on line 1, marked as without a line", () => {
     const user = byRule("trivy:DS-0002")[0] as Finding;
-    expect(user).toMatchObject({ file: "Dockerfile", startLine: 1, endLine: 3 });
+    expect(user).toMatchObject({ file: "Dockerfile", startLine: 1, endLine: 1, cwe: "CWE-16" });
+    expect((user.provenance as { unplaced?: boolean }).unplaced).toBe(true);
     expect(user.evidence).toContain("USER");
   });
 
@@ -342,14 +386,16 @@ describe("trivy report parsing", () => {
   it("places results of archives and remote modules on the file of the tree", () => {
     const chart = byRule("trivy:KSV-0012")[0] as Finding;
     expect(chart).toMatchObject({ file: "charts/demo.tgz", startLine: 1, confidence: "medium" });
+    expect((chart.provenance as { unplaced?: boolean }).unplaced).toBe(true);
     expect(chart.message).toContain("templates/pod.yaml inside the archive");
     const module = byRule("trivy:AWS-0089")[0] as Finding;
     expect(module).toMatchObject({ file: "infra/main.tf", startLine: 1, endLine: 4, confidence: "medium" });
+    expect((module.provenance as { unplaced?: boolean }).unplaced).toBe(true);
     expect(module.message).toContain("module source terraform-aws-modules/s3-bucket/aws/main.tf");
   });
 
   it("does not let a reference point anywhere but the allowed hosts", () => {
-    expect(byRule("trivy:DS-0031")[0]?.references).toEqual(["CWE-798"]);
+    expect(byRule("trivy:DS-0031")[0]?.references).toEqual(["CWE-16"]);
     expect(trivyReference("https://avd.aquasec.com/misconfig/ksv017")).toBe("https://avd.aquasec.com/misconfig/ksv017");
     expect(trivyReference("https://github.com/aquasecurity/trivy-checks")).toBeDefined();
     expect(trivyReference("http://avd.aquasec.com/x")).toBeUndefined();
@@ -373,7 +419,10 @@ describe("trivy report parsing", () => {
     // Two versions of debug are pinned: the version is left out.
     expect(find("debug")?.version).toBeUndefined();
     expect(find("gpl-thing")).toMatchObject({ licenses: ["GPL-3.0-only", "Apache-2.0"], categories: ["restricted", "notice"], version: "1.0.0" });
-    expect(find("left-pad")).toMatchObject({ file: "node_modules/left-pad/package.json", version: "1.3.0", licenses: ["WTFPL"] });
+    // Installed packages are not read for versions (that is the license
+    // model's --license-from-installed decision).
+    expect(find("left-pad")).toMatchObject({ file: "node_modules/left-pad/package.json", licenses: ["WTFPL"] });
+    expect(find("left-pad")?.version).toBeUndefined();
     expect(find("musl")).toMatchObject({ kind: "package", licenses: ["MIT"] });
     expect(find("musl")?.file).toBeUndefined();
     expect(find(undefined)).toMatchObject({ kind: "file", file: "LICENSE", licenses: ["Apache-2.0"] });
@@ -425,63 +474,79 @@ describe("trivy report parsing", () => {
 });
 
 describe("trivy and the built-in IaC rules", () => {
-  const builtin = (ruleId: string, line: number, file = "k8s/pod.yaml"): Finding =>
+  const builtin = (ruleId: string, line: number, options: { file?: string; kind?: "finding" | "hotspot"; cwe?: string } = {}): Finding =>
     createFinding({
       ruleId,
       title: ruleId,
       category: "config",
+      kind: options.kind ?? "finding",
       severity: "medium",
       confidence: "medium",
-      cwe: "CWE-250",
-      file,
+      cwe: options.cwe ?? "CWE-250",
+      file: options.file ?? "k8s/pod.yaml",
       startLine: line,
       evidence: "privileged: true",
       message: "m",
       remediation: "r",
       provenance: { engine: "builtin-rules", rule: ruleId },
     });
-  const trivy = (id: string, start: number, end: number, cwe = "CWE-250"): Finding =>
+  const trivy = (id: string, start: number, end: number, options: { unplaced?: boolean; severity?: "high" | "low" } = {}): Finding =>
     createFinding({
       ruleId: `trivy:${id}`,
       title: id,
       category: "config",
-      severity: "high",
+      severity: options.severity ?? "high",
       confidence: "high",
-      cwe,
+      cwe: "CWE-16",
       file: "k8s/pod.yaml",
       startLine: start,
       endLine: end,
       evidence: "- name: app",
       message: "m",
       remediation: "r",
-      provenance: { engine: "trivy", rule: id },
+      provenance: { engine: "trivy", rule: id, ...(options.unplaced ? { unplaced: true } : {}) },
     });
 
-  it("folds a mapped check into the overlapping built-in finding, which keeps its identity", () => {
+  it("records a mapped result on the overlapping built-in finding, which keeps its identity", () => {
     const own = builtin("k8s-privileged-container", 10);
-    const { builtin: merged, remaining, merged: count } = mergeTrivyIntoBuiltin([own], [trivy("KSV-0017", 7, 10)]);
-    expect(count).toBe(1);
-    expect(remaining).toEqual([]);
-    expect(merged[0]?.ruleId).toBe("k8s-privileged-container");
-    expect(merged[0]?.fingerprint).toBe(own.fingerprint);
-    expect(merged[0]?.startLine).toBe(10);
-    expect(merged[0]?.evidence).toBe("privileged: true");
-    expect(merged[0]?.severity).toBe("high");
-    expect(merged[0]?.confidence).toBe("high");
-    expect(merged[0]?.provenance.engines?.sort()).toEqual(["builtin-rules", "trivy"]);
-    expect((merged[0]?.provenance as { rules?: string[] }).rules).toEqual(["k8s-privileged-container", "KSV-0017"]);
+    const result = mergeTrivyIntoBuiltin([own], [], [trivy("KSV-0017", 7, 10)]);
+    expect(result.merged).toBe(1);
+    expect(result.remaining).toEqual([]);
+    const merged = result.findings[0] as Finding;
+    expect(merged).toMatchObject({
+      ruleId: "k8s-privileged-container",
+      fingerprint: own.fingerprint,
+      kind: "finding",
+      startLine: 10,
+      evidence: "privileged: true",
+      cwe: "CWE-250",
+      confidence: "medium",
+      severity: "high",
+    });
+    expect(merged.provenance.engine).toBe("builtin-rules");
+    expect(merged.provenance.engines?.sort()).toEqual(["builtin-rules", "trivy"]);
+    expect((merged.provenance as { rules?: string[] }).rules).toEqual(["k8s-privileged-container", "trivy:KSV-0017"]);
   });
 
-  it("keeps results apart when the lines, the rule or the file differ", () => {
-    const own = builtin("k8s-privileged-container", 30);
-    expect(mergeTrivyIntoBuiltin([own], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
-    expect(mergeTrivyIntoBuiltin([builtin("k8s-host-network", 8)], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
-    expect(mergeTrivyIntoBuiltin([builtin("k8s-privileged-container", 8, "other.yaml")], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
-    // An unmapped check never merges into a built-in finding.
-    expect(mergeTrivyIntoBuiltin([builtin("k8s-privileged-container", 8)], [trivy("KSV-0110", 7, 10, "CWE-16")]).remaining).toHaveLength(1);
-    // A hotspot or a suppressed finding takes nothing in.
-    const hotspot = { ...builtin("k8s-privileged-container", 8), kind: "hotspot" as const };
-    expect(mergeTrivyIntoBuiltin([hotspot], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
+  it("records a mapped result on a hotspot, which stays a hotspot", () => {
+    const hotspot = builtin("k8s-missing-resource-limits", 7, { kind: "hotspot", cwe: "CWE-770" });
+    const result = mergeTrivyIntoBuiltin([], [hotspot], [trivy("KSV-0011", 7, 10, { severity: "low" })]);
+    expect(result.remaining).toEqual([]);
+    expect(result.hotspots[0]).toMatchObject({ ruleId: "k8s-missing-resource-limits", kind: "hotspot", fingerprint: hotspot.fingerprint, severity: "medium" });
+    expect((result.hotspots[0]?.provenance as { rules?: string[] }).rules).toContain("trivy:KSV-0011");
+  });
+
+  it("keeps results apart when the lines, the rule, the file or the line itself is missing", () => {
+    expect(mergeTrivyIntoBuiltin([builtin("k8s-privileged-container", 30)], [], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
+    expect(mergeTrivyIntoBuiltin([builtin("k8s-host-network", 8)], [], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
+    expect(mergeTrivyIntoBuiltin([builtin("k8s-privileged-container", 8, { file: "other.yaml" })], [], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
+    // An unmapped check never folds into a built-in finding.
+    expect(mergeTrivyIntoBuiltin([builtin("k8s-privileged-container", 8)], [], [trivy("KSV-0110", 7, 10)]).remaining).toHaveLength(1);
+    // A result without a line of its own never folds.
+    expect(mergeTrivyIntoBuiltin([builtin("k8s-privileged-container", 1)], [], [trivy("KSV-0017", 1, 1, { unplaced: true })]).remaining).toHaveLength(1);
+    // An inline-suppressed hit takes nothing in.
+    const suppressed = { ...builtin("k8s-privileged-container", 8), status: "suppressed" as const };
+    expect(mergeTrivyIntoBuiltin([suppressed], [], [trivy("KSV-0017", 7, 10)]).remaining).toHaveLength(1);
   });
 });
 
@@ -494,7 +559,11 @@ describe("running trivy", () => {
     expect(result.ok).toBe(true);
     expect(result.findings.length).toBe(7);
     expect(result.licenses.length).toBe(6);
-    const [call] = fake.calls();
+    expect(result.license.ok).toBe(true);
+    // Two runs: misconfigurations, then licenses.
+    const calls = fake.calls();
+    expect(calls.map((entry) => entry.argv[entry.argv.indexOf("--scanners") + 1])).toEqual(["misconfig", "license"]);
+    const [call] = calls;
     expect(call?.cwd).toBe(root);
     expect(call?.argv).toContain("--skip-check-update");
     expect(call?.argv).toContain("--disable-telemetry");
@@ -524,6 +593,17 @@ describe("running trivy", () => {
     expect(result.args).toContain("<empty-config>");
   });
 
+  it("keeps the misconfigurations when the license run fails", async () => {
+    const root = makeProject("run-license-fail");
+    const fake = fakeTrivy("fake-license-fail", RECORDED_067, { licenseExitCode: 1 });
+    const result = await runTrivy({ root, toolPath: fake.exe, version: "Version: 0.67.2", offline: true });
+    expect(result.ok).toBe(true);
+    expect(result.findings.length).toBe(7);
+    expect(result.licenses).toEqual([]);
+    expect(result.license).toMatchObject({ ok: false });
+    expect(result.warnings.some((warning) => warning.includes("exited with code 1") && warning.includes("license scan"))).toBe(true);
+  });
+
   it("reports a failing trivy without results", async () => {
     const root = makeProject("run-fail");
     const fake = fakeTrivy("fake-fail", RECORDED_067, { exitCode: 2 });
@@ -531,6 +611,7 @@ describe("running trivy", () => {
     expect(result.ok).toBe(false);
     expect(result.findings).toEqual([]);
     expect(result.warnings[0]).toContain("exited with code 2");
+    expect(result.license.ok).toBe(false);
   });
 
   it("reports an unknown flag as a failure (an older release)", async () => {
@@ -615,16 +696,21 @@ describe("scan with trivy", () => {
       engines: ["builtin"],
       pathEnv: pathFor(fake),
     });
-    // The built-in finding absorbed Trivy's result and kept its identity.
-    for (const ruleId of ["k8s-privileged-container", "dockerfile-no-user"]) {
-      const merged = result.findings.find((finding) => finding.ruleId === ruleId);
-      const own = reference.findings.find((finding) => finding.ruleId === ruleId);
-      expect(merged, ruleId).toBeDefined();
-      expect(merged?.fingerprint).toBe(own?.fingerprint);
-      expect(merged?.provenance.engines).toContain("trivy");
-    }
+    // The built-in finding took Trivy's result in and kept its identity.
+    const merged = result.findings.find((finding) => finding.ruleId === "k8s-privileged-container");
+    const own = reference.findings.find((finding) => finding.ruleId === "k8s-privileged-container");
+    expect(merged?.fingerprint).toBe(own?.fingerprint);
+    expect(merged?.provenance.engines).toContain("trivy");
     expect(result.findings.some((finding) => finding.ruleId === "trivy:KSV-0017")).toBe(false);
-    expect(result.findings.some((finding) => finding.ruleId === "trivy:DS-0002")).toBe(false);
+    // DS-0002 has no line: it never folds, and dockerfile-no-user is untouched.
+    const noUser = result.findings.find((finding) => finding.ruleId === "dockerfile-no-user");
+    expect(noUser?.fingerprint).toBe(reference.findings.find((finding) => finding.ruleId === "dockerfile-no-user")?.fingerprint);
+    expect(noUser?.provenance.engines ?? []).not.toContain("trivy");
+    expect(result.findings.find((finding) => finding.ruleId === "trivy:DS-0002")?.cwe).toBe("CWE-16");
+    // Every built-in finding of the reference run is still there, unchanged in identity.
+    for (const finding of reference.findings) {
+      expect(result.findings.some((other) => other.fingerprint === finding.fingerprint && other.ruleId === finding.ruleId), finding.ruleId).toBe(true);
+    }
     // Results no built-in rule reports stay findings of their own.
     expect(result.findings.some((finding) => finding.ruleId === "trivy:KSV-0110")).toBe(true);
     // The secret in the Dockerfile never shows up in any output.
@@ -704,4 +790,222 @@ describe("scan with trivy", () => {
     });
     expect(result.coverage.engines.find((entry) => entry.name === "trivy")).toMatchObject({ status: "disabled" });
   }, 60_000);
+});
+
+/**
+ * The inputs of the F9 review (scratchpad/f9t): each one a scan with
+ * builtin + trivy on a small project and a recorded Trivy report.
+ */
+describe("trivy review inputs", () => {
+  const pathFor = (fake: { dir: string }): string => [fake.dir, path.dirname(process.execPath)].join(path.delimiter);
+  const report = (name: string, document: unknown): string => {
+    const file = path.join(temp, `${name}.json`);
+    fs.writeFileSync(file, JSON.stringify(document));
+    return file;
+  };
+  const scanBoth = async (name: string, root: string, document: unknown, options: Parameters<typeof fakeTrivy>[2] = {}) => {
+    const fake = fakeTrivy(`fake-${name}`, report(name, document), options);
+    const withTrivy = await scanProject({
+      root,
+      out: path.join(temp, `${name}-out`),
+      offline: true,
+      formats: ["json"],
+      engines: ["builtin", "trivy"],
+      pathEnv: pathFor(fake),
+    });
+    const builtinOnly = await scanProject({
+      root,
+      out: path.join(temp, `${name}-ref`),
+      offline: true,
+      formats: ["json"],
+      engines: ["builtin"],
+    });
+    return { withTrivy, builtinOnly };
+  };
+  /** Every built-in finding and hotspot survives with its rule id, fingerprint and kind. */
+  const expectBuiltinIntact = (withTrivy: Awaited<ReturnType<typeof scanProject>>, builtinOnly: Awaited<ReturnType<typeof scanProject>>): void => {
+    const all = [...withTrivy.findings, ...withTrivy.hotspots];
+    for (const own of [...builtinOnly.findings, ...builtinOnly.hotspots]) {
+      const same = all.find((finding) => finding.fingerprint === own.fingerprint);
+      expect(same, own.ruleId).toBeDefined();
+      expect(same?.ruleId).toBe(own.ruleId);
+      expect(same?.kind).toBe(own.kind);
+      expect(same?.startLine).toBe(own.startLine);
+    }
+  };
+
+  it("H1: an unpartnered DS-0002 without a line does not take over dockerfile-sudo", async () => {
+    const root = path.join(temp, "review-ds");
+    writeFile(root, "Dockerfile", 'FROM alpine:3.19\nRUN sudo apk add curl\nENTRYPOINT ["gosu","app","server"]\n');
+    const { withTrivy, builtinOnly } = await scanBoth("review-ds", root, {
+      Results: [
+        {
+          Target: "Dockerfile",
+          Class: "config",
+          Type: "dockerfile",
+          Misconfigurations: [
+            { ID: "DS002", AVDID: "AVD-DS-0002", Severity: "HIGH", Title: "Image user should not be 'root'", Message: "Specify at least 1 USER command", Status: "FAIL", CauseMetadata: {} },
+          ],
+        },
+      ],
+    });
+    expect(builtinOnly.findings.map((finding) => finding.ruleId)).toContain("dockerfile-sudo");
+    expectBuiltinIntact(withTrivy, builtinOnly);
+    const sudo = withTrivy.findings.find((finding) => finding.ruleId === "dockerfile-sudo");
+    expect(sudo).toMatchObject({ startLine: 2, endLine: 2, cwe: "CWE-250" });
+    expect(sudo?.provenance.engines ?? []).not.toContain("trivy");
+    const ds = withTrivy.findings.find((finding) => finding.ruleId === "trivy:DS-0002");
+    expect(ds).toMatchObject({ startLine: 1, endLine: 1, cwe: "CWE-16", severity: "high" });
+    expect((ds?.provenance as { rules?: string[] }).rules).toBeUndefined();
+  }, 60_000);
+
+  it("H1: an unpartnered KSV-0005 and KSV-0012 do not take over k8s-privileged-container", async () => {
+    const root = path.join(temp, "review-hostile");
+    writeFile(root, "k8s/pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: demo\nspec:\n  containers:\n    - name: app\n      image: nginx:1.25\n      securityContext: {privileged: true}\n");
+    const { withTrivy, builtinOnly } = await scanBoth("review-hostile", root, {
+      Results: [
+        {
+          Target: "k8s/pod.yaml",
+          Class: "config",
+          Misconfigurations: [
+            { ID: "KSV012", Severity: "MEDIUM", Title: "Runs as root user", Message: "m", CauseMetadata: { StartLine: 7, EndLine: 10 } },
+            { ID: "KSV005", Severity: "CRITICAL", Title: "SYS_ADMIN", Message: "m", CauseMetadata: { StartLine: 6, EndLine: 10 } },
+          ],
+        },
+      ],
+    });
+    expectBuiltinIntact(withTrivy, builtinOnly);
+    const privileged = withTrivy.findings.find((finding) => finding.ruleId === "k8s-privileged-container");
+    expect(privileged?.severity).toBe(builtinOnly.findings.find((finding) => finding.ruleId === "k8s-privileged-container")?.severity);
+    expect(withTrivy.findings.find((finding) => finding.ruleId === "trivy:KSV-0005")).toMatchObject({ cwe: "CWE-16", severity: "critical" });
+    expect(withTrivy.findings.find((finding) => finding.ruleId === "trivy:KSV-0012")).toMatchObject({ cwe: "CWE-16" });
+  }, 60_000);
+
+  it("M1: two built-in hits on one line stay two findings after one takes a Trivy result in", async () => {
+    const root = path.join(temp, "review-k");
+    writeFile(root, "k8s/pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: demo\nspec:\n  containers:\n    - name: app\n      image: nginx:1.25\n      securityContext: {privileged: true, runAsUser: 0}\n");
+    const { withTrivy, builtinOnly } = await scanBoth("review-k", root, {
+      Results: [
+        {
+          Target: "k8s/pod.yaml",
+          Class: "config",
+          Type: "kubernetes",
+          Misconfigurations: [{ ID: "KSV017", Severity: "HIGH", Title: "Privileged", Message: "m", Status: "FAIL", CauseMetadata: { StartLine: 7, EndLine: 9 } }],
+        },
+      ],
+    });
+    const ids = builtinOnly.findings.map((finding) => finding.ruleId);
+    expect(ids).toEqual(expect.arrayContaining(["k8s-privileged-container", "k8s-run-as-root"]));
+    expectBuiltinIntact(withTrivy, builtinOnly);
+    expect(withTrivy.findings.length).toBe(builtinOnly.findings.length);
+    const privileged = withTrivy.findings.find((finding) => finding.ruleId === "k8s-privileged-container");
+    expect(privileged?.provenance.engines).toContain("trivy");
+    expect((privileged?.provenance as { rules?: string[] }).rules).toEqual(["k8s-privileged-container", "trivy:KSV-0017"]);
+    const root2 = withTrivy.findings.find((finding) => finding.ruleId === "k8s-run-as-root");
+    expect(root2?.provenance.engines ?? []).not.toContain("trivy");
+  }, 60_000);
+
+  it("M2: a result mapped to a hotspot rule folds into the hotspot, which stays a hotspot", async () => {
+    const root = path.join(temp, "review-hotspot");
+    writeFile(root, "k8s/pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: demo\nspec:\n  containers:\n    - name: app\n      image: nginx:1.25\n");
+    const { builtinOnly } = await scanBoth("review-hotspot-probe", root, { Results: [] });
+    const hotspot = builtinOnly.hotspots.find((finding) => finding.ruleId === "k8s-missing-resource-limits");
+    expect(hotspot, "built-in hotspot").toBeDefined();
+    const line = hotspot?.startLine ?? 1;
+    const { withTrivy } = await scanBoth("review-hotspot", root, {
+      Results: [
+        {
+          Target: "k8s/pod.yaml",
+          Class: "config",
+          Misconfigurations: [{ ID: "KSV011", Severity: "LOW", Title: "CPU not limited", Message: "m", CauseMetadata: { StartLine: line, EndLine: line + 1 } }],
+        },
+      ],
+    });
+    expectBuiltinIntact(withTrivy, builtinOnly);
+    const merged = withTrivy.hotspots.find((finding) => finding.ruleId === "k8s-missing-resource-limits");
+    expect(merged?.kind).toBe("hotspot");
+    expect(merged?.fingerprint).toBe(hotspot?.fingerprint);
+    expect((merged?.provenance as { rules?: string[] }).rules).toContain("trivy:KSV-0011");
+    expect(withTrivy.findings.some((finding) => finding.ruleId === "trivy:KSV-0011")).toBe(false);
+  }, 60_000);
+
+  it("M3: a failed license run marks only the license part", async () => {
+    const root = makeProject("review-license");
+    const { withTrivy } = await scanBoth("review-license", root, JSON.parse(fs.readFileSync(RECORDED_067, "utf8")), { licenseExitCode: 1 });
+    const engine = withTrivy.coverage.engines.find((entry) => entry.name === "trivy");
+    expect(engine?.status).toBe("partial");
+    expect(engine?.detail).toContain("license scan failed (exit code 1)");
+    expect(withTrivy.findings.some((finding) => finding.ruleId === "trivy:KSV-0110")).toBe(true);
+    expect(withTrivy.externalLicenses).toEqual([]);
+    expect(withTrivy.warnings.some((warning) => warning.includes("license scan"))).toBe(true);
+  }, 60_000);
+
+  it("M4: results in default-excluded directories, .audit/ and the output are not findings", async () => {
+    const root = path.join(temp, "review-nm");
+    const dockerfile = "FROM alpine:3.19\nRUN echo hi\n";
+    writeFile(root, "node_modules/x/Dockerfile", dockerfile);
+    writeFile(root, "vendor/y/Dockerfile", dockerfile);
+    writeFile(root, ".audit/latest/findings.json", "{}");
+    writeFile(root, "deep/a/node_modules/z/Dockerfile", dockerfile);
+    writeFile(root, "Dockerfile", dockerfile);
+    const results = ["node_modules/x/Dockerfile", "vendor/y/Dockerfile", ".audit/latest/findings.json", "deep/a/node_modules/z/Dockerfile", "Dockerfile"].map((target) => ({
+      Target: target,
+      Class: "config",
+      Misconfigurations: [{ ID: "DS002", Severity: "HIGH", Title: "root", Status: "FAIL" }],
+    }));
+    const { withTrivy } = await scanBoth("review-nm", root, { Results: results });
+    const trivyFiles = withTrivy.findings.filter((finding) => finding.ruleId === "trivy:DS-0002").map((finding) => finding.file);
+    expect(trivyFiles).toEqual(["Dockerfile"]);
+    const engine = withTrivy.coverage.engines.find((entry) => entry.name === "trivy");
+    expect(engine?.detail).toContain("(4 outside the scan scope not used)");
+    expect(withTrivy.warnings.some((warning) => warning.includes("4 trivy result(s) in files outside the scan's scope"))).toBe(true);
+
+    // With --untrusted the default-excluded directories are in scope; .audit/ is not.
+    const fake = fakeTrivy("fake-review-nm-untrusted", path.join(temp, "review-nm.json"));
+    const untrusted = await scanProject({
+      root,
+      out: path.join(temp, "review-nm-untrusted-out"),
+      formats: ["json"],
+      engines: ["builtin", "trivy"],
+      untrusted: true,
+      pathEnv: pathFor(fake),
+    });
+    const files = untrusted.findings.filter((finding) => finding.ruleId === "trivy:DS-0002").map((finding) => finding.file).sort();
+    expect(files).toEqual(["Dockerfile", "deep/a/node_modules/z/Dockerfile", "node_modules/x/Dockerfile", "vendor/y/Dockerfile"]);
+  }, 60_000);
+
+  it("L3: --trivy-terraform is refused without network or with --untrusted", async () => {
+    const root = makeProject("review-terraform");
+    await expect(scanProject({ root, offline: true, engines: ["trivy"], trivyTerraform: true, formats: ["json"], out: path.join(temp, "tf-out") })).rejects.toThrow(/--trivy-terraform/);
+    await expect(scanProject({ root, untrusted: true, engines: ["trivy"], trivyTerraform: true, formats: ["json"], out: path.join(temp, "tf-out2") })).rejects.toThrow(/--trivy-terraform/);
+    const fake = fakeTrivy("fake-review-terraform", RECORDED_076);
+    const result = await scanProject({ root, engines: ["trivy"], trivyTerraform: true, formats: ["json"], out: path.join(temp, "tf-out3"), pathEnv: pathFor(fake) });
+    expect(result.coverage.engines.find((entry) => entry.name === "trivy")?.detail).toContain("terraform scanner on");
+    const [call] = fake.calls().filter((entry) => entry.argv[entry.argv.indexOf("--scanners") + 1] === "misconfig");
+    expect(call?.argv[call.argv.indexOf("--misconfig-scanners") + 1]?.split(",")).toContain("terraform");
+  }, 60_000);
+
+  it("L2: the version probe runs in a private directory with the minimal environment", async () => {
+    const dir = path.join(temp, "probe");
+    fs.mkdirSync(dir, { recursive: true });
+    const log = path.join(dir, "probe.json");
+    const exe = path.join(dir, "trivy");
+    fs.writeFileSync(
+      exe,
+      `#!/usr/bin/env node\n(async () => { const fs = await import('node:fs'); fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({ cwd: process.cwd(), env: Object.keys(process.env) })); process.stdout.write('Version: 0.67.2\\n'); })();\n`,
+    );
+    fs.chmodSync(exe, 0o755);
+    process.env.TRIVY_CODE_AUDIT_TEST = "1";
+    try {
+      const info = await findTool("trivy", { pathEnv: [dir, path.dirname(process.execPath)].join(path.delimiter) });
+      expect(info?.version).toBe("Version: 0.67.2");
+    } finally {
+      delete process.env.TRIVY_CODE_AUDIT_TEST;
+    }
+    const probe = JSON.parse(fs.readFileSync(log, "utf8")) as { cwd: string; env: string[] };
+    expect(path.basename(probe.cwd)).toMatch(/^code-audit-trivy-/);
+    expect(fs.existsSync(probe.cwd)).toBe(false);
+    expect(probe.env).not.toContain("TRIVY_CODE_AUDIT_TEST");
+    expect(probe.env).toContain("TRIVY_DISABLE_TELEMETRY");
+  });
 });

@@ -67,7 +67,7 @@ Usage:
                         [--since <git-ref> [--diff-lines]] [--ci] [--latest-link]
                         [--allow-sensitive-root]
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
-                        [--import <sarif-file>]...
+                        [--import <sarif-file>]... [--trivy-terraform]
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
                         [--tool-name <name>] [--max-sarif-mib <n>] [--json]
                         without --into: [--out <dir>] [--format md,json,sarif]
@@ -177,6 +177,9 @@ Scan options:
   --import <sarif-file>  also import the results of another scanner's SARIF 2.1.0
                          file (repeatable; at most 20 files, 64 MiB each and
                          50000 results); see docs/sarif-import.md
+  --trivy-terraform      also run Trivy's Terraform scanner (off by default: it
+                         downloads remote modules named in the scanned files);
+                         refused with --offline, --profile quick and --untrusted
   --profile <name>       standard (default): every installed engine, OSV.dev lookups;
                          quick: built-in engines only, no network (same as
                          --no-external --offline; --engines still applies)
@@ -294,6 +297,7 @@ interface ScanArgs {
   history?: boolean | string;
   strictEvidence: boolean;
   imports: string[];
+  trivyTerraform: boolean;
 }
 
 function parseScanArgs(args: string[]): ScanArgs {
@@ -324,6 +328,7 @@ function parseScanArgs(args: string[]): ScanArgs {
   let allowSensitive = false;
   let history: boolean | string | undefined;
   let strictEvidence = false;
+  let trivyTerraform = false;
   const imports: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
@@ -441,6 +446,8 @@ function parseScanArgs(args: string[]): ScanArgs {
       history = arg.slice("--history=".length);
     } else if (arg === "--strict-evidence") {
       strictEvidence = true;
+    } else if (arg === "--trivy-terraform") {
+      trivyTerraform = true;
     } else if (arg === "--import") {
       imports.push(takeValue(args, index + 1, arg));
       index += 1;
@@ -454,6 +461,11 @@ function parseScanArgs(args: string[]): ScanArgs {
   }
 
   if (!root) throw new CliError("scan requires a target path");
+  if (trivyTerraform && (offline || untrusted || profile === "quick")) {
+    throw new CliError(
+      "--trivy-terraform cannot be combined with --offline, --profile quick or --untrusted: Trivy's Terraform scanner downloads remote modules",
+    );
+  }
   if (diffLines && since === undefined) {
     throw new CliError("--diff-lines requires --since <git-ref>");
   }
@@ -486,6 +498,7 @@ function parseScanArgs(args: string[]): ScanArgs {
     ...(history !== undefined ? { history } : {}),
     strictEvidence,
     imports,
+    trivyTerraform,
   };
 }
 
@@ -532,6 +545,7 @@ async function runScan(args: string[]): Promise<number> {
     untrusted: parsed.untrusted,
     ...(parsed.history !== undefined ? { history: parsed.history } : {}),
     ...(parsed.imports.length > 0 ? { imports: parsed.imports } : {}),
+    ...(parsed.trivyTerraform ? { trivyTerraform: true } : {}),
   });
   // Every later verdict of this run needs structured evidence.
   if (parsed.strictEvidence) initRunVerdicts(result.runDir, result.runId, { strictEvidence: true });

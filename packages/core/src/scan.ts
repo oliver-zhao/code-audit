@@ -109,6 +109,7 @@ import {
   runOsvScanner,
   runSemgrep,
   runTrivy,
+  parseTrivyVersion,
   mergeTrivyIntoBuiltin,
   filesWithTrivyIgnore,
   selectSastTool,
@@ -244,6 +245,12 @@ export interface ScanOptions {
   importsInsideRoot?: boolean;
   /** Bytes of all imported SARIF files together (CLI `--max-sarif-mib`). */
   importMaxTotalBytes?: number;
+  /**
+   * Also run Trivy's Terraform misconfiguration scanner (`--trivy-terraform`).
+   * Off by default: it downloads remote modules named in the scanned files.
+   * Refused with `offline` and `untrusted`.
+   */
+  trivyTerraform?: boolean;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -518,6 +525,47 @@ function redactExternalEvidence(finding: Finding, ruleScan: RuleScanResult): Fin
   return evidence === finding.evidence ? finding : { ...finding, evidence };
 }
 
+/** `0.67.2` from the first line of `trivy --version` (`Version: 0.67.2`). */
+function trivyVersionText(probe: string | undefined): string | undefined {
+  const parsed = parseTrivyVersion(probe);
+  return parsed ? `${parsed.major}.${parsed.minor}.${parsed.patch}` : probe;
+}
+
+/**
+ * True for a file (relative, POSIX) that the scan does not cover: below a
+ * directory the inventory skipped as default-excluded (none with
+ * --untrusted but `.git`), below any `.audit/` or `.git/` directory, inside
+ * the run output, or recognised as code-audit output.
+ */
+function trivyScopeFilter(
+  inv: InventoryResult,
+  root: string,
+  outputDirs: readonly string[],
+): (file: string) => boolean {
+  const excluded = new Set(
+    inv.skipped
+      .filter((entry) => entry.reason === "default-excluded directory")
+      .map((entry) => entry.relPath.replace(/\/+$/, "")),
+  );
+  const outputs = outputDirs
+    .map((dir) => path.relative(root, dir).split(path.sep).join("/"))
+    .filter((rel) => rel !== "" && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel));
+  const toolOutput = new Set(inv.toolOutput.map((file) => file.relPath));
+  return (file) => {
+    if (toolOutput.has(file)) return true;
+    if (outputs.some((dir) => file === dir || file.startsWith(`${dir}/`))) return true;
+    const parts = file.split("/");
+    let prefix = "";
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const part = parts[index] as string;
+      if (part === ".audit" || part === ".git") return true;
+      prefix = prefix ? `${prefix}/${part}` : part;
+      if (excluded.has(prefix)) return true;
+    }
+    return false;
+  };
+}
+
 export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const started = (options.now ?? (() => new Date()))();
   const startedMs = Date.now();
@@ -539,6 +587,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const selected = resolveEngines(options);
   // `--untrusted`: nothing the audited repository contains may lower the result.
   const untrusted = options.untrusted === true;
+  if (options.trivyTerraform === true && (offline || untrusted)) {
+    throw new Error(
+      "--trivy-terraform cannot be combined with --offline, --profile quick or --untrusted: Trivy's Terraform scanner downloads remote modules",
+    );
+  }
   // An ignore file named explicitly (`--ignore-file`) by whoever runs the scan
   // still applies under `--untrusted` when it lies OUTSIDE the audited
   // repository (a CI maintainer's file, e.g. taken from the base commit of a
@@ -1090,11 +1143,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           reportedFiles: [],
         };
       }
-      const version = info.version ?? "unknown";
+      const version = trivyVersionText(info.version) ?? "unknown";
       const tool: ExternalToolRecord = {
         name: "trivy",
         path: info.path,
-        ...(info.version ? { version: info.version } : {}),
+        ...(info.version ? { version } : {}),
       };
       const extraWarnings: string[] = [];
       const ignored = filesWithTrivyIgnore(inv.files);
@@ -1107,36 +1160,60 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       const result = await runTrivy({
         root: validated.root,
         toolPath: info.path,
-        version: info.version,
+        ...(info.version ? { version } : {}),
         offline,
         untrusted,
+        ...(options.trivyTerraform === true ? { terraform: true } : {}),
       });
       const durationMs = Date.now() - startedAt;
       const base = { name: "trivy", enabled: true, durationMs };
+      // Results in files the scan does not cover (default-excluded
+      // directories unless --untrusted, `.audit/`, the run output) are not
+      // findings: the built-in engines do not read those files either.
+      const outside = trivyScopeFilter(inv, validated.root, [runDir, output.outDir]);
+      const inScope = result.findings.filter((finding) => !outside(finding.file));
+      const outOfScope = result.findings.length - inScope.length;
       const mode = untrusted
-        ? "; --untrusted: repository trivy.yaml/.trivyignore not read, no network, terraform scanner off"
+        ? "; --untrusted: repository trivy.yaml/.trivyignore not read, no network"
         : offline
-          ? "; offline: checks bundle not updated, terraform scanner off"
+          ? "; offline: checks bundle not updated"
           : "";
+      const scanners =
+        options.trivyTerraform === true
+          ? "; terraform scanner on (--trivy-terraform)"
+          : "; terraform scanner off (built-in Terraform rules)";
+      const licensePart = result.license.ok
+        ? `${result.licenses.length} license records`
+        : `license scan failed (${result.license.outcome.timedOut ? "timed out" : `exit code ${result.license.outcome.exitCode}`})`;
       const warningsOut = [...extraWarnings, ...result.warnings];
+      if (outOfScope > 0) {
+        warningsOut.push(
+          `${outOfScope} trivy result(s) in files outside the scan's scope (default-excluded directories, .audit/, the run output) were not used`,
+        );
+      }
       if (result.ok) {
         return {
           engine: {
             ...base,
-            status: "ok",
-            detail: `${result.findings.length} misconfigurations in ${result.configFiles} config files, ${result.licenses.length} license records, version ${version} (${durationMs} ms)${mode}`,
+            status: result.license.ok ? "ok" : "partial",
+            detail: `${inScope.length} misconfigurations in ${result.configFiles} config files${outOfScope > 0 ? ` (${outOfScope} outside the scan scope not used)` : ""}, ${licensePart}, version ${version} (${durationMs} ms)${mode}${scanners}`,
           },
-          findings: result.findings,
+          findings: inScope,
           warnings: warningsOut,
           reportedFiles: [],
           tool,
           licenses: result.licenses,
         };
       }
-      if (result.outcome.timedOut) {
-        return { engine: { ...base, status: "timeout", detail: "timed out" }, findings: [], warnings: warningsOut, reportedFiles: [], tool };
-      }
-      return { engine: { ...base, status: "failed", detail: `exit code ${result.outcome.exitCode}` }, findings: [], warnings: warningsOut, reportedFiles: [], tool };
+      const why = result.outcome.timedOut ? "timed out" : `exit code ${result.outcome.exitCode}`;
+      return {
+        engine: { ...base, status: result.outcome.timedOut ? "timeout" : "failed", detail: `misconfiguration scan: ${why}; ${licensePart}` },
+        findings: [],
+        warnings: warningsOut,
+        reportedFiles: [],
+        tool,
+        licenses: result.licenses,
+      };
     };
 
     const externalTasks: Array<() => Promise<EngineOutcome>> = [];
@@ -1171,13 +1248,15 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       engines.push(outcome.engine);
       for (const warning of outcome.warnings) warnings.push(warning);
       if (outcome.tool) externalTools.push(outcome.tool);
-      if (outcome.engine.status !== "ok") continue;
+      // Trivy's license run stands on its own: its records count even when
+      // the misconfiguration run failed.
+      if (outcome.engine.name === "trivy") for (const record of outcome.licenses ?? []) externalLicenses.push(record);
+      if (outcome.engine.status !== "ok" && !(outcome.engine.name === "trivy" && outcome.engine.status === "partial")) continue;
       if (outcome.engine.name === "osv-scanner") {
         for (const finding of outcome.findings) externalSca.push(finding);
         osvReportedFiles = outcome.reportedFiles;
       } else if (outcome.engine.name === "trivy") {
         for (const finding of outcome.findings) externalTrivy.push(redactExternalEvidence(finding, ruleScan));
-        for (const record of outcome.licenses ?? []) externalLicenses.push(record);
       } else {
         for (const finding of outcome.findings) {
           const hash = outcome.secretHashes?.get(finding);
@@ -1402,12 +1481,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     };
 
     const mergedSca = mergeScaFindings(scaResult.findings, externalSca).map(withDevScope);
-    // Trivy results of a check that a built-in rule reports too are folded
-    // into that rule's finding (it keeps its id and fingerprint).
-    const trivyMerge = mergeTrivyIntoBuiltin(ruleFindings, externalTrivy);
     let mergedSastSecrets = crossEngineDedupe([
-      ...trivyMerge.builtin,
-      ...trivyMerge.remaining,
+      ...ruleFindings,
       ...secretScan.findings.map(withPlaceholderPolicy),
       ...externalSastSecrets.map(withPlaceholderPolicy),
     ]);
@@ -1447,9 +1522,15 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       historyCoverage.findings = historyFindings.length;
       historyCoverage.annotated += historyLineMatches;
     }
+    // Trivy results take no part in the cross-engine dedupe. After every
+    // other merge, a result of a check the map pairs with a built-in rule is
+    // recorded on an overlapping hit of that rule (finding or hotspot), which
+    // keeps its identity; every other result is a finding of its own.
+    const trivyMerge = mergeTrivyIntoBuiltin(mergedSastSecrets, ruleHotspots, externalTrivy);
     const merged = dedupeFindings(
       disambiguateFingerprints([
-        ...mergedSastSecrets,
+        ...trivyMerge.findings,
+        ...trivyMerge.remaining,
         ...historyFindings.map(withPlaceholderPolicy),
         ...mergedSca,
         ...inlineSuppressedFindings,
@@ -1461,7 +1542,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       sortFindings(
         dedupeFindings(
           disambiguateFingerprints([
-            ...ruleHotspots,
+            ...trivyMerge.hotspots,
             ...lockfileHotspots,
             ...inlineSuppressedHotspots,
           ]),
