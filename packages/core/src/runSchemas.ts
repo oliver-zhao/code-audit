@@ -269,13 +269,20 @@ export const FixRecordSchema = z.object({
   findingId: z.string().optional(),
   ruleId: z.string().optional(),
   file: z.string().optional(),
-  result: z.enum(["fixed", "still_vulnerable", "inconclusive"]),
+  result: z.enum(["still_vulnerable", "not_detected", "inconclusive"]),
   reason: z.string().max(100).optional(),
   checkedAt: z.string(),
   engine: z.string().max(100),
   detail: z.string().max(MAX_VERDICT_TEXT),
+  /** SHA-256 of the file as it was checked. */
+  fileSha256: z.string().regex(FINGERPRINT).optional(),
   newFingerprint: z.string().regex(FINGERPRINT).optional(),
+  /** Residue warnings of a `not_detected` result: `<kind>:<token>:<line>`. */
+  residue: z.array(z.string().max(300)).max(20).optional(),
 });
+
+/** Fix checks kept per finding: the first ones and the newest ones (a ring). */
+export const FIX_RECORDS_KEPT_FIRST = 10;
 
 /** Version 1 and 2 are read; version 2 is written. */
 export const VERDICTS_SCHEMA_VERSION = 2;
@@ -292,6 +299,14 @@ export const VerdictsSchema = z.object({
   entries: z.array(VerdictRecordSchema),
   /** Fix verification records (`code-audit verify-fix`); new in 0.5.0, optional. */
   fixes: z.array(FixRecordSchema).optional(),
+  /** Older fix checks that were not kept, by fingerprint (see `recordFixChecks`). */
+  fixesDropped: z.record(z.string().regex(FINGERPRINT), z.number().int().positive()).optional(),
+  /**
+   * What the first `verify-fix` saw of the run files (`integrity` of run.json):
+   * a digest of the reported records and the SHA-256 of lines.json. Not a
+   * protection: whoever can edit the run directory can edit this too.
+   */
+  runFiles: z.object({ records: z.string(), lines: z.string().nullable() }).optional(),
 });
 
 export class RunFileError extends Error {

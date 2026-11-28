@@ -80,6 +80,7 @@ rules:
     references:
       - CWE-89
       - OWASP A03:2021
+    residue: ['query', 'execute', 'raw_sql', 'prepare', 'sql_query', 'format!']
   - id: rs-sql-built-string
     title: Rust SQL text built at run time
     title_zh: Rust 在运行时拼接 SQL 文本
@@ -134,6 +135,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['Command::new', 'arg', 'args', 'sh', 'bash']
   - id: rs-command-shell-api
     title: Rust command runs a shell
     title_zh: Rust 通过 shell 执行命令
@@ -432,6 +434,7 @@ rules:
     references:
       - CWE-347
       - OWASP A02:2021
+    residue: ['insecure_disable_signature_validation']
   - id: rs-jwt-exp-disabled
     title: Rust JWT expiry not validated
     title_zh: Rust 未校验 JWT 过期时间

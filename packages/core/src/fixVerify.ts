@@ -1,27 +1,25 @@
 /**
  * `code-audit verify-fix` / MCP `audit_verify_fix`: after an agent changed
- * the code for a finding, run the engine that reported it again on the
- * working tree and say, objectively, whether the finding is gone.
+ * the code for a finding, run the engine that reported it again and say what
+ * the scanner sees now. A pattern re-scan can never prove a fix, so the
+ * results are:
  *
- * - `fixed`: the file no longer has a hit of the same rule, and the region
- *   around the original lines (their position in the new file, found with a
- *   line diff against the run's line snapshot, +-20 lines) has no hit of a
- *   rule of the same group either; the same vulnerable text was not moved to
- *   another file.
- * - `still_vulnerable`: the same fingerprint is still reported, or the same
- *   rule matches inside the region (a renamed variable, a moved line), or the
- *   same text moved to another file.
- * - `inconclusive`: everything that is neither, with a reason: the file was
- *   removed, is a symbolic link now, is too large or binary, the engine is
- *   not available, the rule now matches elsewhere in the file (a new
- *   finding), only an inline suppression comment hides the hit
- *   (`suppressed-not-fixed`), and so on.
+ * - `still_vulnerable`: the same finding is still reported, the rule (or a
+ *   rule of its group) matches near the original lines, a hit of the rule or
+ *   its group that the run did not report appears anywhere in the project
+ *   (moved or new code), the same secret value is anywhere in the project
+ *   (also base64 or hex encoded), or the dependency is still present at an
+ *   affected version.
+ * - `not_detected`: the scanner no longer finds it. That is NOT proof of a
+ *   fix: whoever changed the code must read the change and say what it
+ *   changed. A `residue` warning (the API the rule is about still appears
+ *   near the original lines, or the file aliases it) makes it fail too.
+ * - `inconclusive`: neither could be shown, with a reason.
  *
  * code-audit never changes a file and never calls an LLM. Files are read
- * without following symbolic links, paths stay inside the audit root, and
- * external tools run with the same hardening and time limits as in a scan.
- * The result is appended to verdicts.json (`fixes`); the verdicts are not
- * changed.
+ * without following symbolic links, paths stay inside the audit root,
+ * external tools run with the hardening and time limits of a scan. Results
+ * are appended to verdicts.json (`fixes`); the verdicts are not changed.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -33,19 +31,30 @@ import {
   type Finding,
 } from "./finding.js";
 import { inventory, MAX_TEXT_FILE_BYTES, type InventoryFile, type InventoryResult } from "./inventory.js";
-import { SOURCE_LIKE_LANGUAGES } from "./language.js";
+import { detectLanguage, SOURCE_LIKE_LANGUAGES } from "./language.js";
 import {
   LINE_SNAPSHOT_FILE,
   LineSnapshotSchema,
   hashLines,
   mapLineRange,
+  recordsDigest,
+  saltedSecretHash,
   sha256Hex,
   snapshotHashes,
+  toolConfigHashes,
   type LineSnapshot,
 } from "./lineSnapshot.js";
 import { TOOL_VERSION } from "./meta.js";
 import { PathJailError, resolveInside } from "./pathJail.js";
-import { MAX_PATTERN_LINE_LENGTH, redactionsForFile, ruleMatchesFile, scanRules, type LoadedRule, type RuleHit, type RuleSet } from "./rules.js";
+import {
+  MAX_PATTERN_LINE_LENGTH,
+  redactionsForFile,
+  ruleMatchesFile,
+  scanRules,
+  type LoadedRule,
+  type RuleHit,
+  type RuleSet,
+} from "./rules.js";
 import { parseRunFile, MAX_RUN_FILE_BYTES } from "./runSchemas.js";
 import {
   RunStoreError,
@@ -53,39 +62,47 @@ import {
   loadRun,
   recordFixChecks,
   requireAuditRoot,
+  ruleSetHash,
   ruleSetOfRun,
   type FixRecord,
   type LoadedRun,
   type ResolveRunOptions,
 } from "./runstore.js";
 import { readFileNoFollow, SafeFsError, printable } from "./safeFs.js";
-import { runSca, type HttpClient } from "./sca.js";
+import { normalizePackageName, runSca, versionComparator, type HttpClient } from "./sca.js";
 import { scanSecrets } from "./secrets.js";
-import { splitLines } from "./redact.js";
+import { redactText, splitLines } from "./redact.js";
 import { findTool } from "./external/discover.js";
-import { runGitleaks } from "./external/gitleaks.js";
+import { runGitleaks, secretHash } from "./external/gitleaks.js";
 import { HISTORY_ENGINE } from "./external/gitleaksHistory.js";
 import { defaultOpengrepRulesDir } from "./external/opengrepRules.js";
-import { runOsvScanner } from "./external/osvScanner.js";
 import { runSemgrep } from "./external/semgrep.js";
 
-export const FIX_RESULTS = ["fixed", "still_vulnerable", "inconclusive"] as const;
+export const FIX_RESULTS = ["still_vulnerable", "not_detected", "inconclusive"] as const;
 export type FixResult = (typeof FIX_RESULTS)[number];
 
 /** Lines around the original location that count as "nearby". */
 export const FIX_NEARBY_LINES = 20;
+/** Files read for the project-wide passes at most this large; larger ones make a check inconclusive. */
+export const VERIFY_MAX_FILE_BYTES = 16 * 1024 * 1024;
 
 /** Machine-readable reasons of a check, with the result each one gives. */
 export const FIX_REASONS = {
-  "no-match": "fixed",
+  "no-match": "not_detected",
   "same-fingerprint": "still_vulnerable",
   "nearby-match": "still_vulnerable",
-  moved: "still_vulnerable",
-  "same-rule-elsewhere": "inconclusive",
+  "moved-or-new": "still_vulnerable",
+  "value-still-present": "still_vulnerable",
+  "dependency-still-affected": "still_vulnerable",
   "group-rule-nearby": "inconclusive",
   "suppressed-not-fixed": "inconclusive",
   "rule-no-longer-applies": "inconclusive",
-  "engine-config-changed": "inconclusive",
+  "tool-config-changed": "inconclusive",
+  "run-files-modified": "inconclusive",
+  "rules-changed": "inconclusive",
+  "unread-files": "inconclusive",
+  "no-value-hash": "inconclusive",
+  unpinned: "inconclusive",
   removed: "inconclusive",
   symlink: "inconclusive",
   "not-a-file": "inconclusive",
@@ -102,6 +119,14 @@ export const FIX_REASONS = {
 } as const satisfies Record<string, FixResult>;
 export type FixReason = keyof typeof FIX_REASONS;
 
+/** A trace of the dangerous API near a finding the rule no longer matches. */
+export interface ResidueWarning {
+  /** `token`: a residue token in the region; `indirection`: aliasing or dynamic access of it in the file. */
+  kind: "token" | "indirection";
+  token: string;
+  line: number;
+}
+
 export interface FixCheck {
   findingId: string;
   fingerprint: string;
@@ -113,10 +138,16 @@ export interface FixCheck {
   reason: FixReason;
   /** One line for a person; names the rule, lines and files involved. */
   detail: string;
+  /** SHA-256 of the file as it was checked (absent when it could not be read). */
+  fileSha256?: string;
   /** Fingerprint of the hit that stands where the finding was, when there is one. */
   newFingerprint?: string;
-  /** Hits of the re-run that decided the result (at most 5). */
+  /** Hits that decided the result (at most 5). */
   matches?: Array<{ ruleId: string; file: string; line: number; fingerprint: string }>;
+  /** `not_detected` only: what of the rule's API is still there (at most 10). */
+  residue?: ResidueWarning[];
+  /** True only for `not_detected` without residue: the check has nothing more to say. */
+  passed: boolean;
 }
 
 export interface VerifyFixOptions extends ResolveRunOptions {
@@ -124,7 +155,7 @@ export interface VerifyFixOptions extends ResolveRunOptions {
   all?: boolean;
   /** PATH used to find external tools (default: the process PATH). */
   pathEnv?: string;
-  /** No OSV.dev queries: dependency findings are inconclusive. */
+  /** No OSV.dev queries. */
   offline?: boolean;
   /** OSV.dev client (tests). */
   http?: HttpClient;
@@ -132,6 +163,8 @@ export interface VerifyFixOptions extends ResolveRunOptions {
   timeoutMs?: number;
   /** Do not append the results to verdicts.json. */
   noRecord?: boolean;
+  /** Accept a rule set that differs from the one the run was scanned with. */
+  allowRulesChange?: boolean;
 }
 
 export interface VerifyFixResult {
@@ -139,7 +172,9 @@ export interface VerifyFixResult {
   runDir: string;
   root: string;
   checks: FixCheck[];
-  summary: Record<FixResult, number>;
+  summary: Record<FixResult, number> & { residue: number };
+  /** True when every check is `not_detected` without residue (the CLI's exit code 0). */
+  passed: boolean;
   /** Records appended to verdicts.json. */
   recorded: number;
   refreshed: string[];
@@ -166,10 +201,11 @@ interface Decision {
   detail: string;
   newFingerprint?: string;
   matches?: CheckHit[];
+  residue?: ResidueWarning[];
 }
 
 type FileState =
-  | { kind: "ok"; abs: string; text: string; buffer: Buffer }
+  | { kind: "ok"; abs: string; text: string; sha256: string }
   | { kind: Exclude<FixReason, "no-match">; detail: string };
 
 interface Context {
@@ -177,10 +213,11 @@ interface Context {
   root: string;
   ruleSet: RuleSet | null;
   snapshot: LineSnapshot | undefined;
-  untrusted: boolean;
-  scanStartedMs: number;
   options: VerifyFixOptions;
+  /** Inventory built like `--untrusted` (default-excluded directories included). */
   inventory?: InventoryResult;
+  /** Fingerprints of every record of the run (any status). */
+  reported: Set<string>;
   notices: string[];
 }
 
@@ -188,17 +225,12 @@ function decision(reason: FixReason, detail: string, extra: Partial<Decision> = 
   return { result: FIX_REASONS[reason], reason, detail, ...extra };
 }
 
-/** Whitespace-free evidence: the part of a fingerprint that is not the path. */
-function evidenceKey(ruleId: string, evidence: string): string {
-  return `${ruleId}\n${evidence.replace(/\s+/g, "")}`;
-}
-
 function location(hit: CheckHit): string {
   return `${printable(hit.file, 200)}:${hit.startLine}`;
 }
 
 function inventoryOf(context: Context): InventoryResult {
-  context.inventory ??= inventory(context.root, { ownRunDirs: [context.run.runDir], untrusted: context.untrusted });
+  context.inventory ??= inventory(context.root, { ownRunDirs: [context.run.runDir], untrusted: true });
   return context.inventory;
 }
 
@@ -216,7 +248,7 @@ function readCurrentFile(root: string, file: string): FileState {
   try {
     stat = fs.lstatSync(abs);
   } catch {
-    return { kind: "removed", detail: `${printable(file, 200)} no longer exists (a removed file is not counted as fixed)` };
+    return { kind: "removed", detail: `${printable(file, 200)} no longer exists (a removed file is not counted as not detected)` };
   }
   if (stat.isSymbolicLink()) {
     return { kind: "symlink", detail: `${printable(file, 200)} is now a symbolic link; it is not followed` };
@@ -247,11 +279,10 @@ function readCurrentFile(root: string, file: string): FileState {
     throw error;
   }
   if (buffer === undefined) {
-    return { kind: "removed", detail: `${printable(file, 200)} no longer exists (a removed file is not counted as fixed)` };
+    return { kind: "removed", detail: `${printable(file, 200)} no longer exists (a removed file is not counted as not detected)` };
   }
-  const head = buffer.subarray(0, 8192);
-  if (head.includes(0)) return { kind: "binary", detail: `${printable(file, 200)} is a binary file now` };
-  return { kind: "ok", abs, text: buffer.toString("utf8"), buffer };
+  if (buffer.subarray(0, 8192).includes(0)) return { kind: "binary", detail: `${printable(file, 200)} is a binary file now` };
+  return { kind: "ok", abs, text: buffer.toString("utf8"), sha256: sha256Hex(buffer.toString("utf8")) };
 }
 
 function readSnapshot(runDir: string, notices: string[]): LineSnapshot | undefined {
@@ -272,11 +303,15 @@ function nearbyRegion(context: Context, finding: Finding, text: string): { from:
   if (!entry || salt === undefined) return undefined;
   const oldHashes = snapshotHashes(entry);
   if (!oldHashes) return undefined;
-  const newHashes = hashLines(text, salt);
-  let mapped = mapLineRange(oldHashes, newHashes, finding.startLine, finding.endLine);
+  let mapped = mapLineRange(oldHashes, hashLines(text, salt), finding.startLine, finding.endLine);
   if (sha256Hex(text) === entry.sha256) mapped = { from: finding.startLine, to: finding.endLine, exact: true };
   if (!mapped) return undefined;
   return { from: Math.max(1, mapped.from - FIX_NEARBY_LINES), to: mapped.to + FIX_NEARBY_LINES };
+}
+
+/** The region used when the lines cannot be mapped: the original lines +-20. */
+function unmappedRegion(finding: Finding): { from: number; to: number } {
+  return { from: Math.max(1, finding.startLine - FIX_NEARBY_LINES), to: finding.endLine + FIX_NEARBY_LINES };
 }
 
 function overlaps(hit: CheckHit, region: { from: number; to: number }): boolean {
@@ -284,18 +319,16 @@ function overlaps(hit: CheckHit, region: { from: number; to: number }): boolean 
 }
 
 /**
- * The verdict on one file from the hits of the re-run there. `hits` are the
- * hits of the rule and of the rules of its group; `region` is the mapped
- * nearby region, or undefined when the lines could not be mapped (then the
- * original lines +-20 decide "nearby" for the same rule, and a group hit
- * anywhere in the file blocks "fixed"). `fileLevel`: dependency findings,
- * where any hit of the same rule in the file is the same finding.
+ * The verdict on the finding's own file from the hits of the re-run there
+ * (the rule and the rules of its group). Hits of other findings the run
+ * reported are not this finding; a new hit elsewhere in the file is left to
+ * the project-wide pass (`newHits`).
  */
-function decide(
+function decideInFile(
+  context: Context,
   finding: Finding,
   hits: readonly CheckHit[],
   region: { from: number; to: number } | undefined,
-  fileLevel = false,
 ): Decision {
   const same = hits.filter((hit) => hit.ruleId === finding.ruleId);
   const exact = same.find((hit) => hit.fingerprint === finding.fingerprint);
@@ -305,20 +338,8 @@ function decide(
       matches: [exact],
     });
   }
-  const strong = same.filter((hit) => !hit.weak);
-  const others = hits.filter((hit) => hit.ruleId !== finding.ruleId && !hit.weak);
-  if (fileLevel && strong.length > 0) {
-    const first = strong[0] as CheckHit;
-    return decision("nearby-match", `${finding.ruleId} still matches in ${printable(finding.file, 200)} (${printable(first.evidence, 120)})`, {
-      newFingerprint: first.fingerprint,
-      matches: strong.slice(0, 5),
-    });
-  }
-  const near = region ?? {
-    from: Math.max(1, finding.startLine - FIX_NEARBY_LINES),
-    to: finding.endLine + FIX_NEARBY_LINES,
-  };
-  const nearby = strong.find((hit) => overlaps(hit, near));
+  const near = region ?? unmappedRegion(finding);
+  const nearby = same.find((hit) => !hit.weak && overlaps(hit, near) && !context.reported.has(hit.fingerprint));
   if (nearby) {
     return decision(
       "nearby-match",
@@ -327,33 +348,37 @@ function decide(
       { newFingerprint: nearby.fingerprint, matches: [nearby] },
     );
   }
-  if (strong.length > 0) {
-    return decision(
-      "same-rule-elsewhere",
-      `${finding.ruleId} no longer matches near the original lines but matches elsewhere in the file: ${strong
-        .slice(0, 3)
-        .map(location)
-        .join(", ")} (a new or moved finding; check it)`,
-      { matches: strong.slice(0, 5) },
-    );
-  }
-  const group = region ? others.filter((hit) => overlaps(hit, region)) : others;
-  if (group.length > 0 && !fileLevel) {
+  const group = hits.filter(
+    (hit) => hit.ruleId !== finding.ruleId && !hit.weak && overlaps(hit, near) && !context.reported.has(hit.fingerprint),
+  );
+  if (group.length > 0) {
     const first = group[0] as CheckHit;
-    return decision(
-      "group-rule-nearby",
-      `${finding.ruleId} no longer matches, but ${first.ruleId} of the same group matches at ${location(first)}` +
-        (region ? "" : " (lines not mapped: every hit of the group in the file counts)"),
-      { matches: group.slice(0, 5) },
-    );
-  }
-  if (group.length > 0 && fileLevel) {
-    const first = group[0] as CheckHit;
-    return decision("group-rule-nearby", `${finding.ruleId} is gone, but ${first.ruleId} is reported for the same dependency in ${printable(finding.file, 200)}`, {
+    return decision("nearby-match", `${finding.ruleId} no longer matches, but ${first.ruleId} of the same group matches at ${location(first)}`, {
+      newFingerprint: first.fingerprint,
       matches: group.slice(0, 5),
     });
   }
-  return decision("no-match", `${finding.ruleId} no longer matches ${printable(finding.file, 200)}${region || fileLevel ? "" : " (checked against the whole file)"}`);
+  const sibling = hits.find((hit) => !hit.weak && overlaps(hit, near) && hit.ruleId !== finding.ruleId);
+  if (sibling) {
+    return decision(
+      "group-rule-nearby",
+      `${finding.ruleId} no longer matches; ${sibling.ruleId} of the same group, reported by the run as another finding, matches at ${location(sibling)}`,
+      { matches: [sibling] },
+    );
+  }
+  return decision("no-match", `${finding.ruleId} no longer finds it in ${printable(finding.file, 200)}${region ? "" : " (lines not mapped)"}`);
+}
+
+/** Hits anywhere that the run did not report: moved or new code. */
+function newHits(context: Context, finding: Finding, hits: readonly CheckHit[]): Decision | undefined {
+  const fresh = hits.filter((hit) => !hit.weak && hit.fingerprint !== finding.fingerprint && !context.reported.has(hit.fingerprint));
+  if (fresh.length === 0) return undefined;
+  const first = fresh[0] as CheckHit;
+  return decision(
+    "moved-or-new",
+    `${first.ruleId} matches code the run did not report: ${fresh.slice(0, 3).map(location).join(", ")}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ""} (moved or new code)`,
+    { newFingerprint: first.fingerprint, matches: fresh.slice(0, 5) },
+  );
 }
 
 /** Built-in rule hits as the scan turns them into fingerprints. */
@@ -372,14 +397,7 @@ function hitsToChecks(hits: readonly RuleHit[]): CheckHit[] {
       provenance: { engine: "builtin-rules", rule: hit.rule.id, version: TOOL_VERSION },
     }),
   );
-  return disambiguateFingerprints(findings).map((finding) => ({
-    ruleId: finding.ruleId,
-    file: finding.file,
-    startLine: finding.startLine,
-    endLine: finding.endLine,
-    fingerprint: finding.fingerprint,
-    evidence: finding.evidence,
-  }));
+  return findingsToChecks(findings);
 }
 
 function findingsToChecks(findings: readonly Finding[]): CheckHit[] {
@@ -394,17 +412,6 @@ function findingsToChecks(findings: readonly Finding[]): CheckHit[] {
   }));
 }
 
-/** The same rule and the same text in another file: the code was moved, not fixed. */
-function movedTo(finding: Finding, elsewhere: readonly CheckHit[]): Decision | undefined {
-  const key = evidenceKey(finding.ruleId, finding.evidence);
-  const moved = elsewhere.find((hit) => hit.file !== finding.file && evidenceKey(hit.ruleId, hit.evidence) === key);
-  if (!moved) return undefined;
-  return decision("moved", `${finding.ruleId} reports the same code in another file: ${location(moved)}`, {
-    newFingerprint: moved.fingerprint,
-    matches: [moved],
-  });
-}
-
 /** True when a line of `lines` matches `pattern` (over-long lines fail open: true). */
 function anyLine(lines: readonly string[], pattern: RegExp): boolean {
   return lines.some((line) => line.length > MAX_PATTERN_LINE_LENGTH || pattern.test(line));
@@ -417,13 +424,142 @@ function ruleGate(rule: LoadedRule, entry: InventoryFile, text: string): string 
   }
   const lines = splitLines(text);
   if (rule.compiled.filePattern && !anyLine(lines, rule.compiled.filePattern)) {
-    return `${rule.id} no longer applies to ${printable(entry.relPath, 200)}: no line matches the rule's filePattern any more; check by hand that the change fixed the code rather than the file-level condition`;
+    return `${rule.id} no longer applies to ${printable(entry.relPath, 200)}: no line matches the rule's filePattern any more; the file-level condition changed, not necessarily the code`;
   }
   if (rule.compiled.fileAbsentPattern && anyLine(lines, rule.compiled.fileAbsentPattern)) {
-    return `${rule.id} no longer applies to ${printable(entry.relPath, 200)}: a line now matches the rule's fileAbsentPattern; check by hand that the change fixed the code rather than the file-level condition`;
+    return `${rule.id} no longer applies to ${printable(entry.relPath, 200)}: a line now matches the rule's fileAbsentPattern; the file-level condition changed, not necessarily the code`;
   }
   return undefined;
 }
+
+// ---- Residue ---------------------------------------------------------------
+
+const RESIDUE_STOPWORDS = new Set(["true", "false", "none", "null", "nil", "undefined"]);
+
+/**
+ * The literal tokens a rule is about: its `residue` field, or the literals of
+ * its prefilter (edge punctuation removed, short and keyword-like ones left out).
+ */
+export function residueTokens(rule: LoadedRule): string[] {
+  if (rule.residue) return [...rule.residue];
+  const literals = rule.compiled.prefilter?.literals ?? [];
+  const tokens = new Set<string>();
+  for (const literal of literals) {
+    const token = literal.replace(/^[^A-Za-z0-9_$]+|[^A-Za-z0-9_$]+$/g, "");
+    if (token.length >= 3 && !RESIDUE_STOPWORDS.has(token.toLowerCase())) tokens.add(token);
+  }
+  return [...tokens];
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+}
+
+/** A token as a word: not preceded or followed by a letter, digit or `_`. */
+function tokenPattern(token: string): RegExp {
+  return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(token)}(?![A-Za-z0-9_])`, "i");
+}
+
+/** Parts of a token that an alias or a dynamic lookup would name (`os.system` -> os, system). */
+function tokenParts(token: string): string[] {
+  return token.split(/[^A-Za-z0-9_$]+/).filter((part) => part.length >= 2);
+}
+
+/** Aliasing and dynamic access: an import alias, getattr, __import__, string-built eval/exec, ** spreading, base64. */
+const INDIRECTION =
+  /\bimport\s+[\w.]{1,200}\s+as\s+\w|\bfrom\s+[\w.]{1,200}\s+import\s[^\n]{0,300}\bas\s+\w|\bgetattr\s*\(|\b__import__\s*\(|\bimportlib\.import_module\s*\(|\b(?:eval|exec)\s*\([^\n]{0,300}(?:\+|%|\.format\(|\bf["'])|\*\*\s*[{\w]|\b(?:b64decode|base64|atob|fromCharCode|unhexlify|bytes\.fromhex|codecs\.decode)\b|\brequire\s*\(\s*[^"'`)\s]/;
+
+/**
+ * What of the rule's API is still there after its pattern stopped matching:
+ * a residue token in the region, or an aliasing or dynamic-access construct
+ * in the file next to (within 2 lines of) a part of one.
+ */
+function residueOf(rule: LoadedRule, group: readonly LoadedRule[], text: string, region: { from: number; to: number }): ResidueWarning[] {
+  const tokens = new Set<string>();
+  for (const member of group) for (const token of residueTokens(member)) tokens.add(token);
+  if (tokens.size === 0) for (const token of residueTokens(rule)) tokens.add(token);
+  const lines = splitLines(text);
+  const warnings: ResidueWarning[] = [];
+  const seen = new Set<string>();
+  const add = (warning: ResidueWarning): void => {
+    const key = `${warning.kind}\0${warning.token}\0${warning.line}`;
+    if (seen.has(key) || warnings.length >= 10) return;
+    seen.add(key);
+    warnings.push(warning);
+  };
+  const patterns = [...tokens].map((token) => ({ token, pattern: tokenPattern(token) }));
+  const parts = [...new Set([...tokens].flatMap(tokenParts))].map((part) => ({ part, pattern: tokenPattern(part) }));
+  for (let line = region.from; line <= Math.min(region.to, lines.length); line += 1) {
+    const textLine = (lines[line - 1] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
+    for (const { token, pattern } of patterns) if (pattern.test(textLine)) add({ kind: "token", token, line });
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    const textLine = (lines[index] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
+    if (!INDIRECTION.test(textLine)) continue;
+    const window = lines.slice(Math.max(0, index - 2), index + 3).join("\n").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
+    const named = parts.find(({ pattern }) => pattern.test(window));
+    if (named) add({ kind: "indirection", token: named.part, line: index + 1 });
+  }
+  return warnings;
+}
+
+function withResidue(outcome: Decision, residue: ResidueWarning[]): Decision {
+  if (residue.length === 0) return outcome;
+  const text = residue
+    .slice(0, 5)
+    .map((item) => `${item.kind === "token" ? "" : "indirection near "}${item.token} at line ${item.line}`)
+    .join(", ");
+  return { ...outcome, residue, detail: `${outcome.detail}; residue: ${text} (read the change: the API the rule is about is still there)` };
+}
+
+// ---- Files the project-wide passes cannot read -----------------------------
+
+/** Extensions of a language the inventory does not read as that language. */
+const UNREAD_EXTENSIONS: Partial<Record<string, readonly string[]>> = {
+  python: [".pyi", ".pyx", ".pxd", ".pxi", ".py3", ".rpy"],
+  javascript: [".es", ".es6", ".jsm", ".gs"],
+  typescript: [".d.mts", ".d.cts"],
+  shell: [".command", ".bashrc", ".profile"],
+  java: [".jsp", ".jspx"],
+  csharp: [".csx"],
+};
+
+/**
+ * Files the rule covers that the project pass could not read: over the size
+ * limit, or with an extension of a covered language the inventory does not
+ * classify. Such a file counts only when it holds a residue token of the
+ * rule (or cannot be read to tell).
+ */
+function unreadFiles(context: Context, rule: LoadedRule, tokens: readonly string[]): string[] {
+  const inv = inventoryOf(context);
+  const candidates: string[] = [];
+  for (const entry of inv.skipped) {
+    if (!/exceeds the .* limit/.test(entry.reason)) continue;
+    if (rule.languages.includes(detectLanguage(entry.relPath) as never)) candidates.push(entry.relPath);
+  }
+  const extensions = rule.languages.flatMap((language) => UNREAD_EXTENSIONS[language] ?? []);
+  if (extensions.length > 0) {
+    for (const entry of inv.files) {
+      if (entry.language !== "unknown") continue;
+      const lower = entry.relPath.toLowerCase();
+      if (extensions.some((extension) => lower.endsWith(extension))) candidates.push(entry.relPath);
+    }
+  }
+  const patterns = tokens.map(tokenPattern);
+  const result: string[] = [];
+  for (const relPath of candidates) {
+    let text: string | undefined;
+    try {
+      text = readFileNoFollow(path.join(context.root, ...relPath.split("/")), VERIFY_MAX_FILE_BYTES)?.toString("utf8");
+    } catch {
+      text = undefined;
+    }
+    if (text === undefined || patterns.length === 0 || patterns.some((pattern) => pattern.test(text as string))) result.push(relPath);
+  }
+  return result;
+}
+
+// ---- Engines ---------------------------------------------------------------
 
 /** An inventory entry for the file, or the decision when the scan would not read it now. */
 function inventoryEntry(context: Context, finding: Finding): InventoryFile | Decision {
@@ -437,30 +573,41 @@ function inventoryEntry(context: Context, finding: Finding): InventoryFile | Dec
   );
 }
 
-async function checkBuiltinRule(context: Context, finding: Finding, file: FileState & { kind: "ok" }): Promise<Decision> {
+function ruleOf(context: Context, finding: Finding): { rule: LoadedRule; group: LoadedRule[]; ruleSet: RuleSet } | Decision {
   const ruleSet = context.ruleSet;
   const rule = ruleSet?.rules.find((candidate) => candidate.id === finding.ruleId);
-  if (!ruleSet || !rule) {
-    return decision("rule-not-available", `rule ${printable(finding.ruleId, 100)} is not in the rule set in use`);
+  if (!ruleSet || !rule) return decision("rule-not-available", `rule ${printable(finding.ruleId, 100)} is not in the rule set in use`);
+  const group = rule.group ? ruleSet.rules.filter((candidate) => candidate.group === rule.group) : [rule];
+  return { rule, group, ruleSet };
+}
+
+/** The rule and its group over the whole project (untrusted inventory, comments disabled). */
+function projectHits(context: Context, ruleSet: RuleSet, group: readonly LoadedRule[]): CheckHit[] {
+  return hitsToChecks(scanRules(inventoryOf(context).files, { ...ruleSet, rules: [...group] }, { inlineIgnore: false }).hits);
+}
+
+async function checkBuiltinRule(context: Context, finding: Finding, file: FileState): Promise<Decision> {
+  const resolved = ruleOf(context, finding);
+  if (!("rule" in resolved)) return resolved;
+  const { rule, group, ruleSet } = resolved;
+  const all = projectHits(context, ruleSet, group);
+  // Moved or new code anywhere is decided first: it holds whatever the file says.
+  if (file.kind !== "ok") {
+    return newHits(context, finding, all) ?? decision(file.kind, file.detail);
   }
   const entryOrDecision = inventoryEntry(context, finding);
-  if (!("relPath" in entryOrDecision)) return entryOrDecision;
+  if (!("relPath" in entryOrDecision)) return newHits(context, finding, all) ?? entryOrDecision;
   const entry = entryOrDecision;
   if (!entry.scannable || entry.language === "unknown") {
-    return decision("not-scannable", `${printable(finding.file, 200)} is not matched against rules now`);
+    return newHits(context, finding, all) ?? decision("not-scannable", `${printable(finding.file, 200)} is not matched against rules now`);
   }
-  const group = rule.group
-    ? ruleSet.rules.filter((candidate) => candidate.group === rule.group)
-    : [rule];
-  const restricted: RuleSet = { ...ruleSet, rules: group };
-  const raw = scanRules([entry], restricted, { inlineIgnore: false });
   const region = nearbyRegion(context, finding, file.text);
-  const plain = decide(finding, hitsToChecks(raw.hits), region);
-  if (plain.result !== "fixed") {
+  const inFile = all.filter((hit) => hit.file === finding.file);
+  const plain = decideInFile(context, finding, inFile, region);
+  if (plain.result === "still_vulnerable") {
     // Suppression is not a fix: the same scan with the comments honoured.
-    const honoured = scanRules([entry], restricted, { inlineIgnore: true });
-    const withComments = decide(finding, hitsToChecks(honoured.hits), region);
-    if (withComments.result === "fixed") {
+    const honoured = hitsToChecks(scanRules([entry], { ...ruleSet, rules: group }, { inlineIgnore: true }).hits);
+    if (decideInFile(context, finding, honoured, region).result === "not_detected" && !newHits(context, finding, honoured)) {
       return decision(
         "suppressed-not-fixed",
         `${finding.ruleId} still matches ${printable(finding.file, 200)}; only a code-audit:ignore comment hides it (a suppression is not a fix)`,
@@ -469,55 +616,132 @@ async function checkBuiltinRule(context: Context, finding: Finding, file: FileSt
     }
     return plain;
   }
+  const moved = newHits(context, finding, all);
+  if (moved) return moved;
+  const tokens = [...new Set(group.flatMap(residueTokens))];
+  const unread = unreadFiles(context, rule, tokens);
+  if (unread.length > 0) {
+    return decision(
+      "unread-files",
+      `files the rule covers could not be checked (over the size limit or of an extension the scan does not read) and mention what the rule is about: ${unread
+        .slice(0, 3)
+        .map((item) => printable(item, 200))
+        .join(", ")}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""}`,
+    );
+  }
+  if (plain.result !== "not_detected") return plain;
   const gate = ruleGate(rule, entry, file.text);
   if (gate) return decision("rule-no-longer-applies", gate);
-  // Moved to another file: the rule (only) over the rest of the tree.
-  const inv = inventoryOf(context);
-  const others = inv.files.filter((candidate) => candidate.relPath !== entry.relPath);
-  const elsewhere = scanRules(others, { ...ruleSet, rules: [rule] }, { inlineIgnore: false });
-  return movedTo(finding, hitsToChecks(elsewhere.hits)) ?? plain;
+  return withResidue(plain, residueOf(rule, group, file.text, region ?? unmappedRegion(finding)));
 }
 
-async function checkBuiltinSecret(context: Context, finding: Finding, file: FileState & { kind: "ok" }): Promise<Decision> {
-  const entryOrDecision = inventoryEntry(context, finding);
-  if (!("relPath" in entryOrDecision)) return entryOrDecision;
-  const entry = entryOrDecision;
-  const ruleSet = context.ruleSet;
-  const redactions = (target: InventoryFile): ReturnType<typeof redactionsForFile> | undefined =>
-    ruleSet ? redactionsForFile(target, ruleSet) : undefined;
-  const result = scanSecrets([entry], { lineRedactions: () => redactions(entry) });
-  const hits = findingsToChecks(result.findings);
-  const region = nearbyRegion(context, finding, file.text);
-  const plain = decide(finding, hits, region);
-  if (plain.result !== "fixed") return plain;
-  const inv = inventoryOf(context);
-  const others = inv.files.filter((candidate) => candidate.relPath !== entry.relPath);
-  const byPath = new Map(others.map((candidate) => [candidate.relPath, candidate]));
-  const elsewhere = scanSecrets(others, {
-    lineRedactions: (relPath) => {
-      const target = byPath.get(relPath);
-      return target ? redactions(target) : undefined;
-    },
-  });
-  const moved = movedTo(finding, findingsToChecks(elsewhere.findings));
-  if (moved) return moved;
-  return { ...plain, detail: `${plain.detail}; a secret that was committed stays in the git history: rotate it` };
-}
+// ---- Secrets ---------------------------------------------------------------
 
-/** An engine configuration file of the repository changed after the scan. */
-function configChangedSince(context: Context, names: readonly string[]): string | undefined {
-  for (const name of names) {
-    try {
-      const stat = fs.lstatSync(path.join(context.root, name));
-      if (stat.mtimeMs > context.scanStartedMs) return name;
-    } catch {
-      // not present
+/** Strings a secret value may appear as: words, quoted strings, assignment values, and their base64 and hex decodings. */
+function* candidateValues(text: string): Generator<string> {
+  const patterns = [
+    /[A-Za-z0-9_\-.~+/]{8,}={0,2}/g,
+    /"([^"\n]{4,512})"/g,
+    /'([^'\n]{4,512})'/g,
+    /`([^`\n]{4,512})`/g,
+    /[=:]\s*([^\s"'`,;]{4,512})/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const value = match[1] ?? match[0];
+      yield value;
+      if (/^[A-Za-z0-9+/_-]{12,}={0,2}$/.test(value)) {
+        const decoded = Buffer.from(value.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+        if (decoded.length >= 4 && !decoded.includes("�")) yield decoded;
+      }
+      if (/^(?:[0-9a-fA-F]{2}){4,}$/.test(value)) {
+        const decoded = Buffer.from(value, "hex").toString("utf8");
+        if (!decoded.includes("�")) yield decoded;
+      }
     }
+  }
+}
+
+/**
+ * Where the secret value of `finding` (its salted hash in lines.json) still
+ * is: every text file of the untrusted inventory, dotfiles and `.env`
+ * included, plain or base64/hex encoded. Returns undefined when not found.
+ */
+function valueLocation(context: Context, target: string): { file: string; line: number } | "unreadable" | undefined {
+  const salt = context.snapshot?.salt as string;
+  const inv = inventoryOf(context);
+  const matches = (value: string): boolean => saltedSecretHash(salt, secretHash(value)) === target;
+  for (const entry of [...inv.files, ...inv.toolOutput]) {
+    if (entry.toolOutput) continue;
+    let text: string | undefined;
+    try {
+      text = readFileNoFollow(entry.absPath, VERIFY_MAX_FILE_BYTES)?.toString("utf8");
+    } catch {
+      text = undefined;
+    }
+    if (text === undefined) continue;
+    const lines = splitLines(text);
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index] as string;
+      if (line.length > 64 * 1024) continue;
+      for (const candidate of candidateValues(line)) {
+        if (matches(candidate)) return { file: entry.relPath, line: index + 1 };
+      }
+    }
+  }
+  for (const entry of inv.skipped) {
+    if (/exceeds the .* limit/.test(entry.reason)) return "unreadable";
   }
   return undefined;
 }
 
-async function checkGitleaks(context: Context, finding: Finding, file: FileState & { kind: "ok" }): Promise<Decision> {
+/** The common part of the secret checks after the detector ran on the file. */
+function secretOutcome(context: Context, finding: Finding, plain: Decision, fresh: Decision | undefined): Decision {
+  if (plain.result === "still_vulnerable") return plain;
+  const target = context.snapshot?.secrets?.[finding.fingerprint];
+  if (target !== undefined) {
+    const where = valueLocation(context, target);
+    if (where === "unreadable") {
+      return decision("unread-files", "files over the size limit could not be searched for the same secret value");
+    }
+    if (where) {
+      return decision(
+        "value-still-present",
+        `the same secret value is still in the project at ${printable(where.file, 200)}:${where.line} (possibly re-quoted, renamed or encoded)`,
+      );
+    }
+  }
+  if (fresh) return fresh;
+  if (target === undefined) {
+    return decision(
+      "no-value-hash",
+      "the run did not record a hash of the secret value (an older run or a private key block), so a copy of it elsewhere cannot be ruled out",
+    );
+  }
+  return { ...plain, detail: `${plain.detail}; a secret that was committed stays in the git history: rotate it` };
+}
+
+async function checkBuiltinSecret(context: Context, finding: Finding, file: FileState): Promise<Decision> {
+  const inv = inventoryOf(context);
+  const ruleSet = context.ruleSet;
+  const byPath = new Map(inv.files.map((candidate) => [candidate.relPath, candidate]));
+  const result = scanSecrets(inv.files, {
+    lineRedactions: (relPath) => {
+      const target = byPath.get(relPath);
+      return target && ruleSet ? redactionsForFile(target, ruleSet) : undefined;
+    },
+  });
+  const all = findingsToChecks(result.findings.filter((candidate) => candidate.ruleId === finding.ruleId));
+  const fresh = newHits(context, finding, all);
+  if (file.kind !== "ok") {
+    return secretOutcome(context, finding, decision(file.kind, file.detail), fresh);
+  }
+  const region = nearbyRegion(context, finding, file.text);
+  const plain = decideInFile(context, finding, all.filter((hit) => hit.file === finding.file), region);
+  return secretOutcome(context, finding, plain, fresh);
+}
+
+async function checkGitleaks(context: Context, finding: Finding, file: FileState): Promise<Decision> {
   const info = await findTool("gitleaks", { pathEnv: context.options.pathEnv });
   if (!info) return decision("engine-unavailable", "gitleaks is not installed (not found on PATH)");
   const result = await runGitleaks({
@@ -529,20 +753,16 @@ async function checkGitleaks(context: Context, finding: Finding, file: FileState
   if (result.outcome.timedOut || result.outcome.exitCode !== 0) {
     return decision("engine-failed", `gitleaks ${result.outcome.timedOut ? "timed out" : `exited with code ${result.outcome.exitCode}`}`);
   }
-  const inFile = result.findings.filter((candidate) => candidate.file === finding.file);
+  const all = findingsToChecks(result.findings.filter((candidate) => candidate.ruleId === finding.ruleId));
+  const fresh = newHits(context, finding, all);
+  if (file.kind !== "ok") return secretOutcome(context, finding, decision(file.kind, file.detail), fresh);
   const region = nearbyRegion(context, finding, file.text);
-  const plain = decide(finding, findingsToChecks(inFile), region);
-  if (plain.result !== "fixed") return plain;
-  if (/gitleaks:allow/i.test(file.text)) {
+  const plain = decideInFile(context, finding, all.filter((hit) => hit.file === finding.file), region);
+  const outcome = secretOutcome(context, finding, plain, fresh);
+  if (outcome.result === "not_detected" && /gitleaks:allow/i.test(file.text)) {
     return decision("suppressed-not-fixed", `${printable(finding.file, 200)} holds a gitleaks:allow comment; a suppression is not a fix`);
   }
-  const changed = configChangedSince(context, [".gitleaks.toml", ".gitleaksignore"]);
-  if (changed) {
-    return decision("engine-config-changed", `${changed} was changed after the scan; gitleaks reads it, so the finding may only be hidden`);
-  }
-  const moved = movedTo(finding, findingsToChecks(result.findings.filter((candidate) => candidate.file !== finding.file)));
-  if (moved) return moved;
-  return { ...plain, detail: `${plain.detail}; a secret that was committed stays in the git history: rotate it` };
+  return outcome;
 }
 
 /** The raw rule with this id from the Opengrep rules directory, or undefined. */
@@ -553,8 +773,7 @@ function opengrepRule(rulesDir: string, ruleId: string): unknown {
       const abs = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         for (const nested of walk(abs)) out.push(nested);
-      }
-      else if (entry.isFile() && /\.ya?ml$/.test(entry.name)) out.push(abs);
+      } else if (entry.isFile() && /\.ya?ml$/.test(entry.name)) out.push(abs);
     }
     return out;
   };
@@ -579,17 +798,12 @@ function opengrepRule(rulesDir: string, ruleId: string): unknown {
   return undefined;
 }
 
-async function checkSast(
-  context: Context,
-  finding: Finding,
-  file: FileState & { kind: "ok" },
-  engine: "opengrep" | "semgrep",
-): Promise<Decision> {
+async function checkSast(context: Context, finding: Finding, file: FileState, engine: "opengrep" | "semgrep"): Promise<Decision> {
   const info = await findTool(engine, { pathEnv: context.options.pathEnv });
   if (!info) return decision("engine-unavailable", `${engine} is not installed (not found on PATH)`);
   const rule = opengrepRule(defaultOpengrepRulesDir(), finding.ruleId);
   if (!rule) return decision("rule-not-available", `rule ${printable(finding.ruleId, 100)} is not in the Opengrep rules in use`);
-  // Only this rule, only this file.
+  // Only this rule, over the whole project (moved or new code counts).
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-verify-"));
   try {
     fs.writeFileSync(path.join(dir, "rule.yml"), stringifyYaml({ rules: [rule] }), { mode: 0o600 });
@@ -599,22 +813,20 @@ async function checkSast(
       engine,
       rulesDir: dir,
       version: info.version,
-      targets: [file.abs],
       timeoutMs: context.options.timeoutMs,
     });
     if (!result.ok) {
       return decision("engine-failed", `${engine} ${result.outcome.timedOut ? "timed out" : `exited with code ${result.outcome.exitCode}`}`);
     }
-    const inFile = result.findings.filter((candidate) => candidate.file === finding.file && candidate.ruleId === finding.ruleId);
+    const all = findingsToChecks(result.findings.filter((candidate) => candidate.ruleId === finding.ruleId));
+    const fresh = newHits(context, finding, all);
+    if (file.kind !== "ok") return fresh ?? decision(file.kind, file.detail);
     const region = nearbyRegion(context, finding, file.text);
-    const plain = decide(finding, findingsToChecks(inFile), region);
-    if (plain.result !== "fixed") return plain;
-    if (/\bnosem(?:grep)?\b/i.test(file.text)) {
+    const plain = decideInFile(context, finding, all.filter((hit) => hit.file === finding.file), region);
+    if (plain.result === "still_vulnerable") return plain;
+    if (fresh) return fresh;
+    if (plain.result === "not_detected" && /\bnosem(?:grep)?\b/i.test(file.text)) {
       return decision("suppressed-not-fixed", `${printable(finding.file, 200)} holds a nosemgrep comment; a suppression is not a fix`);
-    }
-    const changed = configChangedSince(context, [".semgrepignore"]);
-    if (changed) {
-      return decision("engine-config-changed", `${changed} was changed after the scan; ${engine} reads it, so the finding may only be hidden`);
     }
     return plain;
   } finally {
@@ -622,119 +834,210 @@ async function checkSast(
   }
 }
 
-/** Dependency findings of the same package in the same file. */
-function samePackage(finding: Finding, candidates: readonly Finding[]): Finding[] {
-  const name = (finding.package ?? "").toLowerCase();
-  return candidates.filter(
-    (candidate) => candidate.file === finding.file && (candidate.package ?? "").toLowerCase() === name,
-  );
+// ---- Dependencies -------------------------------------------------------
+
+/** Files that may declare a dependency, besides the manifests and lockfiles the inventory knows. */
+const DEPENDENCY_FILE =
+  /(?:^|\/)(?:requirements[^/]*\.(?:txt|in)|constraints[^/]*\.txt|requirements\/[^/]+\.txt|pyproject\.toml|Pipfile(?:\.lock)?|setup\.(?:cfg|py)|poetry\.lock|uv\.lock|pdm\.lock|pylock[^/]*\.toml|package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|go\.(?:mod|sum)|Cargo\.(?:toml|lock)|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.(?:csproj|fsproj|vbproj)|packages\.(?:config|lock\.json)|Directory\.Packages\.props|Gemfile(?:\.lock)?|composer\.(?:json|lock)|environment\.ya?ml)$/i;
+
+/** A package name inside dependency text (PyPI spellings `a-b`, `a_b`, `a.b` are one name). */
+function packageNamePattern(name: string, ecosystem: string | undefined): RegExp {
+  const parts = name.split(/[-_.]+/).map(escapeRegExp);
+  const body = ecosystem?.toLowerCase() === "pypi" ? parts.join("[-_.]+") : escapeRegExp(name);
+  return new RegExp(`(?<![A-Za-z0-9_.@/-])${body}(?![A-Za-z0-9_-])`, "i");
 }
 
-async function checkSca(context: Context, finding: Finding): Promise<Decision> {
-  if (context.options.offline) {
-    return decision("offline", "dependency advisories need OSV.dev, and this check runs offline");
-  }
+async function checkDependency(context: Context, finding: Finding): Promise<Decision> {
+  const name = finding.package;
+  if (!name) return decision("no-engine", "the dependency finding names no package");
+  const ecosystem = finding.ecosystem;
+  const normalized = normalizePackageName(name, ecosystem);
   const inv = inventoryOf(context);
+  // Every resolved occurrence of the package in every dependency file.
+  const parsed = await runSca({ root: context.root, inventory: inv, offline: true });
+  const occurrences = parsed.packages.filter(
+    (pkg) => normalizePackageName(pkg.name, pkg.ecosystem) === normalized && (!ecosystem || pkg.ecosystem.toLowerCase() === ecosystem.toLowerCase()),
+  );
+  // Files that name the package without a resolved, pinned version (a range, a moved entry, a file the parser does not read).
+  const resolvedFiles = new Set(occurrences.map((pkg) => pkg.file));
+  const pattern = packageNamePattern(name, ecosystem);
+  const named: string[] = [];
+  const pinnedAffected: string[] = [];
+  for (const entry of inv.files) {
+    if (!DEPENDENCY_FILE.test(entry.relPath) && !inv.manifests.some((manifest) => manifest.relPath === entry.relPath)) continue;
+    if (resolvedFiles.has(entry.relPath)) continue;
+    let text: string | undefined;
+    try {
+      text = readFileNoFollow(entry.absPath, VERIFY_MAX_FILE_BYTES)?.toString("utf8");
+    } catch {
+      text = undefined;
+    }
+    if (text !== undefined && pattern.test(text)) {
+      named.push(entry.relPath);
+      // A pin the parser did not resolve (pyproject.toml dependencies, setup.cfg): name==version.
+      const pin = new RegExp(`${pattern.source}\\s*(?:\\[[^\\]\\n]{0,100}\\])?\\s*(?:==|===|@)\\s*v?${escapeRegExp(finding.installedVersion ?? "\u0000")}(?![0-9A-Za-z.])`, "i");
+      if (finding.installedVersion && pin.test(text)) pinnedAffected.push(entry.relPath);
+    }
+  }
+  const compare = versionComparator(ecosystem);
+  const vulnerable = occurrences.filter((pkg) => pkg.version === finding.installedVersion);
+  if (vulnerable.length > 0) {
+    const first = vulnerable[0] as (typeof vulnerable)[number];
+    return decision(
+      "dependency-still-affected",
+      `${printable(name, 100)}@${printable(first.version, 60)} is still in ${printable(first.file, 200)}`,
+    );
+  }
+  if (pinnedAffected.length > 0) {
+    return decision(
+      "dependency-still-affected",
+      `${printable(name, 100)} is still pinned to ${printable(finding.installedVersion ?? "", 60)} in ${printable(pinnedAffected[0] as string, 200)}`,
+    );
+  }
+  if (named.length > 0) {
+    return decision(
+      "unpinned",
+      `${printable(name, 100)} is named in ${named.slice(0, 3).map((item) => printable(item, 200)).join(", ")} without a resolved pinned version; a range may still admit an affected version`,
+    );
+  }
+  if (occurrences.length === 0) {
+    return decision("no-match", `${printable(name, 100)} is no longer listed in any dependency file of the project`);
+  }
+  // Pinned elsewhere or to another version: affected?
+  const unknown: typeof occurrences = [];
+  for (const pkg of occurrences) {
+    if (finding.fixedVersion && compare(pkg.version, finding.fixedVersion) >= 0) continue;
+    unknown.push(pkg);
+  }
+  if (unknown.length === 0) {
+    return decision(
+      "no-match",
+      `every occurrence of ${printable(name, 100)} is pinned at or above ${printable(finding.fixedVersion ?? "", 60)} (${occurrences
+        .slice(0, 3)
+        .map((pkg) => `${printable(pkg.file, 200)}: ${printable(pkg.version, 60)}`)
+        .join(", ")})`,
+    );
+  }
+  if (context.options.offline) {
+    return decision("offline", `${printable(name, 100)} is pinned to versions not known to be fixed; an OSV.dev query is needed and this check runs offline`);
+  }
+  const files = new Set(unknown.map((pkg) => pkg.file));
   const restricted: InventoryResult = {
     ...inv,
-    files: inv.files.filter((candidate) => candidate.relPath === finding.file),
-    lockfiles: inv.lockfiles.filter((candidate) => candidate.relPath === finding.file),
-    manifests: inv.manifests.filter((candidate) => candidate.relPath === finding.file),
+    files: inv.files.filter((entry) => files.has(entry.relPath)),
+    lockfiles: inv.lockfiles.filter((entry) => files.has(entry.relPath)),
+    manifests: inv.manifests.filter((entry) => files.has(entry.relPath)),
   };
-  if (restricted.lockfiles.length === 0 && restricted.manifests.length === 0) {
-    return decision("not-scannable", `${printable(finding.file, 200)} is no longer read as a dependency file`);
-  }
-  const result = await runSca({
+  const queried = await runSca({
     root: context.root,
-    inventory: restricted,
+    inventory: restricted.lockfiles.length + restricted.manifests.length > 0 ? restricted : inv,
     offline: false,
     http: context.options.http,
     timeoutMs: context.options.timeoutMs ?? 10_000,
   });
-  if (result.degraded) return decision("engine-failed", "the OSV.dev queries did not complete");
-  const hits = findingsToChecks(samePackage(finding, result.findings));
-  const present = result.packages.some(
-    (pkg) => pkg.file === finding.file && pkg.name.toLowerCase() === (finding.package ?? "").toLowerCase(),
+  if (queried.degraded) return decision("engine-failed", "the OSV.dev queries did not complete");
+  const affected = queried.findings.find(
+    (candidate) =>
+      normalizePackageName(candidate.package ?? "", candidate.ecosystem) === normalized &&
+      (candidate.advisoryId === finding.advisoryId || candidate.ruleId === finding.ruleId),
   );
-  const outcome = decide(finding, hits, undefined, true);
-  if (outcome.result === "fixed") {
-    return {
-      ...outcome,
-      detail: present
-        ? `${printable(finding.package ?? "", 100)} in ${printable(finding.file, 200)} has no advisory ${printable(finding.advisoryId ?? finding.ruleId, 60)} any more`
-        : `${printable(finding.package ?? "", 100)} is no longer listed in ${printable(finding.file, 200)}`,
-    };
-  }
-  return outcome;
-}
-
-async function checkOsvScanner(context: Context, finding: Finding): Promise<Decision> {
-  if (context.options.offline) {
-    return decision("offline", "dependency advisories need OSV.dev, and this check runs offline");
-  }
-  const info = await findTool("osv-scanner", { pathEnv: context.options.pathEnv });
-  if (!info) return decision("engine-unavailable", "osv-scanner is not installed (not found on PATH)");
-  const result = await runOsvScanner({
-    root: context.root,
-    toolPath: info.path,
-    version: info.version,
-    offline: false,
-    timeoutMs: context.options.timeoutMs,
-  });
-  if (!result.ok) return decision("engine-failed", `osv-scanner ${result.outcome.timedOut ? "timed out" : `exited with code ${result.outcome.exitCode}`}`);
-  const changed = configChangedSince(context, ["osv-scanner.toml"]);
-  const outcome = decide(finding, findingsToChecks(samePackage(finding, result.findings)), undefined, true);
-  if (outcome.result === "fixed" && changed) {
-    return decision("engine-config-changed", `${changed} was changed after the scan; osv-scanner reads it, so the finding may only be hidden`);
-  }
-  return outcome;
-}
-
-async function checkFinding(context: Context, finding: Finding): Promise<Decision> {
-  const engine = finding.provenance.engine;
-  if (engine === HISTORY_ENGINE) {
+  if (affected) {
     return decision(
-      "history-finding",
-      "the secret was found in the git history; changing the working tree does not remove it: rotate the credential",
+      "dependency-still-affected",
+      `${printable(name, 100)}@${printable(affected.installedVersion ?? "", 60)} in ${printable(affected.file, 200)} is still affected by ${printable(finding.advisoryId ?? finding.ruleId, 60)}`,
     );
   }
-  const known = new Set(["builtin-rules", "builtin-secrets", "gitleaks", "opengrep", "semgrep", "osv", "osv-scanner"]);
-  const agentRule =
-    engine === "agent" && context.ruleSet?.rules.some((rule) => rule.id === finding.ruleId) === true;
-  if (!known.has(engine) && !agentRule) {
-    return decision("no-engine", `no engine to re-run for a finding of ${printable(engine, 60)}`);
+  return decision("no-match", `no occurrence of ${printable(name, 100)} is affected by ${printable(finding.advisoryId ?? finding.ruleId, 60)} any more`);
+}
+
+// ---- Run-level checks ------------------------------------------------------
+
+/** Why no finding of this run can be checked now, or undefined. */
+function runProblem(context: Context): Decision | undefined {
+  const run = context.run.run;
+  const integrity = run.integrity as { records?: unknown; lines?: unknown } | undefined;
+  const stored = context.run.verdictsDocument.runFiles;
+  if (integrity && typeof integrity.records === "string") {
+    const records = recordsDigest([...context.run.findings, ...context.run.hotspots]);
+    let lines: string | undefined;
+    try {
+      lines = readFileNoFollow(path.join(context.run.runDir, LINE_SNAPSHOT_FILE), MAX_RUN_FILE_BYTES)?.toString("utf8");
+    } catch {
+      lines = undefined;
+    }
+    const linesHash = lines === undefined ? undefined : sha256Hex(lines);
+    const changed =
+      records !== integrity.records ||
+      (typeof integrity.lines === "string" && linesHash !== integrity.lines) ||
+      (stored !== undefined && (stored.records !== records || stored.lines !== (linesHash ?? null)));
+    if (changed) {
+      return decision(
+        "run-files-modified",
+        "findings.json or lines.json of the run no longer match what the scan wrote (run files are not integrity-protected; scan again)",
+      );
+    }
   }
-  if (finding.kind === "finding" && finding.startLine < 1) {
-    return decision("no-engine", "the finding has no line to check");
+  const ruleSet = context.ruleSet;
+  if (!context.options.allowRulesChange && ruleSet && typeof run.rulesHash === "string" && run.rulesHash !== ruleSetHash(ruleSet)) {
+    return decision(
+      "rules-changed",
+      "the rule set in use is not the one the run was scanned with; scan again, or pass --allow-rules-change to check with it anyway",
+    );
+  }
+  const recorded = run.toolConfig as Record<string, string | null> | undefined;
+  const extra = recorded ? Object.keys(recorded).filter((name) => path.isAbsolute(name)) : [];
+  const current = toolConfigHashes(context.root, extra);
+  for (const [name, hash] of Object.entries(current)) {
+    const before = recorded ? (recorded[name] ?? null) : null;
+    if (hash !== before) {
+      return decision(
+        "tool-config-changed",
+        recorded
+          ? `${printable(name, 200)} was ${before === null ? "added" : hash === null ? "removed" : "changed"} after the scan; it changes what an engine reports`
+          : `${printable(name, 200)} exists and the run did not record the tool configuration (an older run); scan again`,
+      );
+    }
+  }
+  return undefined;
+}
+
+async function checkFinding(context: Context, finding: Finding): Promise<{ outcome: Decision; fileSha256?: string }> {
+  const engine = finding.provenance.engine;
+  if (engine === HISTORY_ENGINE) {
+    return {
+      outcome: decision(
+        "history-finding",
+        "the secret was found in the git history; changing the working tree does not remove it: rotate the credential",
+      ),
+    };
+  }
+  const known = new Set(["builtin-rules", "builtin-secrets", "gitleaks", "opengrep", "semgrep", "osv", "osv-scanner"]);
+  const agentRule = engine === "agent" && context.ruleSet?.rules.some((rule) => rule.id === finding.ruleId) === true;
+  if (!known.has(engine) && !agentRule) {
+    return { outcome: decision("no-engine", `no engine to re-run for a finding of ${printable(engine, 60)}`) };
   }
   const file = readCurrentFile(context.root, finding.file);
-  if (file.kind !== "ok") {
-    // A removed file: the same code may have moved elsewhere.
-    if (file.kind === "removed" && (engine === "builtin-rules" || agentRule)) {
-      const rule = context.ruleSet?.rules.find((candidate) => candidate.id === finding.ruleId);
-      if (rule && context.ruleSet) {
-        const elsewhere = scanRules(inventoryOf(context).files, { ...context.ruleSet, rules: [rule] }, { inlineIgnore: false });
-        const moved = movedTo(finding, hitsToChecks(elsewhere.hits));
-        if (moved) return moved;
-      }
-    }
-    return decision(file.kind, file.detail);
-  }
+  const fileSha256 = file.kind === "ok" ? file.sha256 : undefined;
+  let outcome: Decision;
   switch (engine) {
     case "builtin-secrets":
-      return checkBuiltinSecret(context, finding, file);
+      outcome = await checkBuiltinSecret(context, finding, file);
+      break;
     case "gitleaks":
-      return checkGitleaks(context, finding, file);
+      outcome = await checkGitleaks(context, finding, file);
+      break;
     case "opengrep":
     case "semgrep":
-      return checkSast(context, finding, file, engine);
+      outcome = await checkSast(context, finding, file, engine);
+      break;
     case "osv":
-      return checkSca(context, finding);
     case "osv-scanner":
-      return checkOsvScanner(context, finding);
+      outcome = await checkDependency(context, finding);
+      break;
     default:
-      return checkBuiltinRule(context, finding, file);
+      outcome = await checkBuiltinRule(context, finding, file);
   }
+  return { outcome, ...(fileSha256 ? { fileSha256 } : {}) };
 }
 
 function findTarget(run: LoadedRun, target: string): Finding {
@@ -747,8 +1050,8 @@ function findTarget(run: LoadedRun, target: string): Finding {
 }
 
 /**
- * Verify the fix of one finding (`target`: id or fingerprint) or, with
- * `all`, of every finding of the run whose status is confirmed or likely.
+ * Check one finding (`target`: id or fingerprint) or, with `all`, every
+ * finding of the run whose status is confirmed or likely.
  */
 export async function verifyFix(
   ref: string,
@@ -764,29 +1067,28 @@ export async function verifyFix(
   }
   const root = requireAuditRoot(run);
   const notices = [...run.notices];
-  const args = (run.run.args ?? {}) as Record<string, unknown>;
-  const started = typeof run.run.startedAt === "string" ? Date.parse(run.run.startedAt) : Number.NaN;
   const context: Context = {
     run,
     root,
     ruleSet: ruleSetOfRun(run),
     snapshot: readSnapshot(run.runDir, notices),
-    untrusted: args.untrusted === true,
-    scanStartedMs: Number.isFinite(started) ? started : 0,
     options,
+    reported: new Set([...run.findings, ...run.hotspots].map((finding) => finding.fingerprint)),
     notices,
   };
   if (!context.snapshot) {
     notices.push(
-      `the run has no ${LINE_SNAPSHOT_FILE} (written by code-audit 0.5.0 and later): lines are not mapped, so a hit of the group anywhere in a file keeps a finding from counting as fixed`,
+      `the run has no ${LINE_SNAPSHOT_FILE} (written by code-audit 0.5.0 and later): lines are not mapped and secret values cannot be compared`,
     );
   }
   const targets = options.all
     ? effectiveFindings(run).filter((finding) => ALL_STATUSES.has(finding.status))
     : [findTarget(run, target as string)];
+  const problem = runProblem(context);
   const checks: FixCheck[] = [];
   for (const finding of targets) {
-    const outcome = await checkFinding(context, finding);
+    const { outcome, fileSha256 } = problem ? { outcome: problem, fileSha256: undefined } : await checkFinding(context, finding);
+    const detail = redactText(outcome.detail);
     checks.push({
       findingId: finding.id,
       fingerprint: finding.fingerprint,
@@ -796,10 +1098,9 @@ export async function verifyFix(
       engine: finding.provenance.engine,
       result: outcome.result,
       reason: outcome.reason,
-      detail: outcome.detail,
-      ...(outcome.newFingerprint && outcome.newFingerprint !== finding.fingerprint
-        ? { newFingerprint: outcome.newFingerprint }
-        : {}),
+      detail,
+      ...(fileSha256 ? { fileSha256 } : {}),
+      ...(outcome.newFingerprint && outcome.newFingerprint !== finding.fingerprint ? { newFingerprint: outcome.newFingerprint } : {}),
       ...(outcome.matches?.length
         ? {
             matches: outcome.matches.slice(0, 5).map((hit) => ({
@@ -810,10 +1111,15 @@ export async function verifyFix(
             })),
           }
         : {}),
+      ...(outcome.residue?.length ? { residue: outcome.residue } : {}),
+      passed: outcome.result === "not_detected" && !outcome.residue?.length,
     });
   }
-  const summary: Record<FixResult, number> = { fixed: 0, still_vulnerable: 0, inconclusive: 0 };
-  for (const check of checks) summary[check.result] += 1;
+  const summary = { still_vulnerable: 0, not_detected: 0, inconclusive: 0, residue: 0 };
+  for (const check of checks) {
+    summary[check.result] += 1;
+    if (check.residue?.length) summary.residue += 1;
+  }
   let recorded = 0;
   let refreshed: string[] = [];
   if (!options.noRecord && checks.length > 0) {
@@ -829,9 +1135,16 @@ export async function verifyFix(
       checkedAt,
       engine: check.engine,
       detail: check.detail,
+      ...(check.fileSha256 ? { fileSha256: check.fileSha256 } : {}),
       ...(check.newFingerprint ? { newFingerprint: check.newFingerprint } : {}),
+      ...(check.residue?.length ? { residue: check.residue.map((item) => `${item.kind}:${item.token}:${item.line}`) } : {}),
     }));
-    const written = recordFixChecks(ref, records, options);
+    const integrity = run.run.integrity as { records?: unknown; lines?: unknown } | undefined;
+    const written = recordFixChecks(ref, records, options, {
+      ...(typeof integrity?.records === "string"
+        ? { records: integrity.records, lines: typeof integrity.lines === "string" ? integrity.lines : null }
+        : {}),
+    });
     recorded = written.recorded;
     refreshed = written.refreshed;
     for (const notice of written.notices) notices.push(notice);
@@ -842,6 +1155,7 @@ export async function verifyFix(
     root,
     checks,
     summary,
+    passed: checks.length > 0 && checks.every((check) => check.passed),
     recorded,
     refreshed,
     notices: [...new Set(notices)],

@@ -98,11 +98,13 @@ Usage:
   code-audit report <run-id|run-dir> [--format md|json|sarif|summary]
                         [--output <file>] [--json]
   code-audit verify-fix <run-id|run-dir> <finding-id|fingerprint> | --all
-                        [--offline] [--json]
+                        [--offline] [--allow-rules-change] [--json]
                         re-run the engine of a finding on the working tree:
-                        fixed, still_vulnerable or inconclusive (appended to
-                        verdicts.json); --all checks every confirmed or likely
-                        finding; exit 0 only when every check is fixed
+                        still_vulnerable, not_detected or inconclusive
+                        (appended to verdicts.json); not_detected is NOT proof
+                        of a fix: read the change. --all checks every
+                        confirmed or likely finding; exit 0 only when every
+                        check is not_detected without a residue warning
   Run commands (status ... report, verify-fix) also accept:
                         [--root <dir>]   audit root; required to read project
                                          files when the run directory is not

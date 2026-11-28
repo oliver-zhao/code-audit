@@ -142,14 +142,20 @@ export type FindingFix = z.infer<typeof FindingFixSchema>;
 
 /** The latest `code-audit verify-fix` result of a finding (see runstore `FixRecord`). */
 export const FixVerificationViewSchema = z.object({
-  result: z.enum(["fixed", "still_vulnerable", "inconclusive"]),
+  result: z.enum(["still_vulnerable", "not_detected", "inconclusive"]),
   reason: z.string().optional(),
   checkedAt: z.string(),
   engine: z.string(),
   detail: z.string(),
   newFingerprint: z.string().optional(),
-  /** Number of verification records of the finding. */
+  /** SHA-256 of the file as it was checked. */
+  fileSha256: z.string().optional(),
+  /** Residue warnings (`<kind>:<token>:<line>`) of a `not_detected` result. */
+  residue: z.array(z.string()).optional(),
+  /** Number of verification records of the finding that are kept. */
   checks: z.number().int().positive(),
+  /** Older checks that were not kept. */
+  notKept: z.number().int().positive().optional(),
 });
 export type FixVerificationView = z.infer<typeof FixVerificationViewSchema>;
 

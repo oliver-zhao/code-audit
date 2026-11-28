@@ -1,14 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { afterAll, describe, expect, it } from "vitest";
-import { verifyFix } from "../src/fixVerify.js";
-import { hashLines, mapLineRange, LINE_SNAPSHOT_FILE } from "../src/lineSnapshot.js";
+import { verifyFix, type FixCheck } from "../src/fixVerify.js";
+import { hashLines, mapLineRange, recordsDigest, LINE_SNAPSHOT_FILE } from "../src/lineSnapshot.js";
 import { lineMatches } from "../src/lineDiff.js";
 import { addFinding, loadRun, readVerdicts, recordVerdict, runStatus } from "../src/runstore.js";
 import { scanProject } from "../src/scan.js";
 import type { HttpClient } from "../src/sca.js";
-import { spawnSync } from "node:child_process";
-import { CLI, cleanup, makeTempDir, writeFile } from "./helpers.js";
+import { CLI, RULES_DIR, cleanup, makeTempDir, writeFile } from "./helpers.js";
 
 const temp = makeTempDir("verify-fix");
 afterAll(() => cleanup(temp));
@@ -31,82 +31,110 @@ function findingOf(result: Awaited<ReturnType<typeof scan>>, ruleId: string) {
   return finding;
 }
 
+async function check(runId: string, id: string, root: string, extra: Parameters<typeof verifyFix>[2] = {}): Promise<FixCheck> {
+  return (await verifyFix(runId, id, { root, ...extra })).checks[0] as FixCheck;
+}
+
+/** Edit run files of a test run and record the digest again, as if the scan had written them. */
+function reseal(runDir: string, root: string): void {
+  const runPath = path.join(runDir, "run.json");
+  const record = JSON.parse(fs.readFileSync(runPath, "utf8"));
+  const run = loadRun(path.basename(runDir), { root });
+  record.integrity.records = recordsDigest([...run.findings, ...run.hotspots]);
+  fs.writeFileSync(runPath, JSON.stringify(record));
+  const verdictsPath = path.join(runDir, "verdicts.json");
+  if (fs.existsSync(verdictsPath)) {
+    const verdicts = JSON.parse(fs.readFileSync(verdictsPath, "utf8"));
+    delete verdicts.runFiles;
+    fs.writeFileSync(verdictsPath, JSON.stringify(verdicts));
+  }
+}
+
 const filler = (n: number): string => Array.from({ length: n }, (_, i) => `value_${i} = ${i}`).join("\n");
 
 const TLS_APP = `import requests\n\n\ndef fetch(url):\n    return requests.get(url, verify=False)\n`;
 const YAML_APP = `import yaml\n\n\ndef load(data):\n    return yaml.load(data)\n`;
+const OS_APP = `import os\n\n\ndef run(cmd):\n    return os.system(cmd)\n`;
+const SHELL_APP = "import subprocess\n\n\ndef run(cmd):\n    subprocess.run(cmd, shell=True)\n";
+// Fake GitHub token (not a real credential): ghp_ plus 36 letters and digits.
+const GH_TOKEN = ["ghp_", "R8x2Kq7Lm3Np9Vt4", "Wz6Yb1Cd5Fg0Hj2Ue8Ai"].join("");
 
 describe("line mapping", () => {
   it("maps old lines to their new positions with the line diff", () => {
     const old = hashLines("a\nb\nc\nd\ne\n", "s");
-    const moved = hashLines("x\ny\na\nb\nc\nd\ne\n", "s");
-    expect(mapLineRange(old, moved, 3, 3)).toEqual({ from: 5, to: 5, exact: true });
-    const changed = hashLines("a\nb\nC\nd\ne\n", "s");
-    expect(mapLineRange(old, changed, 3, 3)).toEqual({ from: 3, to: 3, exact: false });
-    const deleted = hashLines("a\nb\nd\ne\n", "s");
-    expect(mapLineRange(old, deleted, 3, 3)).toMatchObject({ from: 2, to: 3 });
+    expect(mapLineRange(old, hashLines("x\ny\na\nb\nc\nd\ne\n", "s"), 3, 3)).toEqual({ from: 5, to: 5, exact: true });
+    expect(mapLineRange(old, hashLines("a\nb\nC\nd\ne\n", "s"), 3, 3)).toEqual({ from: 3, to: 3, exact: false });
+    expect(mapLineRange(old, hashLines("a\nb\nd\ne\n", "s"), 3, 3)).toMatchObject({ from: 2, to: 3 });
     expect(Array.from(lineMatches(["a", "b", "c"], ["b", "c", "a"]) ?? [])).toEqual([-1, 0, 1]);
     expect(lineMatches(["a"], ["b"], { maxLines: 0 })).toBeUndefined();
   });
 
-  it("writes a line snapshot of the files with findings, without source text", async () => {
-    const root = project({ "app.py": TLS_APP, "clean.py": "x = 1\n" });
+  it("writes a line snapshot without source text, the tool configuration and a digest into run.json", async () => {
+    const root = project({ "app.py": TLS_APP, "clean.py": "x = 1\n", "conf.py": `TOKEN = "${GH_TOKEN}"\n` });
     const result = await scan(root);
-    const snapshot = JSON.parse(fs.readFileSync(path.join(result.runDir, LINE_SNAPSHOT_FILE), "utf8"));
-    expect(Object.keys(snapshot.files)).toEqual(["app.py"]);
-    expect(snapshot.files["app.py"].lineCount).toBe(5);
+    const text = fs.readFileSync(path.join(result.runDir, LINE_SNAPSHOT_FILE), "utf8");
+    const snapshot = JSON.parse(text);
+    expect(Object.keys(snapshot.files).sort()).toEqual(["app.py", "conf.py"]);
     expect(snapshot.files["app.py"].hashes).toHaveLength(5 * 12);
-    expect(JSON.stringify(snapshot)).not.toContain("verify");
+    expect(Object.values(snapshot.secrets ?? {})).toHaveLength(1);
+    expect(text).not.toContain("verify");
+    expect(text).not.toContain(GH_TOKEN);
+    const run = JSON.parse(fs.readFileSync(path.join(result.runDir, "run.json"), "utf8"));
+    expect(run.toolConfig[".gitleaks.toml"]).toBeNull();
+    expect(run.integrity.records).toMatch(/^[a-f0-9]{64}$/);
   });
 });
 
 describe("verify-fix with the built-in rules", () => {
-  it("reports fixed after the patch and records it without changing the verdict", async () => {
+  it("reports not_detected after the patch, never 'fixed', and records it without changing the verdict", async () => {
     const root = project({ "app.py": TLS_APP });
     const result = await scan(root);
     const finding = findingOf(result, "py-tls-disabled");
     recordVerdict(result.runId, finding.id, { status: "confirmed", rationale: "verify=False on an outbound call", reviewer: "a" }, { root });
-    fs.writeFileSync(path.join(root, "app.py"), TLS_APP.replace("verify=False", "verify=True"));
-    const check = await verifyFix(result.runId, finding.id, { root });
-    expect(check.checks[0]).toMatchObject({ result: "fixed", reason: "no-match", engine: "builtin-rules" });
-    expect(check.recorded).toBe(1);
+    fs.writeFileSync(path.join(root, "app.py"), TLS_APP.replace("    return requests.get(url, verify=False)", "    return requests.get(url)"));
+    const outcome = await verifyFix(result.runId, finding.id, { root });
+    expect(outcome.checks[0]).toMatchObject({ result: "not_detected", reason: "no-match", engine: "builtin-rules", passed: true });
+    expect(outcome.checks[0]?.fileSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(outcome.passed).toBe(true);
     const document = readVerdicts(result.runDir);
     expect(document.entries).toHaveLength(1);
-    expect(document.fixes?.[0]).toMatchObject({ type: "fix", fingerprint: finding.fingerprint, result: "fixed" });
-    const run = loadRun(result.runId, { root });
-    expect(run.verdicts[finding.fingerprint]?.status).toBe("confirmed");
-    // The report, findings.json and SARIF show it.
-    expect(fs.readFileSync(path.join(result.runDir, "report.md"), "utf8")).toContain("## ");
-    expect(fs.readFileSync(path.join(result.runDir, "report.md"), "utf8")).toContain("Fix verification");
-    const findingsJson = JSON.parse(fs.readFileSync(path.join(result.runDir, "findings.json"), "utf8"));
-    expect(findingsJson.findings[0].fixVerification).toMatchObject({ result: "fixed", checks: 1 });
+    expect(document.fixes?.[0]).toMatchObject({ type: "fix", fingerprint: finding.fingerprint, result: "not_detected" });
+    expect(document.runFiles?.records).toMatch(/^[a-f0-9]{64}$/);
+    expect(loadRun(result.runId, { root }).verdicts[finding.fingerprint]?.status).toBe("confirmed");
+    const report = fs.readFileSync(path.join(result.runDir, "report.md"), "utf8");
+    expect(report).toContain("Fix verification");
+    expect(report).toContain("NOT proof of a fix");
     const sarif = JSON.parse(fs.readFileSync(path.join(result.runDir, "results.sarif"), "utf8"));
-    expect(sarif.runs[0].results[0].properties.fixVerification).toMatchObject({ result: "fixed", engine: "builtin-rules" });
-    // A later verdict keeps the fix records.
+    expect(sarif.runs[0].columnKind).toBe("utf16CodeUnits");
+    expect(sarif.runs[0].results[0].properties.fixVerification).toMatchObject({ result: "not_detected" });
+    const all = [report, JSON.stringify(sarif), fs.readFileSync(path.join(result.runDir, "findings.json"), "utf8"), JSON.stringify(outcome)].join("\n");
+    expect(all).not.toMatch(/"fixed"|\*\*fixed\*\*/);
     recordVerdict(result.runId, finding.id, { status: "likely", rationale: "still think so", reviewer: "a" }, { root });
     expect(readVerdicts(result.runDir).fixes).toHaveLength(1);
     expect(runStatus(result.runId, { root }).phase).toBe("complete");
+  });
+
+  it("warns about residue when the safe form still names the API the rule is about", async () => {
+    const root = project({ "app.py": TLS_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-tls-disabled");
+    fs.writeFileSync(path.join(root, "app.py"), TLS_APP.replace("verify=False", "verify=True"));
+    const outcome = await check(result.runId, finding.id, root);
+    expect(outcome).toMatchObject({ result: "not_detected", passed: false });
+    expect(outcome.residue?.[0]).toMatchObject({ kind: "token", token: "verify", line: 5 });
   });
 
   it("is still_vulnerable when nothing changed, when the line moved, or when only a variable was renamed", async () => {
     const root = project({ "app.py": YAML_APP });
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({
-      result: "still_vulnerable",
-      reason: "same-fingerprint",
-    });
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "still_vulnerable", reason: "same-fingerprint" });
     fs.writeFileSync(path.join(root, "app.py"), `${filler(40)}\n${YAML_APP}`);
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({
-      result: "still_vulnerable",
-      reason: "same-fingerprint",
-    });
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "still_vulnerable", reason: "same-fingerprint" });
     fs.writeFileSync(path.join(root, "app.py"), `${filler(40)}\n${YAML_APP.replace(/data/g, "payload")}`);
-    const renamed = (await verifyFix(result.runId, finding.id, { root })).checks[0];
+    const renamed = await check(result.runId, finding.id, root);
     expect(renamed).toMatchObject({ result: "still_vulnerable", reason: "nearby-match" });
-    expect(renamed?.newFingerprint).toMatch(/^[a-f0-9]{64}$/);
-    expect(renamed?.newFingerprint).not.toBe(finding.fingerprint);
-    expect(readVerdicts(result.runDir).fixes).toHaveLength(3);
+    expect(renamed.newFingerprint).not.toBe(finding.fingerprint);
   });
 
   it("does not count a suppression comment as a fix", async () => {
@@ -114,67 +142,45 @@ describe("verify-fix with the built-in rules", () => {
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
     fs.writeFileSync(path.join(root, "app.py"), YAML_APP.replace("yaml.load(data)", "yaml.load(data)  # code-audit:ignore py-yaml-load -- reviewed"));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({
-      result: "inconclusive",
-      reason: "suppressed-not-fixed",
-    });
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "suppressed-not-fixed" });
   });
 
-  it("reports a removed file as removed, and code moved to another file as still vulnerable", async () => {
-    const root = project({ "app.py": YAML_APP });
-    const result = await scan(root);
-    const finding = findingOf(result, "py-yaml-load");
-    fs.rmSync(path.join(root, "app.py"));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "inconclusive", reason: "removed" });
-    writeFile(root, "lib/other.py", YAML_APP);
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({
-      result: "still_vulnerable",
-      reason: "moved",
-    });
-    // Also when the original file stays and only loses the call.
-    writeFile(root, "app.py", YAML_APP.replace("yaml.load(data)", "yaml.safe_load(data)"));
-    const check = (await verifyFix(result.runId, finding.id, { root })).checks[0];
-    expect(check).toMatchObject({ result: "still_vulnerable", reason: "moved" });
-    expect(check?.detail).toContain("lib/other.py");
-  });
-
-  it("is inconclusive when the fix adds the same kind of vulnerability elsewhere in the file", async () => {
+  it("is still_vulnerable when the fix adds the same kind of vulnerability elsewhere in the file", async () => {
     const root = project({ "app.py": `${YAML_APP}${filler(80)}\n` });
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
-    const patched = `${YAML_APP.replace("yaml.load(data)", "yaml.safe_load(data)")}${filler(80)}\ndef other(blob):\n    return yaml.load(blob)\n`;
-    fs.writeFileSync(path.join(root, "app.py"), patched);
-    const check = (await verifyFix(result.runId, finding.id, { root })).checks[0];
-    expect(check).toMatchObject({ result: "inconclusive", reason: "same-rule-elsewhere" });
-    expect(check?.detail).toContain("app.py:87");
+    fs.writeFileSync(
+      path.join(root, "app.py"),
+      `${YAML_APP.replace("yaml.load(data)", "yaml.safe_load(data)")}${filler(80)}\ndef other(blob):\n    return yaml.load(blob)\n`,
+    );
+    const outcome = await check(result.runId, finding.id, root);
+    expect(outcome).toMatchObject({ result: "still_vulnerable", reason: "moved-or-new" });
+    expect(outcome.detail).toContain("app.py:87");
   });
 
-  it("is inconclusive when another rule of the group still matches near the original lines", async () => {
-    const source = "import subprocess\n\n\ndef run(cmd):\n    subprocess.run(cmd, shell=True)\n";
-    const root = project({ "app.py": source });
+  it("is still_vulnerable when another rule of the group now matches the same code", async () => {
+    const root = project({ "app.py": SHELL_APP });
     const result = await scan(root);
     const finding = findingOf(result, "py-subprocess-shell");
-    fs.writeFileSync(path.join(root, "app.py"), source.replace("cmd, shell=True", '"make clean", shell=True'));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({
-      result: "inconclusive",
-      reason: "group-rule-nearby",
-    });
-    fs.writeFileSync(path.join(root, "app.py"), source.replace("cmd, shell=True", "[cmd], shell=False"));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "fixed" });
+    fs.writeFileSync(path.join(root, "app.py"), SHELL_APP.replace("cmd, shell=True", '"make clean", shell=True'));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "still_vulnerable", reason: "nearby-match" });
+    fs.writeFileSync(path.join(root, "app.py"), SHELL_APP.replace("cmd, shell=True", "[cmd]"));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "not_detected" });
   });
 
-  it("refuses a symbolic link, a binary file and an oversized file", async () => {
+  it("refuses a symbolic link, a binary file and an oversized file, and a removed file is not not_detected", async () => {
     const root = project({ "app.py": YAML_APP, "clean.py": "x = 1\n" });
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
     fs.rmSync(path.join(root, "app.py"));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "removed" });
     fs.symlinkSync(path.join(root, "clean.py"), path.join(root, "app.py"));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "inconclusive", reason: "symlink" });
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "symlink" });
     fs.rmSync(path.join(root, "app.py"));
     fs.writeFileSync(path.join(root, "app.py"), Buffer.from([0x70, 0, 0, 1, 2]));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "inconclusive", reason: "binary" });
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "binary" });
     fs.writeFileSync(path.join(root, "app.py"), `${"#".repeat(1024 * 1024 + 10)}\n`);
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "inconclusive", reason: "too-large" });
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "too-large" });
   });
 
   it("does not take a file-level condition of the rule for a fix", async () => {
@@ -183,10 +189,7 @@ describe("verify-fix with the built-in rules", () => {
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
     fs.writeFileSync(path.join(root, "app.py"), `# uses ruamel\n${YAML_APP}`);
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({
-      result: "inconclusive",
-      reason: "rule-no-longer-applies",
-    });
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "rule-no-longer-applies" });
   });
 
   it("checks every confirmed or likely finding with all, and needs one finding or all", async () => {
@@ -196,19 +199,20 @@ describe("verify-fix with the built-in rules", () => {
     const yaml = findingOf(result, "py-yaml-load");
     recordVerdict(result.runId, tls.id, { status: "confirmed", rationale: "r", reviewer: "a" }, { root });
     recordVerdict(result.runId, yaml.id, { status: "likely", rationale: "r", reviewer: "a" }, { root });
-    fs.writeFileSync(path.join(root, "a.py"), TLS_APP.replace("verify=False", "verify=True"));
+    fs.writeFileSync(path.join(root, "a.py"), "import requests\n");
     const all = await verifyFix(result.runId, undefined, { root, all: true });
-    expect(all.checks.map((check) => `${check.ruleId}:${check.result}`).sort()).toEqual([
-      "py-tls-disabled:fixed",
+    expect(all.checks.map((item) => `${item.ruleId}:${item.result}`).sort()).toEqual([
+      "py-tls-disabled:not_detected",
       "py-yaml-load:still_vulnerable",
     ]);
-    expect(all.summary).toEqual({ fixed: 1, still_vulnerable: 1, inconclusive: 0 });
+    expect(all.summary).toMatchObject({ not_detected: 1, still_vulnerable: 1, inconclusive: 0 });
+    expect(all.passed).toBe(false);
     await expect(verifyFix(result.runId, undefined, { root })).rejects.toThrow(/one finding id, or pass --all/);
     await expect(verifyFix(result.runId, tls.id, { root, all: true })).rejects.toThrow(/not both/);
     await expect(verifyFix(result.runId, "AUD-0000-9999", { root })).rejects.toThrow(/not found/);
   });
 
-  it("is inconclusive for an agent finding without a rule and works without a line snapshot", async () => {
+  it("is inconclusive for an agent finding without a rule, and works without a line snapshot", async () => {
     const root = project({ "app.py": `${YAML_APP}x = 1\n` });
     const result = await scan(root);
     const added = addFinding(
@@ -216,108 +220,290 @@ describe("verify-fix with the built-in rules", () => {
       { file: "app.py", startLine: 6, title: "Odd", severity: "high", cwe: "CWE-20", rationale: "manual" },
       { root },
     );
-    expect((await verifyFix(result.runId, added.finding.id, { root })).checks[0]).toMatchObject({ result: "inconclusive", reason: "no-engine" });
+    expect(await check(result.runId, added.finding.id, root)).toMatchObject({ result: "inconclusive", reason: "no-engine" });
+    // Without lines.json (and with the digest recorded without it).
     fs.rmSync(path.join(result.runDir, LINE_SNAPSHOT_FILE));
+    const runPath = path.join(result.runDir, "run.json");
+    const record = JSON.parse(fs.readFileSync(runPath, "utf8"));
+    delete record.integrity.lines;
+    fs.writeFileSync(runPath, JSON.stringify(record));
+    const verdicts = JSON.parse(fs.readFileSync(path.join(result.runDir, "verdicts.json"), "utf8"));
+    delete verdicts.runFiles;
+    fs.writeFileSync(path.join(result.runDir, "verdicts.json"), JSON.stringify(verdicts));
+    const outcome = await verifyFix(result.runId, findingOf(result, "py-yaml-load").id, { root });
+    expect(outcome.checks[0]).toMatchObject({ result: "still_vulnerable" });
+    expect(outcome.notices.join("\n")).toContain("no lines.json");
+  });
+});
+
+describe("review input H1: code moved to another file", () => {
+  const cases: Array<[string, Record<string, string>, string]> = [
+    ["renamed in b.py", { "b.py": "import yaml\n\ndef f(c):\n    return yaml.load(c)\n" }, "still_vulnerable"],
+    ["tests/a.py", { "tests/a.py": "import yaml\n\ndef f(data):\n    return yaml.load(data)\n" }, "still_vulnerable"],
+    ["vendor/h.py", { "vendor/h.py": YAML_APP }, "still_vulnerable"],
+    ["build/h.py", { "build/h.py": YAML_APP }, "still_vulnerable"],
+    ["dist/h.py", { "dist/h.py": YAML_APP }, "still_vulnerable"],
+    [".venv/h.py", { ".venv/h.py": YAML_APP }, "still_vulnerable"],
+    ["node_modules/x/h.py", { "node_modules/x/h.py": YAML_APP }, "still_vulnerable"],
+    ["h.py over 1 MiB", { "h.py": `${YAML_APP}${"#".repeat(1024 * 1024 + 10)}\n` }, "inconclusive"],
+    ["h.pyi", { "h.pyi": YAML_APP }, "inconclusive"],
+  ];
+  it.each(cases)("%s", async (_name, moved, expected) => {
+    const root = project({ "a.py": YAML_APP });
+    const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
-    const check = await verifyFix(result.runId, finding.id, { root });
-    expect(check.checks[0]).toMatchObject({ result: "still_vulnerable" });
-    expect(check.notices.join("\n")).toContain("no lines.json");
+    fs.writeFileSync(path.join(root, "a.py"), "import json\n");
+    for (const [file, content] of Object.entries(moved)) writeFile(root, file, content);
+    const outcome = await check(result.runId, finding.id, root);
+    expect(outcome.result).toBe(expected);
+    expect(outcome.reason).toBe(expected === "still_vulnerable" ? "moved-or-new" : "unread-files");
   });
 
-  it("keeps at most 50 records per finding", async () => {
+  it("also when the original file is deleted", async () => {
+    const root = project({ "a.py": OS_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-os-system-api");
+    fs.rmSync(path.join(root, "a.py"));
+    writeFile(root, "b.py", OS_APP.replace(/cmd/g, "c"));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "still_vulnerable", reason: "moved-or-new" });
+  });
+});
+
+describe("review input H5: one-token rewrites never pass", () => {
+  const cases: Array<[string, string, string, string]> = [
+    ["py-os-system-api", OS_APP, "from os import system as s\n\n\ndef run(cmd):\n    return s(cmd)\n", "alias"],
+    ["py-os-system-api", OS_APP, 'import os\n\n\ndef run(cmd):\n    return getattr(os, "sys" + "tem")(cmd)\n', "getattr"],
+    ["py-os-system-api", OS_APP, "import os\n\n\ndef run(cmd):\n    return os . system(cmd)\n", "spaced"],
+    ["py-os-system-api", OS_APP, "import os\n\n\ndef run(cmd):\n    return os.system\\\n        (cmd)\n", "continued"],
+    ["py-os-system-api", OS_APP, "import os\n\n\ndef run(cmd):\n    return (os.\n        system)(cmd)\n", "parenthesised"],
+    ["py-os-system-api", OS_APP, "import os\n\n\ndef run(cmd):\n    run = os.system\n    return run(cmd)\n", "assigned"],
+    ["py-yaml-load", YAML_APP, "import yaml as y\n\n\ndef load(data):\n    return y.load(data)\n", "import alias"],
+    ["py-yaml-load", YAML_APP, "from yaml import load, Loader\n\n\ndef load_it(data):\n    return load(data, Loader)\n", "from import"],
+    ["py-yaml-load", YAML_APP, "import yaml\n\n\ndef load(data):\n    L = yaml.UnsafeLoader\n    return yaml.load(data, Loader=L)\n", "loader variable"],
+    ["py-yaml-load", YAML_APP, 'import yaml\n\n\ndef load(d):\n    return eval("yaml." + "load(d)")\n', "eval"],
+    ["py-yaml-load", YAML_APP, 'import yaml\n\n\ndef load(d):\n    return yaml.load(d) if True else "SafeLoader"\n', "dead string"],
+    ["py-subprocess-shell", SHELL_APP, SHELL_APP.replace("shell=True", "shell=1"), "shell=1"],
+    ["py-subprocess-shell", SHELL_APP, 'import subprocess\n\n\ndef run(cmd):\n    opts = {"shell": True}\n    subprocess.run(cmd, **opts)\n', "kwargs"],
+    ["py-tls-disabled", TLS_APP, "import requests\n\nV = False\ndef fetch(url):\n    return requests.get(url, verify=V)\n", "variable"],
+    ["py-tls-disabled", TLS_APP, TLS_APP.replace("verify=False", "verify=not True"), "not True"],
+  ];
+  it.each(cases)("%s: %s", async (ruleId, before, after, _label) => {
+    const root = project({ "app.py": before });
+    const result = await scan(root);
+    const finding = findingOf(result, ruleId);
+    fs.writeFileSync(path.join(root, "app.py"), after);
+    const outcome = await check(result.runId, finding.id, root);
+    expect(outcome.passed, `${outcome.result} ${outcome.reason} ${outcome.detail}`).toBe(false);
+    if (outcome.result === "not_detected") expect(outcome.residue?.length).toBeGreaterThan(0);
+  });
+
+  it("a secret replaced by its base64 encoding is still the same value", async () => {
+    const root = project({ "conf.py": `TOKEN = "${GH_TOKEN}"\n` });
+    const result = await scan(root);
+    const finding = result.findings.find((candidate) => candidate.category === "secrets");
+    if (!finding) throw new Error("no secret finding");
+    fs.writeFileSync(path.join(root, "conf.py"), `import base64\nTOKEN = base64.b64decode("${Buffer.from(GH_TOKEN).toString("base64")}")\n`);
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "still_vulnerable", reason: "value-still-present" });
+  });
+});
+
+describe("review input H2: secrets", () => {
+  async function secretRun(): Promise<{ root: string; runId: string; id: string }> {
+    const root = project({ "conf.py": `TOKEN = "${GH_TOKEN}"\n` });
+    const result = await scan(root);
+    const finding = result.findings.find((candidate) => candidate.category === "secrets");
+    if (!finding) throw new Error("no secret finding");
+    return { root, runId: result.runId, id: finding.id };
+  }
+
+  it("finds the same value re-quoted in another file", async () => {
+    const run = await secretRun();
+    fs.writeFileSync(path.join(run.root, "conf.py"), "x = 1\n");
+    writeFile(run.root, "other.py", `TOKEN = '${GH_TOKEN}'\n`);
+    expect(await check(run.runId, run.id, run.root)).toMatchObject({ result: "still_vulnerable", reason: "value-still-present" });
+  });
+
+  it("finds the same value moved to .env under another name, and hex-encoded", async () => {
+    const run = await secretRun();
+    fs.writeFileSync(path.join(run.root, "conf.py"), "x = 1\n");
+    writeFile(run.root, ".env", `GH_TOKEN=${GH_TOKEN}\n`);
+    expect(await check(run.runId, run.id, run.root)).toMatchObject({ result: "still_vulnerable", reason: "value-still-present" });
+    fs.rmSync(path.join(run.root, ".env"));
+    writeFile(run.root, "x/data.txt", `blob ${Buffer.from(GH_TOKEN).toString("hex")}\n`);
+    expect(await check(run.runId, run.id, run.root)).toMatchObject({ result: "still_vulnerable", reason: "value-still-present" });
+  });
+
+  it("is not_detected once the value is gone, and says to rotate it", async () => {
+    const run = await secretRun();
+    fs.writeFileSync(path.join(run.root, "conf.py"), 'import os\nTOKEN = os.environ["GH_TOKEN"]\n');
+    const outcome = await check(run.runId, run.id, run.root);
+    expect(outcome).toMatchObject({ result: "not_detected", engine: "builtin-secrets" });
+    expect(outcome.detail).toContain("rotate");
+    const run2 = readVerdicts(path.join(run.root, ".audit", run.runId));
+    expect(JSON.stringify(run2)).not.toContain(GH_TOKEN);
+  });
+});
+
+describe("review input H3: dependencies", () => {
+  const stub = (vulnerable: (version: string) => boolean): HttpClient => ({
+    async postJson(_url, body) {
+      const queries = (body as { queries: Array<{ version?: string }> }).queries;
+      return { results: queries.map((query) => (vulnerable(query.version ?? "") ? { vulns: [{ id: "GHSA-test-0002" }] } : {})) };
+    },
+    async getJson() {
+      return {
+        id: "GHSA-test-0002",
+        summary: "Test advisory",
+        affected: [{ package: { name: "requests", ecosystem: "PyPI" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "2.20.0" }] }] }],
+        database_specific: { severity: "HIGH" },
+      };
+    },
+  });
+  const http = stub((version) => version === "2.19.0");
+
+  async function depRun(): Promise<{ root: string; runId: string; id: string }> {
+    const root = project({ "requirements.txt": "requests==2.19.0\n" });
+    const result = await scanProject({ root, engines: ["builtin"], noBaseline: true, http });
+    const finding = result.findings.find((candidate) => candidate.category === "sca");
+    if (!finding) throw new Error("no dependency finding");
+    return { root, runId: result.runId, id: finding.id };
+  }
+
+  const cases: Array<[string, Record<string, string>, string, string]> = [
+    ["unpinned >=", { "requirements.txt": "requests>=2.0\n" }, "inconclusive", "unpinned"],
+    ["wildcard ==2.19.*", { "requirements.txt": "requests==2.19.*\n" }, "inconclusive", "unpinned"],
+    ["moved to requirements-dev.txt", { "requirements.txt": "flask==3.0.0\n", "requirements-dev.txt": "requests==2.19.0\n" }, "still_vulnerable", "dependency-still-affected"],
+    ["included with -r", { "requirements.txt": "-r base.txt\n", "base.txt": "requests==2.19.0\n" }, "still_vulnerable", "dependency-still-affected"],
+    [
+      "moved to pyproject.toml",
+      { "requirements.txt": "flask==3.0.0\n", "pyproject.toml": '[project]\nname = "x"\nversion = "1"\ndependencies = ["requests==2.19.0"]\n' },
+      "still_vulnerable",
+      "dependency-still-affected",
+    ],
+    ["upgraded and pinned", { "requirements.txt": "requests==2.31.0\n" }, "not_detected", "no-match"],
+    ["removed from every file", { "requirements.txt": "flask==3.0.0\n" }, "not_detected", "no-match"],
+  ];
+  it.each(cases)("%s", async (_name, files, result, reason) => {
+    const run = await depRun();
+    for (const [file, content] of Object.entries(files)) writeFile(run.root, file, content);
+    expect(await check(run.runId, run.id, run.root, { http })).toMatchObject({ result, reason });
+  });
+
+  it("decides a pin at a fixed version offline, and is inconclusive offline otherwise", async () => {
+    const run = await depRun();
+    writeFile(run.root, "requirements.txt", "requests==2.31.0\n");
+    expect(await check(run.runId, run.id, run.root, { offline: true })).toMatchObject({ result: "not_detected" });
+    writeFile(run.root, "requirements.txt", "requests==2.19.1\n");
+    expect(await check(run.runId, run.id, run.root, { offline: true })).toMatchObject({ result: "inconclusive", reason: "offline" });
+    expect(await check(run.runId, run.id, run.root, { http: stub((v) => v === "2.19.1") })).toMatchObject({ result: "still_vulnerable" });
+  });
+});
+
+describe("review input H4 and L4/L5: tool configuration, run files and rule set", () => {
+  it("is inconclusive when a tool configuration or ignore file was added or changed, whatever its mtime", async () => {
     const root = project({ "app.py": YAML_APP });
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
-    for (let index = 0; index < 50; index += 1) {
-      await verifyFix(result.runId, finding.id, { root, noRecord: false });
-    }
-    const last = await verifyFix(result.runId, finding.id, { root });
-    expect(last.recorded).toBe(0);
-    expect(last.notices.join("\n")).toContain("not stored");
-    expect(readVerdicts(result.runDir).fixes).toHaveLength(50);
-  }, 60_000);
-});
-
-describe("verify-fix with the secret detectors and the dependency check", () => {
-  it("re-runs the built-in secret detectors on the file", async () => {
-    const key = `AKIA${"Q7RT2KLM9WXZB4HN"}`;
-    const root = project({ "config.py": `import os\n\nAWS_ACCESS_KEY_ID = "${key}"\n` });
-    const result = await scan(root);
-    const finding = result.findings.find((candidate) => candidate.category === "secrets");
-    expect(finding).toBeDefined();
-    if (!finding) return;
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "still_vulnerable" });
-    fs.writeFileSync(path.join(root, "config.py"), 'import os\n\nAWS_ACCESS_KEY_ID = os.environ["AWS_ACCESS_KEY_ID"]\n');
-    const fixed = (await verifyFix(result.runId, finding.id, { root })).checks[0];
-    expect(fixed).toMatchObject({ result: "fixed", engine: "builtin-secrets" });
-    expect(fixed?.detail).toContain("rotate");
-    expect(JSON.stringify(readVerdicts(result.runDir))).not.toContain(key);
+    fs.writeFileSync(path.join(root, "app.py"), "import json\n");
+    writeFile(root, ".gitleaks.toml", '[allowlist]\npaths = ["app.py"]\n');
+    const old = new Date("2020-01-01T00:00:00Z");
+    fs.utimesSync(path.join(root, ".gitleaks.toml"), old, old);
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "tool-config-changed" });
+    fs.rmSync(path.join(root, ".gitleaks.toml"));
+    writeFile(root, ".code-audit-ignore", "rule: py-yaml-load\n");
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "tool-config-changed" });
+    fs.rmSync(path.join(root, ".code-audit-ignore"));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "not_detected" });
   });
 
-  it("re-queries the dependency file, and is inconclusive offline", async () => {
-    const lock = (version: string): string =>
-      JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "app", version: "1.0.0" }, "node_modules/lodash": { version } } });
-    const root = project({ "package-lock.json": lock("4.17.15"), "package.json": '{"name":"app","version":"1.0.0"}' });
-    const http = (vulnerable: (version: string) => boolean): HttpClient => ({
-      async postJson(_url, body) {
-        const queries = (body as { queries: Array<{ version?: string }> }).queries;
-        return { results: queries.map((query) => (vulnerable(query.version ?? "") ? { vulns: [{ id: "GHSA-test-0001" }] } : {})) };
-      },
-      async getJson() {
-        return {
-          id: "GHSA-test-0001",
-          summary: "Prototype pollution",
-          affected: [{ ranges: [{ events: [{ fixed: "4.17.19" }] }] }],
-          database_specific: { severity: "HIGH" },
-        };
-      },
-    });
-    const result = await scanProject({ root, engines: ["builtin"], noBaseline: true, http: http((v) => v === "4.17.15") });
-    const finding = result.findings.find((candidate) => candidate.category === "sca");
-    expect(finding).toBeDefined();
-    if (!finding) return;
-    expect((await verifyFix(result.runId, finding.id, { root, offline: true })).checks[0]).toMatchObject({ result: "inconclusive", reason: "offline" });
-    const vulnerable = http((v) => v === "4.17.15");
-    expect((await verifyFix(result.runId, finding.id, { root, http: vulnerable })).checks[0]).toMatchObject({ result: "still_vulnerable" });
-    fs.writeFileSync(path.join(root, "package-lock.json"), lock("4.17.21"));
-    expect((await verifyFix(result.runId, finding.id, { root, http: vulnerable })).checks[0]).toMatchObject({ result: "fixed", engine: "osv" });
-  });
-
-  it("is inconclusive for an external engine that is not installed", async () => {
+  it("refuses edited findings.json or lines.json", async () => {
     const root = project({ "app.py": YAML_APP });
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
     const findingsPath = path.join(result.runDir, "findings.json");
     const document = JSON.parse(fs.readFileSync(findingsPath, "utf8"));
-    document.findings[0].provenance.engine = "opengrep";
+    document.findings[0].ruleId = "py-tls-disabled";
     fs.writeFileSync(findingsPath, JSON.stringify(document));
-    expect((await verifyFix(result.runId, finding.id, { root, pathEnv: path.join(temp, "no-tools") })).checks[0]).toMatchObject({
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "run-files-modified" });
+    const root2 = project({ "app.py": YAML_APP });
+    const result2 = await scan(root2);
+    const linesPath = path.join(result2.runDir, LINE_SNAPSHOT_FILE);
+    fs.writeFileSync(linesPath, fs.readFileSync(linesPath, "utf8").replace(/"hashes":"[a-f0-9]{12}/, '"hashes":"000000000000'));
+    expect(await check(result2.runId, findingOf(result2, "py-yaml-load").id, root2)).toMatchObject({
+      result: "inconclusive",
+      reason: "run-files-modified",
+    });
+  });
+
+  it("refuses another rule set unless allowed", async () => {
+    const root = project({ "app.py": YAML_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-yaml-load");
+    const rules = path.join(temp, "other-rules");
+    fs.cpSync(path.join(RULES_DIR, "sast", "python.yml"), path.join(rules, "python.yml"));
+    expect(await check(result.runId, finding.id, root, { rulesDir: rules })).toMatchObject({ result: "inconclusive", reason: "rules-changed" });
+    expect(await check(result.runId, finding.id, root, { rulesDir: rules, allowRulesChange: true })).toMatchObject({ result: "still_vulnerable" });
+  });
+});
+
+describe("review input M1: the newest result is always kept", () => {
+  it("keeps the first 10 and the newest checks and shows the newest result", async () => {
+    const root = project({ "app.py": YAML_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-yaml-load");
+    fs.writeFileSync(path.join(root, "app.py"), "import json\n");
+    for (let index = 0; index < 50; index += 1) await verifyFix(result.runId, finding.id, { root });
+    fs.writeFileSync(path.join(root, "app.py"), YAML_APP);
+    const last = await verifyFix(result.runId, finding.id, { root });
+    expect(last.checks[0]?.result).toBe("still_vulnerable");
+    expect(last.notices.join("\n")).toContain("not kept");
+    const document = readVerdicts(result.runDir);
+    expect(document.fixes).toHaveLength(50);
+    expect(document.fixes?.at(-1)?.result).toBe("still_vulnerable");
+    expect(document.fixesDropped?.[finding.fingerprint]).toBe(1);
+    const findingsJson = JSON.parse(fs.readFileSync(path.join(result.runDir, "findings.json"), "utf8"));
+    expect(findingsJson.findings[0].fixVerification).toMatchObject({ result: "still_vulnerable", notKept: 1 });
+    expect(fs.readFileSync(path.join(result.runDir, "report.md"), "utf8")).toContain("1 older check(s) not kept");
+  }, 120_000);
+});
+
+describe("other engines", () => {
+  it("is inconclusive for an external engine that is not installed, an unknown engine and a history finding", async () => {
+    const root = project({ "app.py": YAML_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-yaml-load");
+    const findingsPath = path.join(result.runDir, "findings.json");
+    const edit = (engine: string): void => {
+      const document = JSON.parse(fs.readFileSync(findingsPath, "utf8"));
+      document.findings[0].provenance.engine = engine;
+      fs.writeFileSync(findingsPath, JSON.stringify(document));
+      reseal(result.runDir, root);
+    };
+    edit("opengrep");
+    expect(await check(result.runId, finding.id, root, { pathEnv: path.join(temp, "no-tools") })).toMatchObject({
       result: "inconclusive",
       reason: "engine-unavailable",
     });
-    document.findings[0].provenance.engine = "sarif-import";
-    fs.writeFileSync(findingsPath, JSON.stringify(document));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "inconclusive", reason: "no-engine" });
-    document.findings[0].provenance.engine = "gitleaks-history";
-    fs.writeFileSync(findingsPath, JSON.stringify(document));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "inconclusive", reason: "history-finding" });
+    edit("sarif-import");
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "no-engine" });
+    edit("gitleaks-history");
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "history-finding" });
   });
 
   it("inherits --untrusted: a finding in a default-excluded directory is checked", async () => {
     const root = project({ "dist/app.py": YAML_APP });
     const result = await scan(root, { untrusted: true });
     const finding = findingOf(result, "py-yaml-load");
-    fs.writeFileSync(path.join(root, "dist/app.py"), YAML_APP.replace("yaml.load(data)", "yaml.safe_load(data)"));
-    expect((await verifyFix(result.runId, finding.id, { root })).checks[0]).toMatchObject({ result: "fixed" });
+    fs.writeFileSync(path.join(root, "dist/app.py"), "import json\n");
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "not_detected" });
   });
 });
 
 describe("verify-fix with Opengrep (fake executable)", () => {
-  // A fake opengrep: prints its arguments to args.log and reports one hit of
-  // py-opengrep-eval when the scanned file still contains "eval(".
+  // A fake opengrep: logs its arguments and reports one hit of
+  // py-opengrep-eval for every scanned .py file that contains "eval(".
   function fakeOpengrep(dir: string): void {
     fs.mkdirSync(dir, { recursive: true });
-    // The repository's package.json says "type": "module"; the fake is CommonJS.
     fs.writeFileSync(path.join(dir, "package.json"), '{"type":"commonjs"}\n');
     const target = path.join(dir, "opengrep");
     fs.writeFileSync(
@@ -328,12 +514,10 @@ describe("verify-fix with Opengrep (fake executable)", () => {
         "const args = process.argv.slice(2);",
         "if (args.includes('--version')) { process.stdout.write('1.0.0\\n'); process.exit(0); }",
         "fs.appendFileSync(path.join(__dirname, 'args.log'), JSON.stringify(args) + '\\n');",
-        "const last = args[args.length - 1];",
-        "const file = last.endsWith('.py') ? last : path.join(last, 'app.py');",
-        "const text = fs.readFileSync(file, 'utf8');",
-        "const lines = text.split('\\n');",
-        "const index = lines.findIndex((line) => line.includes('eval('));",
-        "const results = index < 0 ? [] : [{ check_id: 'x.py-opengrep-eval', path: last.endsWith('.py') ? last : 'app.py', start: { line: index + 1 }, end: { line: index + 1 }, extra: { severity: 'ERROR', lines: lines[index], message: 'eval', metadata: { confidence: 'HIGH' } } }];",
+        "const root = args[args.length - 1];",
+        "const results = [];",
+        "const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) { if (e.name !== '.audit') walk(p); } else if (p.endsWith('.py')) { const lines = fs.readFileSync(p, 'utf8').split('\\n'); lines.forEach((line, i) => { if (line.includes('eval(')) results.push({ check_id: 'x.py-opengrep-eval', path: path.relative(root, p), start: { line: i + 1 }, end: { line: i + 1 }, extra: { severity: 'ERROR', lines: line, message: 'eval', metadata: { confidence: 'HIGH' } } }); }); } } };",
+        "walk(root);",
         "fs.writeSync(1, JSON.stringify({ results, errors: [] }));",
         "process.exit(results.length ? 1 : 0);",
         "",
@@ -342,34 +526,32 @@ describe("verify-fix with Opengrep (fake executable)", () => {
     fs.chmodSync(target, 0o755);
   }
 
-  it("runs only the finding's rule on only the finding's file", async () => {
+  it("runs only the finding's rule over the project", async () => {
     const bin = path.join(temp, "fake-opengrep");
     fakeOpengrep(bin);
     const source = "def run(user_input):\n    return eval(user_input)\n";
     const root = project({ "app.py": source });
     const result = await scanProject({ root, offline: true, engines: ["opengrep"], noBaseline: true, pathEnv: bin });
     const finding = result.findings.find((candidate) => candidate.ruleId === "py-opengrep-eval");
-    expect(finding?.provenance.engine, JSON.stringify(result.warnings) + JSON.stringify(result.coverage.engines)).toBe("opengrep");
-    if (!finding) return;
-    expect((await verifyFix(result.runId, finding.id, { root, pathEnv: bin })).checks[0]).toMatchObject({ result: "still_vulnerable" });
+    if (!finding) throw new Error(`no opengrep finding: ${JSON.stringify(result.warnings)}`);
+    expect(await check(result.runId, finding.id, root, { pathEnv: bin })).toMatchObject({ result: "still_vulnerable" });
     const calls = fs.readFileSync(path.join(bin, "args.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
     const last = calls[calls.length - 1] as string[];
-    expect(last[last.length - 1]).toBe(fs.realpathSync(path.join(root, "app.py")));
     const config = last[last.indexOf("--config") + 1] as string;
     expect(path.basename(config)).toMatch(/^code-audit-verify-/);
     expect(fs.existsSync(config)).toBe(false);
     fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return int(user_input)\n");
-    expect((await verifyFix(result.runId, finding.id, { root, pathEnv: bin })).checks[0]).toMatchObject({ result: "fixed", engine: "opengrep" });
+    expect(await check(result.runId, finding.id, root, { pathEnv: bin })).toMatchObject({ result: "not_detected", engine: "opengrep" });
+    writeFile(root, "lib/other.py", source);
+    expect(await check(result.runId, finding.id, root, { pathEnv: bin })).toMatchObject({ result: "still_vulnerable", reason: "moved-or-new" });
+    fs.rmSync(path.join(root, "lib"), { recursive: true });
     fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return int(user_input)  # nosemgrep\n");
-    expect((await verifyFix(result.runId, finding.id, { root, pathEnv: bin })).checks[0]).toMatchObject({
-      result: "inconclusive",
-      reason: "suppressed-not-fixed",
-    });
+    expect(await check(result.runId, finding.id, root, { pathEnv: bin })).toMatchObject({ result: "inconclusive", reason: "suppressed-not-fixed" });
   });
 });
 
 describe("code-audit verify-fix (CLI)", () => {
-  it("prints the result, exits 0 only when every check is fixed, and refuses bad arguments", async () => {
+  it("exits 0 only when every check is not_detected without residue, and refuses bad arguments", async () => {
     const root = project({ "app.py": YAML_APP });
     const result = await scan(root);
     const finding = findingOf(result, "py-yaml-load");
@@ -377,15 +559,17 @@ describe("code-audit verify-fix (CLI)", () => {
     const before = cli(["verify-fix", result.runId, finding.id]);
     expect(before.status).toBe(1);
     expect(before.stdout).toContain(`${finding.id} still_vulnerable (same-fingerprint) py-yaml-load app.py:5`);
-    fs.writeFileSync(path.join(root, "app.py"), YAML_APP.replace("yaml.load(data)", "yaml.safe_load(data)"));
+    fs.writeFileSync(path.join(root, "app.py"), "import json\n\n\ndef parse(data):\n    return json.loads(data)\n");
     const after = cli(["verify-fix", result.runId, finding.id, "--json"]);
-    expect(after.status).toBe(0);
-    const parsed = JSON.parse(after.stdout) as { summary: Record<string, number>; checks: Array<{ result: string }> };
-    expect(parsed.summary.fixed).toBe(1);
+    expect(after.status, after.stderr).toBe(0);
+    expect((JSON.parse(after.stdout) as { summary: Record<string, number> }).summary.not_detected).toBe(1);
+    fs.writeFileSync(path.join(root, "app.py"), "import yaml\n\n\ndef load(data):\n    return yaml.safe_load(data)\n");
+    const residue = cli(["verify-fix", result.runId, finding.id]);
+    expect(residue.status).toBe(1);
+    expect(residue.stdout).toContain("RESIDUE");
+    expect(residue.stdout).toContain("not proof of a fix");
     expect(cli(["verify-fix", result.runId]).status).toBe(2);
     expect(cli(["verify-fix", result.runId, finding.id, "--all"]).status).toBe(2);
-    const all = cli(["verify-fix", result.runId, "--all"]);
-    expect(all.status).toBe(1);
-    expect(all.stdout).toContain("Checked 0");
+    expect(cli(["verify-fix", result.runId, "--all"]).stdout).toContain("Checked 0");
   });
 });

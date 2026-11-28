@@ -355,6 +355,7 @@ in `packages/core/src/rules.ts`, by a test):
 | `references` | list of strings | no | Links or identifiers. |
 | `tags` | list of strings (same form as `id`) | no | Classification labels, copied to the `tags` of every finding of the rule; when several rules of a `group` match one expression, the reported finding carries the union of their tags. Defined tags: `malicious-intent` — a match is evidence of hostile intent rather than a careless mistake (data exfiltration, persistence, decode-and-execute, tool poisoning). The skill-package verdict treats such a match as "do not install". Unknown tags are allowed and ignored. |
 | `fix` | mapping | no | How to fix a match: `description` (required, for the agent that writes the patch), `description_zh`, and optionally `replace: { pattern, with }`, a regular-expression replacement suggested for the physical line the hit is reported on. See [Fix templates](#fix-templates). Not with `redactEvidence` (a credential line is never quoted) and, for `replace`, not in a binary rule. |
+| `residue` | list of strings (2-100 characters, at most 40) | no | Literal tokens of the API or setting the rule is about (`yaml`, `load`, `verify`), matched as words, case-insensitively. When `verify-fix` no longer detects a finding of the rule, a residue token near the original lines (or an alias or dynamic lookup of one in the file) is reported as a residue warning. Without it the rule's prefilter literals are used. |
 
 A file that does not parse, a rule that fails the schema, an invalid regular
 expression, an unknown `{{NAME}}` or a duplicate `id` stops the scan with exit
@@ -392,8 +393,12 @@ A rule may say how a match is fixed:
   characters.
 - A replacement is mechanical: it can change behaviour (`shell=False` needs
   the command as a list, `yaml.safe_load` refuses Python tags). The
-  description says what else the patch needs; the agent writes the patch and
-  checks it with [`code-audit verify-fix`](mcp.md#audit_verify_fix).
+  description says what else the patch needs. Every bundled replacement
+  produces code that is safe as written (templates that would break the code
+  or leave it unsafe, such as `mkstemp` for `mktemp` or CBC for ECB, give a
+  description only). The agent writes the patch and checks it with
+  [`code-audit verify-fix`](reports.md#fix-verification), whose
+  `not_detected` result is not proof of a fix.
 - Every bundled rule with `fix.replace` is tested: on each of its seeds the
   replacement applies to, the replaced line is no longer matched by the rule
   (`packages/core/test/fix-templates.test.ts`), and at least one seed must be

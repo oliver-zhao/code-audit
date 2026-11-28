@@ -83,6 +83,7 @@ rules:
     references:
       - CWE-89
       - OWASP A03:2021
+    residue: ['execute', 'executemany', 'read_sql', 'raw']
   - id: py-django-raw-sql
     title: Django raw(), extra() or RawSQL with a formatted query
     title_zh: Django raw()、extra() 或 RawSQL 使用格式化查询
@@ -100,6 +101,7 @@ rules:
     message_zh: 值被格式化进传给 Django ORM 的原始 SQL 片段（f-string、拼接、% 或 .format() 出现在取值位置）。
     remediation: Pass values through the params argument of raw() / extra() / RawSQL, or use ORM expressions.
     remediation_zh: 通过 raw() / extra() / RawSQL 的 params 参数传值，或改用 ORM 表达式。
+    residue: ['raw', 'extra', 'RawSQL', 'cursor', 'execute']
   - id: py-sqlalchemy-text
     title: SQLAlchemy text() with a formatted string
     title_zh: SQLAlchemy text() 使用格式化字符串
@@ -117,6 +119,7 @@ rules:
     message_zh: 值被格式化进传给 SQLAlchemy text() 的字符串（f-string、拼接、% 或 .format() 出现在取值位置），绕过了绑定参数。
     remediation: Use text() with :name placeholders and bind the values with bindparams() or the execute() parameters.
     remediation_zh: 使用带 :name 占位符的 text()，并通过 bindparams() 或 execute() 参数绑定值。
+    residue: ['text']
   - id: py-sql-string-built
     title: Python SQL statement string built with a formatted value
     title_zh: Python SQL 语句字符串由格式化的值构造
@@ -189,6 +192,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['system', 'popen', 'subprocess', 'shell', 'Popen', 'check_output', 'check_call']
   - id: py-os-system-api
     codeOnly: true
     title: Python runs a shell command with os.system or os.popen
@@ -208,6 +212,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['os', 'system', 'popen']
   - id: py-subprocess-shell
     codeOnly: true
     title: Python subprocess with shell=True and a command computed at runtime
@@ -231,9 +236,7 @@ rules:
     fix:
       description: 'Run the program without a shell (shell=False) and pass the command as a list of arguments; the suggested text alone does not convert a command string into a list.'
       description_zh: '不经过 shell 运行（shell=False），并以参数列表传入命令；建议文本本身不会把命令字符串改成列表。'
-      replace:
-        pattern: '\bshell(?<eq>\s*=\s*)True\b'
-        with: 'shell$<eq>False'
+    residue: ['shell']
   - id: py-subprocess-shell-api
     codeOnly: true
     title: Python subprocess with shell=True
@@ -285,6 +288,7 @@ rules:
     message_zh: eval() 对来自请求的值求值，可导致任意代码执行。
     remediation: Parse the value with ast.literal_eval or a dedicated parser instead of eval.
     remediation_zh: 改用 ast.literal_eval 或专用解析器，不要使用 eval。
+    residue: ['eval']
   - id: py-exec-dynamic
     codeOnly: true
     title: Python exec on request data
@@ -300,6 +304,7 @@ rules:
     message_zh: exec() 执行来自请求的值，可导致任意代码执行。
     remediation: Avoid exec; dispatch to explicit functions or use a restricted evaluator.
     remediation_zh: 避免使用 exec，改为显式分派函数或使用受限求值器。
+    residue: ['exec']
   - id: py-eval-api
     codeOnly: true
     title: Python eval or exec with a non-literal argument
@@ -349,6 +354,7 @@ rules:
     message_zh: 模板源码由 f-string、拼接、% 或 .format() 构造，或来自请求，用户数据会被当作 Jinja 代码编译（服务端模板注入）。
     remediation: Keep the template text constant and pass data as context variables, or use render_template with a file.
     remediation_zh: 保持模板文本为常量，把数据作为上下文变量传入，或使用 render_template 加载文件。
+    residue: ['render_template_string']
   - id: py-jinja-template-var
     title: Jinja2 template compiled from request data
     title_zh: Jinja2 模板由请求数据编译
@@ -364,6 +370,7 @@ rules:
     message_zh: Jinja 模板由来自请求的值编译，可造成服务端模板注入。
     remediation: Load templates from files with a fixed loader and pass untrusted data as context.
     remediation_zh: 使用固定加载器从文件加载模板，不可信数据仅作为上下文传入。
+    residue: ['Template', 'from_string']
   - id: py-template-string-api
     title: Template compiled from a non-literal string
     title_zh: 模板由非字面量字符串编译
@@ -403,6 +410,7 @@ rules:
       replace:
         pattern: '\b(?<head>autoescape\s*=\s*)False\b'
         with: '$<head>True'
+    residue: ['autoescape']
   - id: py-jinja-autoescape-missing
     title: Jinja2 Environment without an autoescape setting
     title_zh: Jinja2 Environment 未设置自动转义
@@ -489,6 +497,7 @@ rules:
     references:
       - CWE-502
       - OWASP A08:2021
+    residue: ['pickle', 'loads', 'load', 'marshal', 'shelve', 'dill', 'cloudpickle']
   - id: py-deserialization-api
     codeOnly: true
     title: Python pickle-based deserialization
@@ -529,11 +538,12 @@ rules:
       - CWE-502
       - OWASP A08:2021
     fix:
-      description: 'Use yaml.safe_load (or yaml.safe_load_all) and drop any Loader argument; the safe loader builds only plain data.'
-      description_zh: '改用 yaml.safe_load（或 yaml.safe_load_all），并去掉 Loader 参数；安全加载器只构造普通数据。'
+      description: 'Use yaml.safe_load (or yaml.safe_load_all); a Loader argument must be removed, the safe loader builds only plain data. The suggestion is given only for a call with a single argument.'
+      description_zh: '改用 yaml.safe_load（或 yaml.safe_load_all）；必须去掉 Loader 参数，安全加载器只构造普通数据。只对单参数调用给出建议文本。'
       replace:
-        pattern: '\byaml\.(?:load|unsafe_load|full_load)(?<all>_all)?\s*\((?<args>(?:[^()\n]|\([^()\n]{0,200}\)){0,300}?)(?:,\s*Loader\s*=\s*(?:yaml\.)?\w+\s*)?\)'
-        with: 'yaml.safe_load$<all>($<args>)'
+        pattern: '\byaml\.(?:load|unsafe_load|full_load)(?<all>_all)?\s*\((?<arg>[^(),\n]{1,200})\)'
+        with: 'yaml.safe_load$<all>($<arg>)'
+    residue: ['yaml', 'load', 'load_all', 'unsafe_load', 'full_load', 'Loader', 'UnsafeLoader', 'FullLoader']
   - id: py-torch-load
     codeOnly: true
     title: PyTorch torch.load without weights_only=True
@@ -553,6 +563,7 @@ rules:
     fix:
       description: 'Pass weights_only=True to torch.load, or load weights in the safetensors format.'
       description_zh: '给 torch.load 传入 weights_only=True，或改用 safetensors 格式加载权重。'
+    residue: ['torch.load', 'load']
   - id: py-numpy-load-pickle
     title: NumPy load with allow_pickle=True
     title_zh: NumPy load 启用 allow_pickle
@@ -573,6 +584,7 @@ rules:
       replace:
         pattern: '\b(?<head>allow_pickle\s*=\s*)True\b'
         with: '$<head>False'
+    residue: ['allow_pickle']
 
   # ---- Files and paths ----
   - id: py-path-traversal
@@ -665,6 +677,7 @@ rules:
     fix:
       description: 'Pass filter="data" to extractall (Python 3.12+, backported to 3.8+), or check every member path before extracting.'
       description_zh: '给 extractall 传入 filter="data"（Python 3.12+，已回移到 3.8+），或在解压前逐个检查成员路径。'
+    residue: ['extractall']
   - id: py-zip-extractall
     title: zipfile extractall
     title_zh: zipfile extractall
@@ -699,9 +712,7 @@ rules:
     fix:
       description: 'Create the file atomically with tempfile.mkstemp() (it returns a descriptor and a path) or use tempfile.NamedTemporaryFile.'
       description_zh: '用 tempfile.mkstemp() 原子地创建文件（返回文件描述符和路径），或使用 tempfile.NamedTemporaryFile。'
-      replace:
-        pattern: '\btempfile\.mktemp\s*\('
-        with: 'tempfile.mkstemp('
+    residue: ['mktemp']
   - id: py-chmod-777
     title: os.chmod with world-writable permissions
     title_zh: os.chmod 设置全局可写权限
@@ -719,9 +730,7 @@ rules:
     fix:
       description: 'Give the file only the permissions it needs (for example 0o640 for data, 0o750 for a directory); never world-writable.'
       description_zh: '只授予所需权限（例如数据文件 0o640、目录 0o750），不要让所有用户可写。'
-      replace:
-        pattern: '(?<sep>,\s*)0o?[0-7]{2,3}[2367](?=\s*\))'
-        with: '$<sep>0o640'
+    residue: ['chmod', '0o777', 'S_IWOTH', 'S_IRWXO']
 
   # ---- Outbound requests, redirects, LDAP ----
   - id: py-ssrf

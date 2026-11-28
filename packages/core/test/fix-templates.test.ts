@@ -31,6 +31,36 @@ describe("fix templates of the bundled rules", () => {
     }
   });
 
+  it("gives no replacement where one would be unsafe or break the code (review M2, L1)", () => {
+    for (const id of [
+      "py-jwt-verify-false",
+      "py-tempfile-mktemp",
+      "py-chmod-777",
+      "go-file-permissions",
+      "cs-ecb-mode",
+      "java-cipher-ecb",
+      "py-aes-ecb",
+      "py-subprocess-shell",
+      "go-weak-hash",
+      "js-helmet-csp-disabled",
+    ]) {
+      const rule = ruleSet.rules.find((candidate) => candidate.id === id);
+      expect(rule?.fix?.description, id).toBeTruthy();
+      expect(rule?.fix?.replace, id).toBeUndefined();
+    }
+    const yamlRule = ruleSet.rules.find((candidate) => candidate.id === "py-yaml-load") as LoadedRule;
+    expect(lineReplacements(yamlRule, "yaml.load(d, yaml.Loader)", 1)).toEqual([]);
+    expect(lineReplacements(yamlRule, "yaml.load(d, Loader=yaml.FullLoader)", 1)).toEqual([]);
+    expect(applyLineReplacements("x = yaml.load(d)", lineReplacements(yamlRule, "x = yaml.load(d)", 1))).toBe("x = yaml.safe_load(d)");
+    const bind = ruleSet.rules.find((candidate) => candidate.id === "py-bind-all") as LoadedRule;
+    expect(lineReplacements(bind, 'sock.bind(("::", 80))', 1)).toEqual([]);
+    const random = ruleSet.rules.find((candidate) => candidate.id === "py-weak-random") as LoadedRule;
+    expect(applyLineReplacements("token = random.choice(a)", lineReplacements(random, "token = random.choice(a)", 1))).toBe(
+      "token = random.SystemRandom().choice(a)",
+    );
+    expect(withReplace.length).toBe(69);
+  });
+
   // Every rule with `fix.replace`: on each seed line the replacement applies
   // to, the replaced line is no longer matched by the rule. At least one seed
   // of the rule must be such a line, so every replacement is exercised.

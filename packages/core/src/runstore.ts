@@ -75,6 +75,7 @@ import {
 import {
   AgentFindingsSchema,
   CoverageSchema,
+  FIX_RECORDS_KEPT_FIRST,
   MAX_FIX_RECORDS_PER_FINDING,
   type FixRecordSchema,
   FindingsEnvelopeSchema,
@@ -216,6 +217,8 @@ export interface VerdictsDocument {
   entries: VerdictRecord[];
   /** Fix verification records, oldest first (`code-audit verify-fix`). */
   fixes?: FixRecord[];
+  fixesDropped?: Record<string, number>;
+  runFiles?: { records: string; lines: string | null };
 }
 
 /** One entry of a finding's review history, as reports show it. */
@@ -811,6 +814,8 @@ export function initRunVerdicts(runDir: string, runId: string, settings: { stric
     ...(settings.strictEvidence || existing.strictEvidence ? { strictEvidence: true } : {}),
     entries: existing.entries,
     ...(existing.fixes ? { fixes: existing.fixes } : {}),
+    ...(existing.fixesDropped ? { fixesDropped: existing.fixesDropped } : {}),
+    ...(existing.runFiles ? { runFiles: existing.runFiles } : {}),
   } satisfies VerdictsDocument);
 }
 
@@ -1333,7 +1338,12 @@ function withFixVerification(run: LoadedRun, finding: Finding): Finding {
       engine: record.engine,
       detail: redactText(record.detail),
       ...(record.newFingerprint ? { newFingerprint: record.newFingerprint } : {}),
+      ...(record.fileSha256 ? { fileSha256: record.fileSha256 } : {}),
+      ...(record.residue?.length ? { residue: record.residue } : {}),
       checks,
+      ...(run.verdictsDocument.fixesDropped?.[finding.fingerprint]
+        ? { notKept: run.verdictsDocument.fixesDropped[finding.fingerprint] }
+        : {}),
     },
   };
 }
@@ -2265,6 +2275,8 @@ export function recordVerdict(
       ...(run.verdictsDocument.strictEvidence ? { strictEvidence: true } : {}),
       entries: [...run.verdictsDocument.entries, entry],
       ...(run.verdictsDocument.fixes ? { fixes: run.verdictsDocument.fixes } : {}),
+      ...(run.verdictsDocument.fixesDropped ? { fixesDropped: run.verdictsDocument.fixesDropped } : {}),
+      ...(run.verdictsDocument.runFiles ? { runFiles: run.verdictsDocument.runFiles } : {}),
     };
     const current = currentVerdicts(document, [...run.findings, ...run.hotspots]);
     const updated: LoadedRun = { ...run, verdictsDocument: document, verdicts: current };
@@ -3340,42 +3352,49 @@ export interface RecordFixChecksResult {
 
 /**
  * Append fix verification records to verdicts.json (under the run lock) and
- * render the derived files again. A finding keeps at most
- * `MAX_FIX_RECORDS_PER_FINDING` records; further ones are not stored (a
- * notice says so). Verdicts are never changed.
+ * render the derived files again. A finding keeps its first
+ * `FIX_RECORDS_KEPT_FIRST` records and the newest ones up to
+ * `MAX_FIX_RECORDS_PER_FINDING`: older ones in between are dropped and
+ * counted (`fixesDropped`), so the newest result is always kept and shown.
+ * Verdicts are never changed. `runFiles` is stored with the first check.
  */
 export function recordFixChecks(
   ref: string,
   records: readonly FixRecord[],
   options: ResolveRunOptions = {},
+  runFiles: { records?: string; lines?: string | null } = {},
 ): RecordFixChecksResult {
   const runDir = resolveRun(ref, options).runDir;
   return withRunLock(runDir, () => {
     const run = loadRun(ref, options);
-    const existing = run.verdictsDocument.fixes ?? [];
-    const counts = new Map<string, number>();
-    for (const record of existing) counts.set(record.fingerprint, (counts.get(record.fingerprint) ?? 0) + 1);
-    const accepted: FixRecord[] = [];
     const notices: string[] = [];
+    let fixes = [...(run.verdictsDocument.fixes ?? [])];
+    const dropped: Record<string, number> = { ...(run.verdictsDocument.fixesDropped ?? {}) };
     for (const record of records) {
-      const count = counts.get(record.fingerprint) ?? 0;
-      if (count >= MAX_FIX_RECORDS_PER_FINDING) {
-        notices.push(
-          `${printable(record.findingId ?? record.fingerprint, 60)} already has ${count} fix verification records, the most one finding keeps; this result was not stored`,
-        );
-        continue;
+      fixes.push({ ...record, detail: redactText(record.detail).slice(0, MAX_VERDICT_TEXT) });
+      const mine = fixes.filter((item) => item.fingerprint === record.fingerprint);
+      if (mine.length > MAX_FIX_RECORDS_PER_FINDING) {
+        // The oldest record after the first ones goes.
+        const victim = mine[FIX_RECORDS_KEPT_FIRST] as FixRecord;
+        fixes = fixes.filter((item) => item !== victim);
+        dropped[record.fingerprint] = (dropped[record.fingerprint] ?? 0) + 1;
       }
-      counts.set(record.fingerprint, count + 1);
-      accepted.push({
-        ...record,
-        detail: redactText(record.detail).slice(0, MAX_VERDICT_TEXT),
-      });
     }
-    if (accepted.length === 0) return { recorded: 0, refreshed: [], notices: [...run.notices, ...notices] };
+    for (const [fingerprint, count] of Object.entries(dropped)) {
+      if (count > (run.verdictsDocument.fixesDropped?.[fingerprint] ?? 0)) {
+        notices.push(`${count} older fix check(s) of ${printable(fingerprint.slice(0, 12), 20)}… not kept (the first ${FIX_RECORDS_KEPT_FIRST} and the newest are)`);
+      }
+    }
     const document: VerdictsDocument = {
       ...run.verdictsDocument,
       schemaVersion: VERDICTS_SCHEMA_VERSION,
-      fixes: [...existing, ...accepted],
+      fixes,
+      ...(Object.keys(dropped).length > 0 ? { fixesDropped: dropped } : {}),
+      ...(run.verdictsDocument.runFiles
+        ? {}
+        : typeof runFiles.records === "string"
+          ? { runFiles: { records: runFiles.records, lines: runFiles.lines ?? null } }
+          : {}),
     };
     const updated: LoadedRun = { ...run, verdictsDocument: document };
     const verdictsText = `${JSON.stringify(document, null, 2)}\n`;
@@ -3384,7 +3403,7 @@ export function recordFixChecks(
     for (const [name, text] of artifacts.files) assertStorable(name, text);
     writeText(run.runDir, "verdicts.json", verdictsText);
     const refreshed = writeDerived(updated, artifacts);
-    return { recorded: accepted.length, refreshed, notices: [...run.notices, ...notices] };
+    return { recorded: records.length, refreshed, notices: [...run.notices, ...notices] };
   });
 }
 

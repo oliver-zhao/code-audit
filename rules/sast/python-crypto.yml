@@ -29,6 +29,7 @@ rules:
       replace:
         pattern: '(?<!\w)(?<name>verify|verify_ssl|ssl_verify|verify_tls|verify_certs?)(?<eq>\s*=\s*)False\b'
         with: '$<name>$<eq>True'
+    residue: ['verify', 'verify_ssl', 'ssl_verify', 'verify_tls', 'verify_certs']
   - id: py-ssl-unverified
     title: Python SSL context without certificate verification
     title_zh: Python SSL 上下文不校验证书
@@ -47,8 +48,9 @@ rules:
       description: 'Use ssl.create_default_context(), which verifies certificates and host names.'
       description_zh: '改用 ssl.create_default_context()，它会校验证书和主机名。'
       replace:
-        pattern: '\bssl\._create_unverified_context\b'
+        pattern: '\bssl\._create_unverified_context(?=\s*\(\s*\))'
         with: 'ssl.create_default_context'
+    residue: ['_create_unverified_context']
   - id: py-ssl-cert-none
     title: Python SSL verification mode set to CERT_NONE
     title_zh: Python SSL 校验模式设为 CERT_NONE
@@ -71,6 +73,7 @@ rules:
       replace:
         pattern: '\bCERT_NONE\b'
         with: 'CERT_REQUIRED'
+    residue: ['CERT_NONE']
   - id: py-ssl-check-hostname
     title: Python SSL hostname check disabled
     title_zh: Python SSL 关闭主机名校验
@@ -91,6 +94,7 @@ rules:
       replace:
         pattern: '\b(?<head>check_hostname\s*=\s*)False\b'
         with: '$<head>True'
+    residue: ['check_hostname']
   - id: py-paramiko-auto-add
     title: Paramiko accepts unknown SSH host keys
     title_zh: Paramiko 接受未知 SSH 主机密钥
@@ -111,6 +115,7 @@ rules:
       replace:
         pattern: '\b(?:AutoAddPolicy|WarningPolicy)\b'
         with: 'RejectPolicy'
+    residue: ['AutoAddPolicy', 'WarningPolicy']
 
   # ---- Ciphers, hashes, randomness ----
   - id: py-weak-cipher
@@ -144,9 +149,7 @@ rules:
     fix:
       description: 'Use an authenticated mode (AES-GCM) with a fresh random nonce per message instead of ECB.'
       description_zh: '改用带认证的模式（AES-GCM），每条消息使用新的随机 nonce，不要使用 ECB。'
-      replace:
-        pattern: '\b(?<head>MODE_|modes\.)ECB\b'
-        with: '$<head>GCM'
+    residue: ['MODE_ECB', 'ECB']
   - id: py-static-iv
     title: Literal key, IV or nonce passed to a cipher
     title_zh: 向加密算法传入字面量密钥、IV 或 nonce
@@ -181,6 +184,7 @@ rules:
     fix:
       description: 'Hash passwords with a password hashing function (hashlib.scrypt, argon2-cffi or bcrypt) and a per-user salt.'
       description_zh: '使用专门的口令哈希函数（hashlib.scrypt、argon2-cffi 或 bcrypt）并为每个用户加盐。'
+    residue: ['md5', 'sha1', 'sha256', 'sha512']
   - id: py-weak-hash
     title: Python weak hash algorithm (MD5/SHA1)
     title_zh: Python 使用 MD5/SHA1
@@ -206,6 +210,7 @@ rules:
       replace:
         pattern: '\bhashlib\.(?:md5|sha1)(?=\s*\()'
         with: 'hashlib.sha256'
+    residue: ['md5', 'sha1']
   - id: py-weak-random
     title: Python random module used for a secret value
     title_zh: Python 使用 random 模块生成机密值
@@ -224,11 +229,12 @@ rules:
       - CWE-338
       - OWASP A02:2021
     fix:
-      description: 'Use the secrets module (secrets.SystemRandom(), secrets.token_hex, secrets.choice) for tokens, passwords and keys.'
-      description_zh: '令牌、密码和密钥改用 secrets 模块生成（secrets.SystemRandom()、secrets.token_hex、secrets.choice）。'
+      description: 'Use a cryptographic generator: random.SystemRandom() (as suggested) or the secrets module (secrets.token_hex, secrets.choice).'
+      description_zh: '使用密码学安全的随机数：random.SystemRandom()（建议文本）或 secrets 模块（secrets.token_hex、secrets.choice）。'
       replace:
         pattern: '\brandom\.(?<fn>random|randint|choice|choices|randrange|getrandbits|sample|randbytes)(?=\s*\()'
-        with: 'secrets.SystemRandom().$<fn>'
+        with: 'random.SystemRandom().$<fn>'
+    residue: ['random', 'randint', 'choice', 'choices', 'randrange', 'getrandbits', 'sample', 'randbytes']
 
   # ---- JWT ----
   - id: py-jwt-verify-false
@@ -246,11 +252,9 @@ rules:
     remediation: Verify the signature with the expected key and a fixed algorithms list.
     remediation_zh: 使用预期密钥和固定的 algorithms 列表校验签名。
     fix:
-      description: 'Verify the signature: remove verify=False and pass the key and the algorithms the tokens are signed with (the suggestion assumes HS256).'
-      description_zh: '校验签名：去掉 verify=False，传入密钥和令牌实际使用的签名算法（建议文本假设为 HS256）。'
-      replace:
-        pattern: '\bverify\s*=\s*False\b'
-        with: 'algorithms=["HS256"]'
+      description: 'Verify the signature: remove verify=False and pass the verification key and the list of algorithms the tokens are signed with (algorithms=[...]); never decode without both.'
+      description_zh: '校验签名：去掉 verify=False，并传入验证密钥和令牌实际使用的算法列表（algorithms=[...]）；两者缺一不可。'
+    residue: ['verify', 'verify_signature']
   - id: py-jwt-options
     title: JWT signature verification disabled through options
     title_zh: 通过 options 禁用 JWT 签名校验
@@ -264,6 +268,7 @@ rules:
     message_zh: verify_signature 为 False 时攻击者可伪造令牌。
     remediation: Keep verify_signature enabled and pin the algorithm.
     remediation_zh: 保持 verify_signature 启用并固定算法。
+    residue: ['verify_signature', 'options']
   - id: py-jwt-alg-none
     title: JWT handled with the none algorithm
     title_zh: JWT 使用 none 算法
@@ -277,6 +282,7 @@ rules:
     message_zh: 接受或签发 none 算法的令牌会完全移除签名校验。
     remediation: Allow only a fixed asymmetric or HMAC algorithm.
     remediation_zh: 仅允许固定的非对称或 HMAC 算法。
+    residue: ['none', 'algorithms']
 
   # ---- XML ----
   - id: py-xml-external-entities
@@ -300,6 +306,7 @@ rules:
       replace:
         pattern: '(?<head>(?:\b(?:resolve_entities|load_dtd)\s*=|\bfeature_external_[gp]es\s*,)\s*)(?:True|1)\b'
         with: '$<head>False'
+    residue: ['resolve_entities', 'load_dtd', 'no_network', 'feature_external_ges', 'feature_external_pes']
   - id: py-lxml-parser-default
     title: lxml parser without explicit entity protection
     title_zh: lxml 解析器未显式防护实体
@@ -322,8 +329,9 @@ rules:
       description: 'Create the parser with resolve_entities=False (and no_network=True, the default).'
       description_zh: '创建解析器时传入 resolve_entities=False（并保持默认的 no_network=True）。'
       replace:
-        pattern: '\bXMLParser\s*\('
+        pattern: '\bXMLParser\s*\((?![^)\n]{0,300}\bresolve_entities\b)'
         with: 'XMLParser(resolve_entities=False, '
+    residue: ['XMLParser']
   - id: py-xml-stdlib-parse
     title: Standard library XML parser on possibly untrusted input
     title_zh: 标准库 XML 解析器处理可能不可信的输入

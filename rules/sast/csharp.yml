@@ -78,6 +78,7 @@ rules:
     references:
       - CWE-89
       - OWASP A03:2021
+    residue: ['FromSqlRaw', 'ExecuteSqlRaw', 'SqlCommand', 'CommandText', 'ExecuteReader', 'ExecuteNonQuery', 'SqlDataAdapter']
   - id: cs-sql-string-built
     title: C# SQL statement string built with a value in value position
     title_zh: C# SQL 语句字符串在取值位置拼入了值
@@ -158,6 +159,7 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    residue: ['Process.Start', 'ProcessStartInfo', 'Arguments', 'cmd.exe', '/bin/sh']
   - id: cs-command-injection
     title: C# process started with a command line built at runtime
     title_zh: C# 以运行时拼装的命令行启动进程
@@ -397,6 +399,7 @@ rules:
       replace:
         pattern: '\b(?<head>ProhibitDtd\s*=\s*)false\b'
         with: '$<head>true'
+    residue: ['ProhibitDtd', 'DtdProcessing.Parse']
   - id: cs-xmltextreader
     title: C# XmlTextReader created directly
     title_zh: C# 直接创建 XmlTextReader
@@ -439,6 +442,7 @@ rules:
       replace:
         pattern: '\b(?:MD5|SHA1)\.(?=(?:Create|HashData|HashDataAsync|TryHashData)\s*\()'
         with: 'SHA256.'
+    residue: ['MD5', 'SHA1', 'MD5CryptoServiceProvider', 'SHA1CryptoServiceProvider', 'SHA1Managed']
   - id: cs-weak-hmac
     title: C# HMAC with MD5 or SHA1
     title_zh: C# 使用 MD5 或 SHA1 的 HMAC
@@ -506,9 +510,7 @@ rules:
     fix:
       description: 'Do not use ECB: use AesGcm, or CBC with a random IV and a MAC (encrypt-then-MAC).'
       description_zh: '不要使用 ECB：改用 AesGcm，或带随机 IV 和 MAC 的 CBC（先加密后 MAC）。'
-      replace:
-        pattern: '\bCipherMode\.ECB\b'
-        with: 'CipherMode.CBC'
+    residue: ['ECB', 'EncryptEcb', 'DecryptEcb']
   - id: cs-pbkdf2-weak
     title: C# PBKDF2 with SHA1 defaults or a low iteration count
     title_zh: C# PBKDF2 使用 SHA1 默认值或迭代次数过低
@@ -595,6 +597,7 @@ rules:
       replace:
         pattern: '\b(?<type>SecurityProtocolType|SslProtocols)\.(?:Ssl2|Ssl3|Tls|Tls11)\b'
         with: '$<type>.Tls12'
+    residue: ['Ssl2', 'Ssl3', 'Tls', 'Tls11']
   - id: cs-tls-revocation-check-disabled
     title: C# certificate revocation check disabled
     title_zh: C# 关闭了证书吊销检查
@@ -616,6 +619,7 @@ rules:
       replace:
         pattern: '\b(?<head>CheckCertificateRevocationList\s*=\s*)false\b'
         with: '$<head>true'
+    residue: ['CheckCertificateRevocationList', 'NoCheck']
 
   # ---- Authentication: JWT and OpenID Connect ----
   - id: cs-jwt-unsigned-tokens
@@ -633,6 +637,7 @@ rules:
     message_zh: 令牌校验接受没有（经校验的）签名的令牌，任何人都能伪造带任意声明的令牌。
     remediation: Keep RequireSignedTokens = true and let the handler validate signatures against the issuer keys.
     remediation_zh: 保持 RequireSignedTokens = true，由处理器根据颁发者密钥校验签名。
+    residue: ['RequireSignedTokens', 'SignatureValidator']
   - id: cs-jwt-lifetime-disabled
     title: C# JWT validation ignores token expiry
     title_zh: C# JWT 校验忽略令牌过期
@@ -654,6 +659,7 @@ rules:
       replace:
         pattern: '\b(?<head>(?:ValidateLifetime|RequireExpirationTime)\s*=\s*)false\b'
         with: '$<head>true'
+    residue: ['ValidateLifetime', 'RequireExpirationTime']
   - id: cs-jwt-claims-validation-disabled
     title: C# JWT validation skips issuer, audience or signing-key checks
     title_zh: C# JWT 校验跳过颁发者、受众或签名密钥检查
@@ -691,6 +697,7 @@ rules:
       replace:
         pattern: '\b(?<head>RequireHttpsMetadata\s*=\s*)false\b'
         with: '$<head>true'
+    residue: ['RequireHttpsMetadata']
   - id: cs-jwt-hardcoded-key
     title: C# JWT signing key is a literal
     title_zh: C# JWT 签名密钥是字面量
@@ -748,6 +755,7 @@ rules:
       replace:
         pattern: '\b(?<head>(?:HttpOnly|Secure)\s*=(?!=)\s*)false\b'
         with: '$<head>true'
+    residue: ['HttpOnly', 'Secure', 'CookieSecurePolicy.None']
   - id: cs-cookie-samesite-none
     title: C# cookie with SameSite=None
     title_zh: C# Cookie 设置 SameSite=None
@@ -770,6 +778,7 @@ rules:
       replace:
         pattern: '\bSameSiteMode\.None\b'
         with: 'SameSiteMode.Lax'
+    residue: ['SameSiteMode.None']
   - id: cs-developer-exception-page
     title: ASP.NET Core developer exception page not limited to development
     title_zh: ASP.NET Core 开发者异常页未限制在开发环境

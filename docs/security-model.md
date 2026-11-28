@@ -605,3 +605,12 @@ vulnerability**
 (<https://github.com/oliver-zhao/code-audit/security/advisories/new>). Do
 not open a public issue for them. See [SECURITY.md](../SECURITY.md) for what
 to include and what counts as a vulnerability.
+
+### Run files and `verify-fix`
+
+Run directories are not integrity-protected. `verify-fix` refuses to check
+(`inconclusive`, `run-files-modified`) when findings.json or lines.json no
+longer match the digest the scan wrote into run.json (and the first check
+copied into verdicts.json), but whoever can write the run directory can
+rewrite all of them consistently. A `not_detected` result is never proof of
+a fix; see [reports.md](reports.md#fix-verification).

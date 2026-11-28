@@ -295,66 +295,103 @@ is their scope.
 
 `code-audit verify-fix <run> <finding-id>` (or `--all` for every finding whose
 status is `confirmed` or `likely`; MCP [`audit_verify_fix`](mcp.md#audit_verify_fix))
-runs the engine that reported a finding again on the file as it is now, after
-an agent or a person changed it. code-audit changes no file. The result is
-one of:
+runs the engine that reported a finding again on the project as it is now,
+after an agent or a person changed it. code-audit changes no file. A pattern
+re-scan can never prove that code is fixed, so there is no "fixed" result:
 
 | Result | Meaning |
 |---|---|
-| `fixed` | The rule no longer matches the file, no rule of its group matches near the original lines, and the same code was not moved to another file. |
-| `still_vulnerable` | The same fingerprint is still reported, the same rule matches near the original lines (a renamed variable, an added line), or the same code is now in another file (`moved`). |
-| `inconclusive` | Neither can be shown; `reason` says why. |
+| `still_vulnerable` | The same fingerprint is still reported; the rule or a rule of its group matches near the original lines; a hit of the rule or its group that the run did not report appears anywhere in the project (`moved-or-new`); the same secret value is anywhere in the project (`value-still-present`); the dependency is still present at an affected version. |
+| `not_detected` | The scanner no longer finds it. **This is not proof of a fix.** Whoever changed the code must read the change and state what it changed; nobody should call the finding fixed on the strength of this check alone. |
+| `inconclusive` | Neither could be shown; `reason` says why. |
+
+A `not_detected` result can carry a **residue** warning: a token of the API
+or setting the rule is about (the rule's `residue` field, see
+[rules.md](rules.md#rule-file-schema), or its prefilter literals) still
+appears near the original lines, or the file aliases or reaches it
+indirectly (`import X as`, `from X import Y as`, `getattr(`, `__import__`,
+`eval(`/`exec(` with a built string, `**` spreading, base64 or hex decoding,
+next to a part of a token). The CLI exits 0 only when every check is
+`not_detected` without residue; otherwise 1 (2 on errors).
 
 "Near" is the original start and end line, mapped onto the new file with the
-line diff of `--diff-lines` over the line hashes in `lines.json`, plus and
-minus 20 lines. Without `lines.json` (runs of earlier versions, a file over
-20,000 lines or with ambiguous line breaks, more than 2,000 files or 400,000
-lines in one run) the lines are not mapped: the original lines +-20 decide
-for the same rule, and a hit of the group anywhere in the file keeps the
-finding from counting as fixed.
+line diff of `--diff-lines` over the salted line hashes in `lines.json`, plus
+and minus 20 lines. Without a usable snapshot the original lines +-20 are
+used.
 
 Per engine:
 
-- **Built-in rules**: only the finding's rule and the rules of its `group`,
-  on that file, with `code-audit:ignore` comments disabled. If the hit
-  disappears only when the comments are honoured, the result is
-  `inconclusive` / `suppressed-not-fixed`: a suppression is not a fix. If the
-  rule no longer applies to the file at all (its language, path or skill tree
-  changed, or a `filePattern` / `fileAbsentPattern` condition now excludes the
-  file), the result is `inconclusive` / `rule-no-longer-applies`. A finding
-  that `fixed` would describe is first looked for in every other file of the
-  tree (same rule, same evidence): then `still_vulnerable` / `moved`.
-- **Built-in secret detectors** and **Gitleaks**: the detector runs again
-  (Gitleaks over the root, as in a scan); a placeholder-looking value does
-  not count unless its fingerprint is unchanged. A `gitleaks:allow` comment
-  in the file, or a `.gitleaks.toml` / `.gitleaksignore` changed after the
-  scan, makes a `fixed` result `inconclusive`. A removed secret stays in the
+- **Built-in rules**: the finding's rule and the rules of its `group` run over
+  the whole project, with an inventory built like `--untrusted`
+  (`vendor/`, `build/`, `dist/`, `.venv/`, `node_modules/` included) and
+  `code-audit:ignore` comments disabled. Any hit that the run did not report
+  is `still_vulnerable` (`moved-or-new`), whatever its text. A file the rule
+  covers that the pass cannot read (over the 1 MiB limit, or an extension of
+  a covered language the inventory does not classify, such as `.pyi`) and
+  that mentions a residue token makes the check `inconclusive`
+  (`unread-files`). A hit hidden only by a comment is `suppressed-not-fixed`;
+  a rule that no longer applies to the file (language, path, skill tree,
+  `filePattern` / `fileAbsentPattern`) is `rule-no-longer-applies`.
+- **Built-in secret detectors** and **Gitleaks**: the scan stores a salted
+  hash of each secret value in `lines.json` (never the value). The check
+  searches every text file of the untrusted inventory (dotfiles and `.env`
+  included) for the same value: as a word, a quoted string or an assignment
+  value, and decoded from base64 and hex. Found anywhere:
+  `still_vulnerable` (`value-still-present`). A new hit of the detector
+  anywhere is `moved-or-new`. Without a stored hash (older runs, private key
+  blocks): `inconclusive` (`no-value-hash`). A `gitleaks:allow` comment makes
+  `not_detected` `inconclusive`. A secret that was committed stays in the
   git history: the detail says to rotate it.
 - **Opengrep / Semgrep**: only the finding's rule (copied into a temporary
-  rules directory, removed afterwards), only that file. A `nosemgrep` comment
-  in the file, or a `.semgrepignore` changed after the scan, makes `fixed`
-  `inconclusive`.
-- **Dependencies** (built-in OSV.dev check and osv-scanner): that dependency
-  file is queried again; any advisory of the same package there is the same
-  finding. `--offline` makes the check `inconclusive` / `offline`.
+  rules directory, removed afterwards) over the whole project; new hits are
+  `moved-or-new`; a `nosemgrep` comment in the file makes `not_detected`
+  `inconclusive`. No residue check (the Opengrep rules have no literal list).
+- **Dependencies** (built-in OSV.dev check and osv-scanner findings alike):
+  the package name is resolved again across every manifest and lockfile of
+  the project (includes such as `-r base.txt`, dev files, an untrusted
+  inventory). Still pinned at the affected version anywhere (also a pin the
+  parser does not resolve, `name==version` in `pyproject.toml`):
+  `still_vulnerable`. Named in a dependency file without a resolved pin (a
+  range, a wildcard): `inconclusive` (`unpinned`). `not_detected` only when
+  every occurrence is pinned at or above the advisory's fixed version (or
+  OSV.dev no longer reports the advisory for it), or the package is gone from
+  every file. Offline, a pin below a known fixed version or without one is
+  `inconclusive` (`offline`).
 - **Git history results**, findings added by an agent without a rule of the
   rule set, and findings of any other engine (imported results): `inconclusive`
   (`history-finding`, `no-engine`).
 
-Other `inconclusive` reasons: `removed` (the file no longer exists; never
-counted as fixed), `symlink` (the file, or a directory on its path, is now a
-symbolic link; it is not followed), `not-a-file`, `too-large` (over 1 MiB),
-`binary`, `not-scannable` (the inventory would not read it now),
-`outside-root`, `rule-not-available`, `engine-unavailable`, `engine-failed`,
-`same-rule-elsewhere` (the rule matches elsewhere in the file: a new or moved
-finding), `group-rule-nearby`, `engine-config-changed`.
+Run-level checks make every finding of the run `inconclusive`:
 
-A run with `--untrusted` is checked the same way: default-excluded
-directories are inventoried, and comments never hide a hit. Every check is
-appended to `verdicts.json` under `fixes` (`type: "fix"`, `fingerprint`,
-`result`, `reason`, `checkedAt`, `engine`, `detail`, `newFingerprint` when a
-different hit stands where the finding was; at most 50 per finding). The
-verdicts and the counts do not change. The latest check of a finding is
-`fixVerification` in `findings.json`, `properties.fixVerification` in SARIF,
-and a row of the "Fix verification" section of the Markdown report. The CLI
-exits 0 only when every check is `fixed`, 1 otherwise, 2 on errors.
+- `tool-config-changed`: the scan records the SHA-256 (or absence) of
+  `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `osv-scanner.toml`,
+  `.code-audit-ignore`, `.code-audit-baseline.json` and an `--ignore-file` /
+  `--baseline` named on the command line in run.json (`toolConfig`). Any of
+  them added, changed or removed since: inconclusive. Modification times are
+  not used.
+- `run-files-modified`: run.json records a digest of the reported records
+  and the SHA-256 of `lines.json` (`integrity`); the first check copies it to
+  verdicts.json (`runFiles`). When findings.json or lines.json no longer
+  match, nothing is checked. **Run files are not integrity-protected**:
+  whoever can write the run directory (the agent that edits the code, for
+  example) can rewrite all of them consistently. Keep run directories out of
+  an agent's reach, or scan again, when this matters.
+- `rules-changed`: the rule set in use (`--rules`) is not the one the run was
+  scanned with; `--allow-rules-change` (CLI only) checks with it anyway.
+
+Other `inconclusive` reasons: `removed` (the file no longer exists and no
+moved copy was found; never `not_detected`), `symlink`, `not-a-file`,
+`too-large`, `binary`, `not-scannable`, `outside-root`,
+`rule-not-available`, `engine-unavailable`, `engine-failed`,
+`group-rule-nearby` (a rule of the group matches near the original lines,
+on code the run reported as another finding).
+
+Every check is appended to `verdicts.json` under `fixes` (`type: "fix"`,
+`fingerprint`, `result`, `reason`, `checkedAt`, `engine`, `detail`,
+`fileSha256` of the file as checked, `newFingerprint`, `residue`). A finding
+keeps its first 10 and its newest 40 checks; checks in between are dropped
+and counted (`fixesDropped`, shown as "N older check(s) not kept"), so the
+newest result is always the one shown. The verdicts and the counts do not
+change. The newest check of a finding is `fixVerification` in
+`findings.json`, `properties.fixVerification` in SARIF, and a row of the "Fix
+verification" section of the Markdown report.

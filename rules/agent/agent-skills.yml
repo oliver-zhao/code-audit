@@ -326,6 +326,7 @@ rules:
     message_zh: 技能附带的脚本读取 SSH 私钥、云、git、Docker 或 Kubernetes 凭据或 macOS 钥匙串，且同一文件通过网络发送数据（上传、POST、原始套接字）。这是凭据窃取的典型形态。
     remediation: Do not install or run the skill. If it already ran, rotate the keys and tokens it could read and review where the file came from.
     remediation_zh: 不要安装或运行该技能。如果它已经运行过，请轮换它可能读取的密钥和令牌，并审查文件来源。
+    residue: ['.ssh', '.aws', '.netrc', 'credentials', 'id_rsa', 'curl', 'wget', 'upload']
 
   # ---- Trigger abuse in front matter ----
   - id: agent-trigger-abuse-always

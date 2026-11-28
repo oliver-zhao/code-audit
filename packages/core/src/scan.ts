@@ -23,7 +23,15 @@ import {
 import { scanBinaryRules } from "./binaryRules.js";
 import { inventory, MAX_TEXT_FILE_BYTES, type InventoryResult } from "./inventory.js";
 import { suggestFix } from "./fix.js";
-import { buildLineSnapshot, LINE_SNAPSHOT_FILE } from "./lineSnapshot.js";
+import {
+  buildLineSnapshot,
+  LINE_SNAPSHOT_FILE,
+  recordsDigest,
+  secretValueKey,
+  sha256Hex,
+  toolConfigHashes,
+} from "./lineSnapshot.js";
+import { secretHash } from "./external/gitleaks.js";
 import { readFileNoFollow } from "./safeFs.js";
 import { SOURCE_LIKE_LANGUAGES, type Language } from "./language.js";
 import { defaultRulesDir, TOOL_NAME, TOOL_VERSION } from "./meta.js";
@@ -660,9 +668,16 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       : emptyRuleScan();
     // Files recognised as the tool's own output are not matched against rules
     // but still go through the secret detectors.
+    // SHA-256 of each secret value, in memory, for the run's line snapshot.
+    const secretValueHashes = new Map<string, string>();
     const secretScan = builtinEnabled
       ? scanSecrets([...inv.files, ...inv.toolOutput], {
           lineRedactions: (file) => ruleScan.redactions.get(file),
+          onValue: (finding, value) => {
+            if (value !== undefined) {
+              secretValueHashes.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), secretHash(value));
+            }
+          },
         })
       : emptySecretScan();
 
@@ -1036,6 +1051,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       } else {
         for (const finding of outcome.findings) {
           const hash = outcome.secretHashes?.get(finding);
+          if (hash !== undefined) secretValueHashes.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), hash);
           if (hash !== undefined) {
             const key = `${finding.ruleId}\0${finding.file}\0${hash}`;
             const list = currentSecretIndex.get(key) ?? [];
@@ -1644,12 +1660,19 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       rules: ruleSet.rules,
     });
 
-    // Line hashes of the files with findings, for `verify-fix` (no source text).
-    writeRunFile(
-      runDir,
-      LINE_SNAPSHOT_FILE,
-      `${JSON.stringify(buildLineSnapshot(validated.root, [...findings, ...hotspots]))}\n`,
-    );
+    // Line hashes of the files with findings and salted secret value hashes,
+    // for `verify-fix` (no source text, no secret). The tool configuration
+    // and a digest of what was reported go into run.json.
+    const snapshotText = `${JSON.stringify(buildLineSnapshot(validated.root, [...findings, ...hotspots], secretValueHashes))}\n`;
+    writeRunFile(runDir, LINE_SNAPSHOT_FILE, snapshotText);
+    run.toolConfig = toolConfigHashes(validated.root, [
+      ...(explicitIgnoreFile !== undefined ? [explicitIgnoreFile] : []),
+      ...(explicitBaseline !== undefined ? [explicitBaseline] : []),
+    ]);
+    run.integrity = {
+      records: recordsDigest([...findings, ...hotspots]),
+      lines: sha256Hex(snapshotText),
+    };
     writeRunFile(runDir, "run.json", `${JSON.stringify(run, null, 2)}\n`);
     writeRunFile(runDir, "coverage.json", `${JSON.stringify(coverage, null, 2)}\n`);
     writeRunFile(

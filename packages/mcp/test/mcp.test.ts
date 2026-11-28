@@ -669,7 +669,7 @@ describe("MCP trust boundary", () => {
     const item = (listing.items as Array<{ id: string; rule_id: string }>).find((entry) => entry.rule_id === "py-yaml-load");
     expect(item).toBeDefined();
     const before = await call("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id });
-    expect(before.summary).toEqual({ fixed: 0, still_vulnerable: 1, inconclusive: 0 });
+    expect(before.summary).toEqual({ still_vulnerable: 1, not_detected: 0, inconclusive: 0, residue: 0 });
     expect(before.untrusted_content).toBe(true);
     const check = (before.checks as Array<Record<string, unknown>>)[0];
     expect(check?.result).toBe("still_vulnerable");
@@ -677,8 +677,14 @@ describe("MCP trust boundary", () => {
     expect(String(check?.file)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
     fs.writeFileSync(path.join(root, "app.py"), source.replace("yaml.load(data)", "yaml.safe_load(data)"));
     const after = await call("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id });
-    expect(after.summary).toEqual({ fixed: 1, still_vulnerable: 0, inconclusive: 0 });
+    // The safe call still names yaml: not_detected with a residue warning, not a pass.
+    expect(after.summary).toEqual({ still_vulnerable: 0, not_detected: 1, inconclusive: 0, residue: 1 });
+    expect(after.passed).toBe(false);
+    expect(String(after.relay)).toContain("NOT proof of a fix");
+    const afterCheck = (after.checks as Array<Record<string, unknown>>)[0];
+    expect(String(afterCheck?.residue)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
     expect(after.recorded).toBe(1);
+    expect(JSON.stringify(after)).not.toContain('"fixed"');
     const report = await call("audit_report", { run_id: run.id, root, format: "md" });
     expect(String(report.text)).toContain("Fix verification");
     expect((await callError("audit_verify_fix", { run_id: run.id, root })).code).toBe("INVALID_ARGUMENT");

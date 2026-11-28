@@ -41,6 +41,12 @@ export const LineSnapshotSchema = z.object({
   files: z.record(z.string(), LineSnapshotFileSchema),
   /** Files with findings that are not in the snapshot (unreadable, over a limit). */
   omitted: z.number().int().nonnegative().optional(),
+  /**
+   * Secret findings: fingerprint -> SHA-256(salt + SHA-256(value)) of the
+   * secret value, so `verify-fix` can find the same value anywhere in the
+   * tree. The value itself is never stored.
+   */
+  secrets: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().regex(/^[a-f0-9]{64}$/)).optional(),
 });
 
 export type LineSnapshot = z.infer<typeof LineSnapshotSchema>;
@@ -149,8 +155,12 @@ export function mapLineRange(
  * (dependency findings and git history results excluded), read without
  * following a symbolic link, within the limits above.
  */
-export function buildLineSnapshot(root: string, records: readonly Finding[]): LineSnapshot {
-  const salt = newSnapshotSalt();
+export function buildLineSnapshot(
+  root: string,
+  records: readonly Finding[],
+  secretValueHashes: ReadonlyMap<string, string> = new Map(),
+  salt: string = newSnapshotSalt(),
+): LineSnapshot {
   const files: Record<string, LineSnapshotFile> = Object.create(null) as Record<string, LineSnapshotFile>;
   const wanted = new Set<string>();
   for (const record of records) {
@@ -183,5 +193,83 @@ export function buildLineSnapshot(root: string, records: readonly Finding[]): Li
     if (entry.hashes !== undefined) budget -= entry.lineCount;
     files[file] = entry;
   }
-  return { schemaVersion: 1, salt, files: { ...files }, ...(omitted > 0 ? { omitted } : {}) };
+  const secrets: Record<string, string> = {};
+  for (const record of records) {
+    if (record.category !== "secrets") continue;
+    const hash = secretValueHashes.get(secretValueKey(record.ruleId, record.file, record.startLine));
+    if (hash !== undefined) secrets[record.fingerprint] = saltedSecretHash(salt, hash);
+  }
+  return {
+    schemaVersion: 1,
+    salt,
+    files: { ...files },
+    ...(omitted > 0 ? { omitted } : {}),
+    ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
+  };
+}
+
+/** Key of a secret finding before ids and fingerprints are final. */
+export function secretValueKey(ruleId: string, file: string, line: number): string {
+  return `${ruleId}\0${file}\0${line}`;
+}
+
+/** The stored form of a secret value: `valueHash` is SHA-256 of the value (`secretHash`). */
+export function saltedSecretHash(salt: string, valueHash: string): string {
+  return sha256Hex(`${salt}\0${valueHash}`);
+}
+
+/** Configuration and ignore files that change what an engine reports, relative to the root. */
+export const TOOL_CONFIG_FILES = [
+  ".gitleaks.toml",
+  ".gitleaksignore",
+  ".semgrepignore",
+  "osv-scanner.toml",
+  ".code-audit-ignore",
+  ".code-audit-baseline.json",
+] as const;
+
+/**
+ * SHA-256 of each tool configuration file (null when absent), by the path
+ * given (relative to `root`, or absolute for an operator file). Read
+ * without following a symbolic link; a link or unreadable file is "unreadable".
+ */
+export function toolConfigHashes(root: string, extra: readonly string[] = []): Record<string, string | null> {
+  const result: Record<string, string | null> = {};
+  for (const name of [...TOOL_CONFIG_FILES, ...extra]) {
+    const abs = path.isAbsolute(name) ? name : path.join(root, name);
+    try {
+      const buffer = readFileNoFollow(abs, 64 * 1024 * 1024);
+      result[name] = buffer === undefined ? null : sha256Hex(buffer);
+    } catch {
+      result[name] = "unreadable";
+    }
+  }
+  return result;
+}
+
+/**
+ * A digest of what the scan reported: fingerprint, rule, location, evidence
+ * and engine of every record, so `verify-fix` can tell that findings.json was
+ * edited. Verdicts, agent-added findings and promotions do not change it.
+ */
+export function recordsDigest(records: readonly Finding[]): string {
+  const rows = records
+    .filter((record) => record.provenance.engine !== "agent" || record.source === "hotspot promotion")
+    .map((record) =>
+      JSON.stringify([
+        record.fingerprint,
+        record.ruleId,
+        record.file,
+        record.startLine,
+        record.endLine,
+        record.evidence,
+        record.category,
+        record.provenance.engine === "agent" ? "" : record.provenance.engine,
+        record.package ?? "",
+        record.installedVersion ?? "",
+        record.advisoryId ?? "",
+      ]),
+    )
+    .sort();
+  return sha256Hex(rows.join("\n"));
 }

@@ -51,6 +51,7 @@ rules:
       replace:
         pattern: '(?<head>(?:^\s*|[{,]\s*)privileged\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
+    residue: ['privileged']
   - id: k8s-host-network
     title: Kubernetes pod uses hostNetwork, hostPID or hostIPC
     title_zh: Kubernetes Pod 使用 hostNetwork、hostPID 或 hostIPC
@@ -77,6 +78,7 @@ rules:
       replace:
         pattern: '(?<head>(?:^\s*|[{,]\s*)host(?:Network|PID|IPC)\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
+    residue: ['hostNetwork', 'hostPID', 'hostIPC']
   - id: k8s-allow-privilege-escalation
     title: Kubernetes container allows privilege escalation
     title_zh: Kubernetes 容器允许权限提升
@@ -103,6 +105,7 @@ rules:
       replace:
         pattern: '(?<head>(?:^\s*|[{,]\s*)allowPrivilegeEscalation\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
+    residue: ['allowPrivilegeEscalation']
   - id: k8s-run-as-root
     title: Kubernetes container runs as root
     title_zh: Kubernetes 容器以 root 运行
@@ -151,6 +154,7 @@ rules:
     references:
       - CWE-552
       - OWASP A05:2021
+    residue: ['hostPath']
   - id: k8s-hostpath-sensitive-dir
     title: Kubernetes mounts a sensitive host directory
     title_zh: Kubernetes 挂载宿主机敏感目录
@@ -265,6 +269,7 @@ rules:
       replace:
         pattern: '(?<head>(?:^\s*|[{,]\s*)readOnlyRootFilesystem\s*:\s*[\"\x27]?)false\b'
         with: '$<head>true'
+    residue: ['readOnlyRootFilesystem']
   - id: k8s-seccomp-unconfined
     title: Kubernetes disables seccomp or AppArmor
     title_zh: Kubernetes 关闭了 seccomp 或 AppArmor
@@ -341,6 +346,7 @@ rules:
       replace:
         pattern: '(?<head>(?:^\s*|[{,]\s*)automountServiceAccountToken\s*:\s*[\"\x27]?)true\b'
         with: '$<head>false'
+    residue: ['automountServiceAccountToken']
   - id: k8s-image-latest-tag
     title: Kubernetes image uses latest tag or no tag
     title_zh: Kubernetes 镜像使用 latest 标签或未指定标签
@@ -463,6 +469,7 @@ rules:
     message_zh: 角色被绑定到 system:anonymous 或 system:unauthenticated，任何能访问 API Server 的人无需凭据即可获得这些权限。
     remediation: Remove the anonymous subject and bind the role to specific authenticated users or service accounts.
     remediation_zh: 删除匿名主体，把角色绑定到具体的已认证用户或 service account。
+    residue: ['system:anonymous', 'system:unauthenticated', 'anonymous', 'unauthenticated']
   - id: k8s-rbac-authenticated-subject
     title: Kubernetes binding grants rights to every authenticated user
     title_zh: Kubernetes 绑定向所有已认证用户授权

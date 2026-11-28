@@ -36,6 +36,7 @@ rules:
       replace:
         pattern: '(?<head><compilation\b[^>]{0,600}\bdebug\s*=\s*)(?<q>[\"\x27])true\k<q>'
         with: '$<head>$<q>false$<q>'
+    residue: ['debug']
   - id: cs-config-custom-errors-off
     title: ASP.NET custom errors off (web.config)
     title_zh: ASP.NET 关闭了自定义错误页（web.config）
@@ -57,6 +58,7 @@ rules:
       replace:
         pattern: '(?<head><customErrors\b[^>]{0,600}\bmode\s*=\s*)(?<q>[\"\x27])Off\k<q>'
         with: '$<head>$<q>RemoteOnly$<q>'
+    residue: ['customErrors', 'Off']
   - id: cs-config-insecure-cookies
     title: ASP.NET cookies without HttpOnly or Secure (web.config)
     title_zh: ASP.NET Cookie 不带 HttpOnly 或 Secure（web.config）
@@ -94,6 +96,7 @@ rules:
       replace:
         pattern: '(?<head><trace\b[^>]{0,600}\benabled\s*=\s*)(?<q>[\"\x27])true\k<q>'
         with: '$<head>$<q>false$<q>'
+    residue: ['trace']
   - id: cs-config-request-validation-disabled
     title: ASP.NET request validation disabled (web.config)
     title_zh: ASP.NET 关闭了请求校验（web.config）

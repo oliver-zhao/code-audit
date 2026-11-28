@@ -527,16 +527,19 @@ function runReportCommand(args: string[]): number {
 
 /**
  * `code-audit verify-fix <run> <finding-id>` or `--all`: run the engine that
- * reported a finding again on the working tree. Exit code 0 when every
- * checked finding is fixed, 1 otherwise (still vulnerable or inconclusive).
+ * reported a finding again on the working tree. Exit code 0 only when every
+ * check is not_detected and has no residue warning, 1 otherwise. A
+ * not_detected result is not proof of a fix.
  */
 export async function runVerifyFixCommand(args: string[]): Promise<number> {
   const all = args.includes("--all");
-  const parsed = parseRunCommand(args, ["all", "offline"], all ? 1 : 2, "verify-fix", ["all", "offline"]);
+  const booleans = ["all", "offline", "allow-rules-change"];
+  const parsed = parseRunCommand(args, booleans, all ? 1 : 2, "verify-fix", booleans);
   const result = await verifyFix(parsed.ref, all ? undefined : parsed.positionals[1], {
     ...runOptions(parsed),
     all,
     ...(parsed.flags.has("offline") ? { offline: true } : {}),
+    ...(parsed.flags.has("allow-rules-change") ? { allowRulesChange: true } : {}),
   });
   printNotices(result.notices);
   if (parsed.json) {
@@ -544,14 +547,15 @@ export async function runVerifyFixCommand(args: string[]): Promise<number> {
   } else {
     for (const check of result.checks) {
       process.stdout.write(
-        `${check.findingId} ${check.result} (${check.reason}) ${check.ruleId} ${check.file}:${check.startLine}\n  ${check.detail}\n`,
+        `${check.findingId} ${check.result} (${check.reason})${check.residue?.length ? " RESIDUE" : ""} ${check.ruleId} ${check.file}:${check.startLine}\n  ${check.detail}\n`,
       );
     }
     process.stdout.write(
-      `Checked ${result.checks.length}: ${result.summary.fixed} fixed, ${result.summary.still_vulnerable} still vulnerable, ${result.summary.inconclusive} inconclusive; recorded in verdicts.json: ${result.recorded}\n`,
+      `Checked ${result.checks.length}: ${result.summary.not_detected} not detected (${result.summary.residue} with residue), ${result.summary.still_vulnerable} still vulnerable, ${result.summary.inconclusive} inconclusive; recorded in verdicts.json: ${result.recorded}\n` +
+        "not_detected means the scanner no longer finds it; it is not proof of a fix. Read the change and say what it changed.\n",
     );
   }
-  return result.checks.length > 0 && result.summary.fixed === result.checks.length ? 0 : 1;
+  return result.passed ? 0 : 1;
 }
 
 export function isQueryCommand(command: string): boolean {

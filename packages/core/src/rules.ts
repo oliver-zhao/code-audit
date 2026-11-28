@@ -203,6 +203,13 @@ const RuleObjectSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * Literal tokens of the API or setting the rule is about (`yaml`,
+     * `load`, `verify`). `verify-fix` reports a residue warning when one
+     * still appears near a finding the rule no longer matches. Without it
+     * the rule's prefilter literals are used.
+     */
+    residue: z.array(z.string().min(2).max(100)).min(1).max(40).optional(),
   });
 
 /** Every field a rule may have, in schema order (documented in docs/rules.md). */

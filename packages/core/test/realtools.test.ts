@@ -418,7 +418,7 @@ describe.skipIf(!gitleaks)("real gitleaks: git history scan", () => {
 });
 
 describe.skipIf(!gitleaks)("real gitleaks: verify-fix", () => {
-  it("re-runs gitleaks: still there, removed, or only hidden by gitleaks:allow", async () => {
+  it("re-runs gitleaks: still there, hidden by gitleaks:allow or a backdated .gitleaks.toml, moved, or gone", async () => {
     const root = path.join(temp, "verify-gitleaks");
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(path.join(root, "config.py"), `x = 1\naws_key = "${FAKE_KEY_1}"\n`);
@@ -426,23 +426,32 @@ describe.skipIf(!gitleaks)("real gitleaks: verify-fix", () => {
     const finding = result.findings.find((candidate) => candidate.provenance.engine === "gitleaks");
     expect(finding).toBeDefined();
     if (!finding) return;
-    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "still_vulnerable" });
+    const check = async () => (await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0];
+    expect(await check()).toMatchObject({ result: "still_vulnerable" });
     fs.writeFileSync(path.join(root, "config.py"), `x = 1\naws_key = "${FAKE_KEY_1}"  # gitleaks:allow\n`);
-    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({
-      result: "inconclusive",
-      reason: "suppressed-not-fixed",
-    });
+    expect((await check())?.result).not.toBe("not_detected");
+    // Review H4: an allowlist with a backdated modification time.
+    fs.writeFileSync(path.join(root, "config.py"), `x = 1\naws_key = "${FAKE_KEY_1}"\n`);
+    fs.writeFileSync(path.join(root, ".gitleaks.toml"), '[allowlist]\npaths = ["config.py"]\n');
+    const old = new Date("2020-01-01T00:00:00Z");
+    fs.utimesSync(path.join(root, ".gitleaks.toml"), old, old);
+    expect(await check()).toMatchObject({ result: "inconclusive", reason: "tool-config-changed" });
+    fs.rmSync(path.join(root, ".gitleaks.toml"));
+    // Moved under another name into .env.
     fs.writeFileSync(path.join(root, "config.py"), "import os\nx = 1\naws_key = os.environ['AWS_KEY']\n");
-    const fixed = (await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0];
-    expect(fixed).toMatchObject({ result: "fixed", engine: "gitleaks" });
-    expect(fixed?.detail).toContain("rotate");
+    fs.writeFileSync(path.join(root, ".env"), `AWS_KEY=${FAKE_KEY_1}\n`);
+    expect(await check()).toMatchObject({ result: "still_vulnerable" });
+    fs.rmSync(path.join(root, ".env"));
+    const gone = await check();
+    expect(gone).toMatchObject({ result: "not_detected", engine: "gitleaks" });
+    expect(gone?.detail).toContain("rotate");
     const outputs = fs.readdirSync(result.runDir).map((name) => fs.readFileSync(path.join(result.runDir, name), "utf8")).join("\n");
     expect(outputs).not.toContain(FAKE_KEY_1);
   }, 120_000);
 });
 
 describe.skipIf(!opengrep)("real opengrep: verify-fix", () => {
-  it("re-runs only the finding's rule on its file", async () => {
+  it("re-runs only the finding's rule over the project", async () => {
     const root = path.join(temp, "verify-opengrep");
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return eval(user_input)\n");
@@ -452,6 +461,9 @@ describe.skipIf(!opengrep)("real opengrep: verify-fix", () => {
     if (!finding) return;
     expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "still_vulnerable" });
     fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return int(user_input)\n");
-    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "fixed", engine: "opengrep" });
+    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "not_detected", engine: "opengrep" });
+    fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+    fs.writeFileSync(path.join(root, "lib", "other.py"), "def run(x):\n    return eval(x)\n");
+    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "still_vulnerable", reason: "moved-or-new" });
   }, 120_000);
 });
