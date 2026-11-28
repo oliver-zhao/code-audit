@@ -101,6 +101,11 @@ function withScope(pkg: Omit<ScaPackage, "scope" | "dev">, scope: DependencyScop
 
 const NPM_NAME = /^(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+$/;
 
+/** A version string usable as one: no spaces, quotes or markup, bounded. */
+export function isSaneVersion(version: string): boolean {
+  return /^[^\s"'<>\\`]{1,128}$/.test(version);
+}
+
 /** A package name usable in a purl and a path: no traversal, no stray slashes. */
 export function isValidNpmName(name: string): boolean {
   return NPM_NAME.test(name) && !name.split("/").some((part) => part === "." || part === "..");
@@ -284,6 +289,23 @@ function pnpmVersion(value: string): string {
   return version;
 }
 
+function baseKey(key: string): string {
+  const peer = key.indexOf("(");
+  return peer >= 0 ? key.slice(0, peer) : key;
+}
+
+/**
+ * The package key an importer or snapshot value points to: `1.2.3(peer)` is
+ * `<name>@1.2.3(peer)`; `real@1.2.3(peer)` is an npm: alias of `real`; a
+ * `/name@1.2.3` path is that key; links and workspaces are no package.
+ */
+function pnpmTarget(name: string, value: string): string | undefined {
+  if (/^(?:link|workspace|file|portal):/.test(value)) return undefined;
+  if (value.startsWith("/")) return value.slice(1);
+  if (/^[0-9]/.test(value)) return `${name}@${value}`;
+  return baseKey(value).indexOf("@", 1) > 0 ? value : undefined;
+}
+
 export function parsePnpmLock(content: string, file: string): ParsedDependencies {
   const warnings: string[] = [];
   let document: Record<string, unknown> | undefined;
@@ -318,12 +340,19 @@ export function parsePnpmLock(content: string, file: string): ParsedDependencies
       const deps = objectOf(importer[section]);
       if (!deps) continue;
       const scope: DependencyScope = section === "devDependencies" ? "dev" : section === "optionalDependencies" ? "optional" : "runtime";
-      for (const [name, raw] of Object.entries(deps)) {
+      for (const [declaredName, raw] of Object.entries(deps)) {
         const value = typeof raw === "string" ? raw : objectOf(raw)?.version;
-        if (typeof value !== "string" || value.startsWith("link:") || value.startsWith("workspace:")) continue;
+        if (typeof value !== "string") continue;
+        const target = pnpmTarget(declaredName, value);
+        if (!target) continue;
+        // An alias (`debug: obug@1.0.2`) is the aliased package.
+        const base = baseKey(target);
+        const at = base.lastIndexOf("@");
+        if (at <= 0) continue;
+        const name = base.slice(0, at);
+        const version = pnpmVersion(base.slice(at + 1));
         const known = directs.get(name);
-        const version = pnpmVersion(value);
-        (scope === "dev" ? devStarts : runtimeStarts).push(`${name}@${value}`);
+        (scope === "dev" ? devStarts : runtimeStarts).push(target);
         if (known) {
           known.versions.add(version);
           known.scope = mergeScope(known.scope, scope) ?? scope;
@@ -350,30 +379,37 @@ export function parsePnpmLock(content: string, file: string): ParsedDependencies
       const list = edges.get(key) ?? [];
       for (const field of ["dependencies", "optionalDependencies"]) {
         for (const [dep, version] of Object.entries(objectOf(entry[field]) ?? {})) {
-          if (typeof version === "string") list.push(version.startsWith("/") ? version.slice(1) : `${dep}@${version}`);
+          if (typeof version !== "string") continue;
+          const target = pnpmTarget(dep, version);
+          if (target) list.push(target);
         }
       }
       edges.set(key, list);
     }
   }
-  const walk = (starts: readonly string[]): Set<string> => {
+  // An edge whose target is not in the lockfile makes the runtime walk
+  // uncertain: then nothing is concluded to be dev-only from it.
+  let runtimeMissed = false;
+  const walk = (starts: readonly string[], runtime: boolean): Set<string> => {
     const reached = new Set<string>();
     const queue = [...starts];
     while (queue.length > 0 && reached.size < 500_000) {
       const key = queue.pop() as string;
       if (reached.has(key)) continue;
       reached.add(key);
-      for (const next of edges.get(key) ?? []) if (!reached.has(next)) queue.push(next);
+      const next = edges.get(key);
+      if (next === undefined) {
+        if (runtime) runtimeMissed = true;
+        continue;
+      }
+      for (const target of next) if (!reached.has(target)) queue.push(target);
     }
     return reached;
   };
-  const baseKey = (key: string): string => {
-    const peer = key.indexOf("(");
-    return peer >= 0 ? key.slice(0, peer) : key;
-  };
-  const reachedRuntime = new Set([...walk(runtimeStarts)].map(baseKey));
-  const reachedDev = new Set([...walk(devStarts)].map(baseKey));
+  const reachedRuntime = new Set([...walk(runtimeStarts, true)].map(baseKey));
+  const reachedDev = new Set([...walk(devStarts, false)].map(baseKey));
   const haveImporters = runtimeStarts.length + devStarts.length > 0;
+  let notConcludedDev = 0;
 
   const lines = new LineIndex(content);
   const packages: ScaPackage[] = [];
@@ -398,7 +434,7 @@ export function parsePnpmLock(content: string, file: string): ParsedDependencies
         version = key.slice(slashIndex + 1);
       }
       version = pnpmVersion(version);
-      if (!name || !/^[0-9]/.test(version) || !isValidNpmName(name)) continue;
+      if (!name || !/^[0-9]/.test(version) || !isValidNpmName(name) || !isSaneVersion(version)) continue;
       const entry = objectOf(rawValue) ?? {};
       const declared = directs.get(name);
       const direct = declared !== undefined && (declared.versions.has(version) || declared.versions.size === 0);
@@ -407,7 +443,10 @@ export function parsePnpmLock(content: string, file: string): ParsedDependencies
       else if (entry.dev === false) scope = entry.optional === true ? "optional" : "runtime";
       else if (haveImporters && reachedRuntime.has(`${name}@${version}`)) {
         scope = entry.optional === true ? "optional" : "runtime";
-      } else if (haveImporters && reachedDev.has(`${name}@${version}`)) scope = "dev";
+      } else if (haveImporters && reachedDev.has(`${name}@${version}`)) {
+        scope = runtimeMissed ? "unknown" : "dev";
+        if (runtimeMissed) notConcludedDev += 1;
+      }
       else if (direct) scope = declared?.scope;
       else scope = sectionName === "snapshots" ? undefined : "unknown";
       packages.push(
@@ -426,6 +465,11 @@ export function parsePnpmLock(content: string, file: string): ParsedDependencies
       );
     }
   }
+  if (notConcludedDev > 0) {
+    warnings.push(
+      `${file}: some dependency edges point to packages the lockfile does not list; ${notConcludedDev} package(s) reached only from dev dependencies are reported with scope unknown`,
+    );
+  }
   if (packages.length === 0) warnings.push(`${file}: no parseable pnpm dependencies found`);
   return { packages: mergeDuplicates(packages), warnings };
 }
@@ -438,6 +482,8 @@ interface YarnEntry {
   specs: string[];
   line: number;
   fields: Map<string, string>;
+  /** Every `version` field (a hostile file can repeat it). */
+  versions: string[];
   dependencies: Array<[string, string]>;
   optionalDependencies: Array<[string, string]>;
 }
@@ -459,6 +505,56 @@ function splitField(text: string): [string, string] | undefined {
   const key = unquote((match[1] as string).replace(/:$/, ""));
   return [key, unquote(match[2] ?? "")];
 }
+
+/**
+ * The specifiers of an entry header. Classic quotes each one
+ * (`"a@^1", "a@^2"`), berry quotes the whole list (`"a@npm:^1, a@npm:^2"`):
+ * commas are split outside quotes, then inside each unquoted part.
+ */
+function splitHeader(header: string): string[] {
+  const parts: string[] = [];
+  let currentPart = "";
+  let quoted = false;
+  for (let i = 0; i < header.length; i += 1) {
+    const char = header.charAt(i);
+    if (char === "\\" && quoted && i + 1 < header.length) {
+      currentPart += char + header.charAt(i + 1);
+      i += 1;
+    } else if (char === '"') {
+      quoted = !quoted;
+      currentPart += char;
+    } else if (char === "," && !quoted) {
+      parts.push(currentPart);
+      currentPart = "";
+    } else {
+      currentPart += char;
+    }
+  }
+  parts.push(currentPart);
+  const specs: string[] = [];
+  for (const part of parts) {
+    for (const spec of unquote(part).split(",")) {
+      const trimmed = spec.trim();
+      if (trimmed) specs.push(trimmed);
+    }
+  }
+  return specs;
+}
+
+/** The range of a `name@range` specifier. */
+function specRange(spec: string): string {
+  const name = specName(spec);
+  return spec.length > name.length ? spec.slice(name.length + 1) : "";
+}
+
+/** Package name in a registry tarball URL (`.../@scope/name/-/name-1.0.0.tgz`). */
+function registryUrlName(url: string): string | undefined {
+  const match = /^https?:\/\/[^/]+\/((?:@[^/]+(?:\/|%2[fF]))?[^/@]+)\/-\//.exec(url);
+  return match ? decodeURIComponent(match[1] as string) : undefined;
+}
+
+/** A git or remote-tarball source (not a registry package). */
+const NON_REGISTRY = /^(?:git\+|git:|github:|gitlab:|bitbucket:|ssh:|https?:)/;
 
 /** Name of a `name@range` specifier (`@scope/name@npm:^1`). */
 function specName(spec: string): string {
@@ -486,11 +582,8 @@ function readYarnEntries(content: string): { entries: YarnEntry[]; berry: boolea
         berry = true;
         continue;
       }
-      const specs = header
-        .split(",")
-        .map((spec) => unquote(spec))
-        .filter(Boolean);
-      current = { specs, line: index + 1, fields: new Map(), dependencies: [], optionalDependencies: [] };
+      const specs = splitHeader(header);
+      current = { specs, line: index + 1, fields: new Map(), versions: [], dependencies: [], optionalDependencies: [] };
       entries.push(current);
       continue;
     }
@@ -502,7 +595,10 @@ function readYarnEntries(content: string): { entries: YarnEntry[]; berry: boolea
         continue;
       }
       const field = splitField(text);
-      if (field) current.fields.set(field[0], field[1]);
+      if (field) {
+        if (field[0] === "version") current.versions.push(field[1]);
+        current.fields.set(field[0], field[1]);
+      }
       continue;
     }
     if (section === "dependencies" || section === "optionalDependencies") {
@@ -529,6 +625,7 @@ export function parseYarnLock(content: string, file: string, manifests: readonly
     version: string;
     line: number;
     entry: YarnEntry;
+    sourceUrl?: string;
   }
   const resolved: Array<Resolved | undefined> = [];
   const declared: DirectDeclarations = { names: new Map() };
@@ -537,11 +634,27 @@ export function parseYarnLock(content: string, file: string, manifests: readonly
   // included); the manifests, when read, say which are dev.
   const workspaceDeclared = new Set<string>();
   let skipped = 0;
+  let insane = 0;
+  let conflicting = 0;
+  let remote = 0;
   for (const entry of entries) {
     const first = entry.specs[0] ?? "";
-    let name = specName(first);
-    let version = entry.fields.get("version") ?? "";
+    const aliasName = specName(first);
+    let name = aliasName;
+    let sourceUrl: string | undefined;
     let keep = true;
+    // The version: one `version` field, or the one the resolved URL names.
+    const distinctVersions = [...new Set(entry.versions)];
+    let version = distinctVersions[0] ?? "";
+    if (distinctVersions.length > 1) {
+      const resolvedUrl = entry.fields.get("resolved") ?? entry.fields.get("resolution") ?? "";
+      const consistent = distinctVersions.filter((candidate) => resolvedUrl.includes(`-${candidate}.tgz`) || resolvedUrl.endsWith(`@npm:${candidate}`));
+      if (consistent.length === 1) version = consistent[0] as string;
+      else {
+        conflicting += 1;
+        keep = false;
+      }
+    }
     if (berry) {
       const resolution = entry.fields.get("resolution") ?? first;
       const at = resolution.indexOf("@", 1);
@@ -557,21 +670,51 @@ export function parseYarnLock(content: string, file: string, manifests: readonly
         }
       } else if (reference.startsWith("npm:")) {
         version = reference.slice(4);
+      } else if (NON_REGISTRY.test(reference)) {
+        sourceUrl = reference;
       }
     } else {
       const resolvedUrl = entry.fields.get("resolved") ?? "";
-      if (resolvedUrl.startsWith("file:") || resolvedUrl.startsWith("link:")) {
+      const range = specRange(first);
+      if (/^(?:file|link|portal):/.test(resolvedUrl) || /^(?:file|link|portal):/.test(range)) {
         keep = false;
         skipped += 1;
+      } else if (range.startsWith("npm:")) {
+        // An alias: `sw@npm:string-width@4.2.3` is string-width.
+        name = specName(range.slice(4)) || aliasName;
+      } else if (NON_REGISTRY.test(range) || (NON_REGISTRY.test(resolvedUrl) && !registryUrlName(resolvedUrl))) {
+        sourceUrl = resolvedUrl || range;
+      }
+      if (!range.startsWith("npm:") && !sourceUrl) {
+        // The registry path names the real package when the header does not.
+        const fromUrl = resolvedUrl ? registryUrlName(resolvedUrl) : undefined;
+        if (fromUrl && isValidNpmName(fromUrl) && fromUrl !== name && entry.specs.some((spec) => specRange(spec).startsWith("npm:"))) {
+          name = fromUrl;
+        }
       }
     }
+    if (keep && version && !isSaneVersion(version)) {
+      insane += 1;
+      keep = false;
+    }
     if (keep && (!version || !isValidNpmName(name))) keep = false;
+    if (keep && sourceUrl) remote += 1;
     const position = resolved.length;
-    resolved.push(keep ? { name, version, line: entry.line, entry } : undefined);
+    resolved.push(keep ? { name, version, line: entry.line, entry, ...(sourceUrl ? { sourceUrl } : {}) } : undefined);
     for (const spec of entry.specs) bySpec.set(spec, position);
-    const list = byName.get(name) ?? [];
-    list.push(position);
-    byName.set(name, list);
+    // Looked up by the declared (alias) name and by the real name.
+    for (const key of new Set([aliasName, name])) {
+      const list = byName.get(key) ?? [];
+      list.push(position);
+      byName.set(key, list);
+    }
+  }
+  if (insane > 0) warnings.push(`${file}: ${insane} entries with an invalid version (spaces, quotes) were left out`);
+  if (conflicting > 0) {
+    warnings.push(`${file}: ${conflicting} entries with conflicting version fields (none matching the resolved URL) were left out as unresolved`);
+  }
+  if (remote > 0) {
+    warnings.push(`${file}: ${remote} git or tarball dependencies are listed in the SBOM with their source but not checked against OSV`);
   }
   for (const dep of workspaceDeclared) if (!declared.names.has(dep)) declared.names.set(dep, "runtime");
   // Scope: walk the dependency graph from the manifest's declarations.
@@ -588,7 +731,8 @@ export function parseYarnLock(content: string, file: string, manifests: readonly
   };
   const reachedRuntime = new Set<number>();
   const reachedDev = new Set<number>();
-  const walk = (start: number[], reached: Set<number>): void => {
+  let runtimeMissed = false;
+  const walk = (start: number[], reached: Set<number>, runtime: boolean): void => {
     const queue = [...start];
     while (queue.length > 0) {
       const position = queue.pop() as number;
@@ -598,7 +742,9 @@ export function parseYarnLock(content: string, file: string, manifests: readonly
       if (!entry) continue;
       for (const [dep, range] of [...entry.dependencies, ...entry.optionalDependencies]) {
         const next = lookup(dep, range);
-        if (next !== undefined && !reached.has(next)) queue.push(next);
+        if (next === undefined) {
+          if (runtime) runtimeMissed = true;
+        } else if (!reached.has(next)) queue.push(next);
       }
     }
   };
@@ -612,19 +758,25 @@ export function parseYarnLock(content: string, file: string, manifests: readonly
       else runtimeStart.push(position);
     }
   }
-  walk(runtimeStart, reachedRuntime);
-  walk(devStart, reachedDev);
+  walk(runtimeStart, reachedRuntime, true);
+  walk(devStart, reachedDev, false);
+  let notConcludedDev = 0;
   const haveManifest = declared.names.size > 0;
   const packages: ScaPackage[] = [];
   resolved.forEach((item, position) => {
     if (!item) return;
-    const scope: DependencyScope = !haveManifest
+    // dev only when reached from dev and the runtime walk missed no edge.
+    let scope: DependencyScope = !haveManifest
       ? "unknown"
       : reachedRuntime.has(position)
         ? "runtime"
         : reachedDev.has(position)
           ? "dev"
           : "unknown";
+    if (scope === "dev" && runtimeMissed) {
+      scope = "unknown";
+      notConcludedDev += 1;
+    }
     packages.push(
       withScope(
         {
@@ -635,11 +787,17 @@ export function parseYarnLock(content: string, file: string, manifests: readonly
           line: item.line,
           manager: "yarn",
           direct: directPositions.has(position),
+          ...(item.sourceUrl ? { sourceUrl: item.sourceUrl } : {}),
         },
         scope,
       ),
     );
   });
+  if (notConcludedDev > 0) {
+    warnings.push(
+      `${file}: some dependency ranges match no lockfile entry; ${notConcludedDev} package(s) reached only from dev dependencies are reported with scope unknown`,
+    );
+  }
   if (skipped > 0 && !berry) {
     warnings.push(`${file}: ${skipped} local (file:/link:) entries are the project's own sources and were left out`);
   }

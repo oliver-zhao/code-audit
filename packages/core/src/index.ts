@@ -38,3 +38,4 @@ export * from "./licenses.js";
 export * from "./licenseInstalled.js";
 export * from "./sbom.js";
 export * from "./dependencies.js";
+export * from "./pom.js";

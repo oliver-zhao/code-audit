@@ -18,6 +18,7 @@ import {
   toPosixRelative,
   validateAuditRoot,
 } from "./pathJail.js";
+import { parsePomXml } from "./pom.js";
 import { mergeScope, parsePackageLock, parsePnpmLock, parseYarnLock, workspacePatterns } from "./jsLockfiles.js";
 import { parseTomlSubset, type TomlTable, type TomlValue } from "./toml.js";
 import { compileGlob } from "./glob.js";
@@ -69,6 +70,11 @@ export interface ScaPackage {
   license?: string;
   /** npm: the package-lock key (`node_modules/a/node_modules/b`), where it is installed. */
   installPath?: string;
+  /**
+   * A git or remote-tarball source (yarn): not a registry package, so it is
+   * not checked against OSV; the SBOM records the source.
+   */
+  sourceUrl?: string;
 }
 
 export interface ParsedDependencies {
@@ -1161,83 +1167,7 @@ export function parseGoMod(content: string, file: string): ParsedDependencies {
   return { packages: pushUnique(packages), warnings };
 }
 
-/** Blank out an XML element (keeping line numbers). */
-function blankElement(content: string, tag: string): string {
-  const pattern = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>`, "g");
-  return content.replace(pattern, (match) => "\n".repeat((match.match(/\n/g) ?? []).length));
-}
-
-/**
- * Direct dependencies of a pom.xml with a resolvable version: a literal, a
- * `${property}` of the same pom's `<properties>`, `${project.version}` or
- * `${version}`. No parent POM, BOM import or transitive resolution: Maven
- * results are partial, and dependencies without a resolvable version are
- * listed in a warning. `test` scope is dev, `<optional>true` optional;
- * plugin dependencies and `<dependencyManagement>` are left out.
- */
-export function parsePomXml(content: string, file: string): ParsedDependencies {
-  const warnings: string[] = [
-    `${file}: Maven results are partial: direct dependencies of this pom.xml only (no parent POM, BOM import or transitive resolution; unresolved transitive dependencies)`,
-  ];
-  const packages: ScaPackage[] = [];
-  const stripped = blankElement(
-    blankElement(blankElement(content.replace(/<!--[\s\S]*?-->/g, (m) => "\n".repeat((m.match(/\n/g) ?? []).length)), "dependencyManagement"), "plugins"),
-    "parent",
-  );
-  const properties = new Map<string, string>();
-  const propertiesBlock = /<properties\b[^>]*>([\s\S]*?)<\/properties>/.exec(stripped)?.[1] ?? "";
-  for (const match of propertiesBlock.matchAll(/<([A-Za-z0-9_.-]{1,200})>([^<]{0,500})<\/\1>/g)) {
-    properties.set(match[1] as string, (match[2] as string).trim());
-  }
-  // The project's own version: the first <version> outside dependencies.
-  const projectVersion = /<version>([^<]+)<\/version>/.exec(blankElement(blankElement(stripped, "dependencies"), "properties"))?.[1]?.trim();
-  if (projectVersion) {
-    properties.set("project.version", projectVersion);
-    properties.set("version", projectVersion);
-  }
-  const resolve = (value: string): string | undefined => {
-    let result = value;
-    for (let depth = 0; depth < 10 && result.includes("${"); depth += 1) {
-      result = result.replace(/\$\{([^}]{1,200})\}/g, (whole, key: string) => properties.get(key) ?? whole);
-    }
-    return result.includes("${") || !result ? undefined : result;
-  };
-  const unresolved: string[] = [];
-  const dependencyPattern = /<dependency\b[^>]*>([\s\S]*?)<\/dependency>/g;
-  let match: RegExpExecArray | null;
-  while ((match = dependencyPattern.exec(stripped)) !== null) {
-    const body = match[1] ?? "";
-    const groupId = resolve(/<groupId>([^<]+)<\/groupId>/.exec(body)?.[1]?.trim() ?? "");
-    const artifactId = resolve(/<artifactId>([^<]+)<\/artifactId>/.exec(body)?.[1]?.trim() ?? "");
-    const rawVersion = /<version>([^<]+)<\/version>/.exec(body)?.[1]?.trim();
-    if (!groupId || !artifactId) continue;
-    const version = rawVersion ? resolve(rawVersion) : undefined;
-    if (!version) {
-      unresolved.push(`${groupId}:${artifactId}`);
-      continue;
-    }
-    const scopeText = /<scope>([^<]+)<\/scope>/.exec(body)?.[1]?.trim();
-    const optional = /<optional>\s*true\s*<\/optional>/.test(body);
-    const scope: DependencyScope = scopeText === "test" ? "dev" : optional ? "optional" : "runtime";
-    packages.push({
-      name: `${groupId}:${artifactId}`,
-      version,
-      ecosystem: "Maven",
-      file,
-      line: lineAt(stripped, match.index),
-      manager: "maven",
-      direct: true,
-      scope,
-      ...(scope === "dev" ? { dev: true } : {}),
-    });
-  }
-  if (unresolved.length > 0) {
-    warnings.push(
-      `${file}: ${unresolved.length} Maven dependencies without a resolvable version (parent POM, BOM or dependencyManagement) are not listed: ${unresolved.slice(0, 10).join(", ")}${unresolved.length > 10 ? ", ..." : ""}`,
-    );
-  }
-  return { packages: uniqueOccurrences(packages), warnings };
-}
+export { parsePomXml } from "./pom.js";
 
 /**
  * Parse a NuGet packages.lock.json; see `parseNuGetLock`. `direct` carries the
@@ -3072,7 +3002,8 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   const warnings = collected.warnings;
   const uniquePackages = collected.packages;
   // OSV is queried once per distinct (ecosystem, name, version).
-  const queryPackages = pushUnique(uniquePackages);
+  // Git and remote-tarball sources are not registry packages: not queried.
+  const queryPackages = pushUnique(uniquePackages.filter((pkg) => pkg.sourceUrl === undefined));
   const unresolvedManifests = collected.unresolvedManifests;
 
   if (uniquePackages.length === 0) {

@@ -14,6 +14,7 @@ import {
 } from "./licenses.js";
 import { TOOL_NAME, TOOL_VERSION } from "./meta.js";
 import { mergeScope } from "./jsLockfiles.js";
+import { redactText } from "./redact.js";
 import { stripInvisible } from "./licenses.js";
 import type { DependencyScope, OsvEcosystem, ScaPackage } from "./sca.js";
 
@@ -107,6 +108,16 @@ export function packageUrl(pkg: { ecosystem: string; name: string; version?: str
   return `pkg:${type}/${path}${pkg.version ? `@${purlEncode(pkg.version)}` : ""}`;
 }
 
+/**
+ * purl qualifier of a git or tarball source: `vcs_url=` or `download_url=`,
+ * without credentials in the URL, percent-encoded.
+ */
+export function sourceQualifier(url: string): string {
+  const clean = redactText(stripInvisible(url)).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1").slice(0, 500);
+  const key = /^(?:git\+|git:|github:|gitlab:|bitbucket:|ssh:)/.test(clean) ? "vcs_url" : "download_url";
+  return `${key}=${purlEncode(clean)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Model
 // ---------------------------------------------------------------------------
@@ -165,7 +176,9 @@ export function buildSbomModel(
       version: stripInvisible(raw.version),
       file: stripInvisible(raw.file),
     };
-    const purl = packageUrl(pkg);
+    const source = pkg.sourceUrl ? sourceQualifier(pkg.sourceUrl) : undefined;
+    const registryPurl = packageUrl(pkg);
+    const purl = registryPurl && source ? `${registryPurl}?${source}` : registryPurl;
     const ref = purl ?? `code-audit:${pkg.ecosystem}/${pkg.name}@${pkg.version}`;
     const scope: DependencyScope = pkg.scope ?? (pkg.dev ? "dev" : "unknown");
     let component = byRef.get(ref);

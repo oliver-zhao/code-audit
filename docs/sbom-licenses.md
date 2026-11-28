@@ -57,8 +57,18 @@ not the document (see [mcp.md](mcp.md#audit_report)).
 - npm/pnpm workspace folders, `link:` entries and yarn berry
   `workspace:`, `patch:`, `portal:`, `link:` entries (and classic
   `file:`/`link:` ones) are the project's own sources and are left out. An
-  npm alias (`"sw": "npm:string-width@4"`) is reported under the real
-  package name. Lockfile keys with `..` or other invalid package paths are
+  alias (npm `"sw": "npm:string-width@4"`, pnpm `debug: obug@1.0.2`, yarn
+  classic `sw@npm:string-width@4.2.3` or a registry URL naming another
+  package) is reported, and followed in the scope walk, under the real
+  package name. The scope walk never concludes `dev` when a runtime edge
+  points to a package the lockfile does not list (`unknown` instead, with a
+  warning).
+- yarn git and remote-tarball entries (`git+https://...`, `https://.../x.tgz`)
+  are listed in the SBOM with a `vcs_url` / `download_url` purl qualifier
+  (credentials removed) and are not checked against OSV (a warning counts
+  them). Entries with an invalid version (spaces, quotes) or with conflicting
+  `version` fields that the resolved URL does not settle are left out with a
+  warning. Lockfile keys with `..` or other invalid package paths are
   skipped with a warning.
 - **Test, example and docs paths**: lockfiles whose path is classified as
   test (including fixtures), example or docs are left out of the SBOM and the
@@ -84,7 +94,12 @@ the direct dependencies of each pom.xml are read, with versions that are
 literal or resolve from the same pom's `<properties>` or
 `${project.version}`; parent POMs, BOM imports, `dependencyManagement` and
 transitive dependencies are not resolved, and dependencies without a
-resolvable version are named in a warning. Each such file is warned about,
+resolvable version are named in a warning. The pom is read in one linear
+pass (an unterminated tag or comment ends the document) and `${...}`
+resolution is bounded: at most 1024 characters per value, 64 KiB of
+expansion per pom and 10 levels of nesting; a value over a limit stays
+unresolved, with a warning. At most 2000 properties and 5000 dependencies
+are read per pom. Each such file is warned about,
 recorded in run.json (`dependencies.complete`, `dependencies.incomplete`),
 in the CycloneDX `metadata.properties` (`code-audit:complete`,
 `code-audit:incomplete`) and the SPDX `creationInfo.comment`. With
