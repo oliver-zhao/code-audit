@@ -657,19 +657,28 @@ const MAX_DEPENDENCIES_PER_MANIFEST = 20_000;
  * Line numbers of names in one file, in linear time overall: names are looked
  * up from the previous hit onwards (manifests list them in file order), and
  * line starts are binary-searched. Names out of order get at most 200
- * searches from the start; after that they get line 1.
+ * searches from the start; after that they get line 1. Searches that find
+ * nothing are budgeted per file (four times its size), then every name gets
+ * line 1.
  */
-function lineLocator(content: string): (needle: string) => number {
+function lineLocator(content: string, normalize?: (text: string) => string): (needle: string) => number {
+  // Searched text; a normalizer must keep every character at its offset.
+  const text = normalize ? normalize(content) : content;
+  // Characters searched in vain, per file: past it every name gets line 1.
+  let missBudget = Math.max(4 * text.length, 1 << 20);
   const starts: number[] = [0];
   for (let i = 0; i < content.length; i += 1) if (content.charCodeAt(i) === 10) starts.push(i + 1);
   let cursor = 0;
   let rescans = 0;
   return (needle: string): number => {
-    let index = content.indexOf(needle, cursor);
+    if (missBudget <= 0) return 1;
+    let index = text.indexOf(needle, cursor);
+    if (index < 0) missBudget -= text.length - cursor;
     // Out of order: a bounded number of searches from the start.
-    if (index < 0 && rescans < 200) {
+    if (index < 0 && rescans < 200 && missBudget > 0) {
       rescans += 1;
-      index = content.indexOf(needle);
+      index = text.indexOf(needle);
+      if (index < 0) missBudget -= text.length;
     }
     if (index < 0) return 1;
     cursor = index + needle.length;
@@ -719,7 +728,7 @@ export function packageJsonDependencies(content: string, file: string): Typosqua
 }
 
 /** Direct dependencies of the manifests the lockfile parsers do not cover alone. */
-function manifestDependencies(root: string, inventory: InventoryResult): TyposquatDependency[] {
+function manifestDependencies(root: string, inventory: InventoryResult, warnings: string[]): TyposquatDependency[] {
   const out: TyposquatDependency[] = [];
   for (const manifest of inventory.manifests) {
     if (manifest.isLockfile) continue;
@@ -728,17 +737,26 @@ function manifestDependencies(root: string, inventory: InventoryResult): Typosqu
     const read = readJailedFile(root, manifest.relPath);
     if ("error" in read) continue;
     if (base === "package.json") {
-      for (const dep of packageJsonDependencies(read.content, manifest.relPath)) out.push(dep);
+      const npmDeps = packageJsonDependencies(read.content, manifest.relPath);
+      if (npmDeps.length >= MAX_DEPENDENCIES_PER_MANIFEST) {
+        warnings.push(`${manifest.relPath}: ${MAX_DEPENDENCIES_PER_MANIFEST} dependencies or more; any beyond that were not compared with popular names`);
+      }
+      for (const dep of npmDeps) out.push(dep);
       continue;
     }
     const parsed =
       base === "Pipfile"
         ? parsePipfileDependencies(read.content, manifest.relPath)
         : parsePyprojectDependencies(read.content, manifest.relPath);
-    const lineOf = lineLocator(read.content);
+    // Names come normalized (PEP 503): search an ASCII-lowercased copy with
+    // `_` and `.` as `-` (same length, so offsets match the file).
+    const lineOf = lineLocator(read.content, (text) => text.replace(/[A-Z_.]/g, (c) => (c === "_" || c === "." ? "-" : c.toLowerCase())));
     let count = 0;
     for (const name of parsed.names) {
-      if ((count += 1) > MAX_DEPENDENCIES_PER_MANIFEST) break;
+      if ((count += 1) > MAX_DEPENDENCIES_PER_MANIFEST) {
+        warnings.push(`${manifest.relPath}: more than ${MAX_DEPENDENCIES_PER_MANIFEST} dependencies; the rest were not compared with popular names`);
+        break;
+      }
       out.push({ name, ecosystem: "PyPI", file: manifest.relPath, line: lineOf(name), direct: true });
     }
   }
@@ -827,7 +845,8 @@ export function runTyposquat(options: TyposquatOptions): TyposquatResult {
   }
   const matcher = new TyposquatMatcher(data);
   const transitive = options.transitive === true;
-  const deps: TyposquatDependency[] = manifestDependencies(options.root, options.inventory);
+  const warnings: string[] = [];
+  const deps: TyposquatDependency[] = manifestDependencies(options.root, options.inventory, warnings);
   for (const pkg of options.packages) {
     // npm lockfiles do not say what is direct (pnpm marks everything); the
     // package.json files do.
@@ -858,5 +877,5 @@ export function runTyposquat(options: TyposquatOptions): TyposquatResult {
     (data.generated ? `, list of ${data.generated}` : "") +
     (data.sample ? "; SAMPLE list, not the full data" : "") +
     `; ${hotspots.length} look-alike(s)`;
-  return { hotspots, checked: compared.size, status: "ok", detail, warnings: [] };
+  return { hotspots, checked: compared.size, status: "ok", detail, warnings };
 }

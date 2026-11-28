@@ -481,4 +481,20 @@ describe("review fixes (F12 round 1)", () => {
     const hits = runTyposquat({ root: py, inventory: inventory(py), packages: [], data: SAMPLE }).hotspots;
     expect(hits.map((h) => h.evidence)).toEqual(["python-requests looks like requests (prefix/suffix)"]);
   });
+
+  it("finds PyPI lines by their written spelling, and bounds searches for names not in the text", () => {
+    const py = path.join(temp, "pyline-project");
+    writeFile(py, "pyproject.toml", '[project]\nname = "x"\ndependencies = [\n  "PyYAML",\n  "Python_DateUtil",\n  "Reqeusts>=2",\n]\n');
+    const hits = runTyposquat({ root: py, inventory: inventory(py), packages: [], data: SAMPLE }).hotspots;
+    expect(hits.map((h) => `${h.startLine} ${h.package}`)).toEqual(["6 reqeusts"]);
+
+    const deps: Record<string, string> = {};
+    for (let i = 0; i < 20_000; i += 1) deps[`p${i}-${"x".repeat(300)}`] = "^1.0.0";
+    // Escaped keys: JSON.parse decodes them, the literal is never in the text.
+    const content = JSON.stringify({ dependencies: deps }, null, 2).replace(/"p(\d)/g, '"\\u0070$1');
+    const started = Date.now();
+    const parsed = packageJsonDependencies(content, "package.json");
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(parsed).toHaveLength(20_000);
+  });
 });
