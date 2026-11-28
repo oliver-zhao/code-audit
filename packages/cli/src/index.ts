@@ -69,7 +69,7 @@ Usage:
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
                         [--import <sarif-file>]...
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
-                        [--tool-name <name>] [--json]
+                        [--tool-name <name>] [--max-sarif-mib <n>] [--json]
                         without --into: [--out <dir>] [--format md,json,sarif]
                         [--fail-on <s>] [--min-confidence <c>] [--lang en|zh]
                         [--untrusted] [--no-baseline] [--no-ignore-file]
@@ -197,6 +197,7 @@ Importing SARIF of other scanners (code-audit import):
   with --into the results are added to that run, merged with findings on the
   same lines and CWE, and its files are rendered again (exit code 0).
   --tool-name <name>  engine name import:<name> instead of the SARIF tool name
+  --max-sarif-mib <n> total size of the SARIF files of one import (default 64)
 
 Auditing a repository you do not trust:
   --untrusted  ignore everything the audited repository could use to lower the
@@ -619,6 +620,7 @@ async function runImport(args: string[]): Promise<number> {
   let rulesDir: string | undefined;
   let json = false;
   let allowSensitive = false;
+  let maxSarifBytes: number | undefined;
   // New-run options only.
   const newRunFlags: string[] = [];
   let out: string | undefined;
@@ -647,6 +649,14 @@ async function runImport(args: string[]): Promise<number> {
       index += 1;
     } else if (arg === "--json") {
       json = true;
+    } else if (arg === "--max-sarif-mib") {
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      const mib = Number(value);
+      if (!Number.isSafeInteger(mib) || mib < 1 || mib > 1024) {
+        throw new CliError("--max-sarif-mib takes a whole number of MiB from 1 to 1024");
+      }
+      maxSarifBytes = mib * 1024 * 1024;
     } else if (arg === "--allow-sensitive-root") {
       allowSensitive = true;
     } else if (arg === "--out") {
@@ -715,6 +725,7 @@ async function runImport(args: string[]): Promise<number> {
       ...(rulesDir !== undefined ? { rulesDir } : {}),
       ...(allowSensitive ? { allowSensitiveRoot: true } : {}),
       ...(toolName !== undefined ? { toolName } : {}),
+      ...(maxSarifBytes !== undefined ? { maxTotalBytes: maxSarifBytes } : {}),
     });
     if (json) {
       process.stdout.write(
@@ -766,6 +777,7 @@ async function runImport(args: string[]): Promise<number> {
     offline: true,
     imports: files,
     ...(toolName !== undefined ? { importToolName: toolName } : {}),
+    ...(maxSarifBytes !== undefined ? { importMaxTotalBytes: maxSarifBytes } : {}),
     formats,
     ...(out !== undefined ? { out } : {}),
     failOn,

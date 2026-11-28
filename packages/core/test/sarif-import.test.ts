@@ -431,11 +431,13 @@ describe("SARIF import: hostile files", () => {
   it("stops at the result limit and says so", () => {
     const root = emptyDir();
     writeFile(root, "a.js", `${Array.from({ length: 50 }, (_, index) => `call${index}(x);`).join("\n")}\n`);
-    const results = Array.from({ length: 300 }, (_, index) => ({ uri: "a.js", line: (index % 50) + 1, ruleId: `r${index}` }));
-    const file = writeSarif(root, "many.sarif", sarifLog(results));
-    const result = importSarifFiles([file], { root, limits: { maxResults: 120 } });
+    // Two files of 100 results each; the limit counts both together.
+    const results = Array.from({ length: 100 }, (_, index) => ({ uri: "a.js", line: (index % 50) + 1, ruleId: `r${index}` }));
+    const first = writeSarif(root, "many1.sarif", sarifLog(results));
+    const second = writeSarif(root, "many2.sarif", sarifLog(results.map((spec) => ({ ...spec, ruleId: `s${spec.ruleId}` }))));
+    const result = importSarifFiles([first, second], { root, limits: { maxResults: 120 } });
     expect(result.findings).toHaveLength(120);
-    expect(result.sources[0]?.dropped["over-limit"]).toBe(180);
+    expect(result.sources[1]?.dropped["over-limit"]).toBe(80);
     expect(result.partial).toBe(true);
     expect(result.warnings.join("\n")).toContain("the import is partial");
   });
@@ -443,7 +445,7 @@ describe("SARIF import: hostile files", () => {
   it("imports 50,000 results of a large file in reasonable time", { timeout: 120_000 }, () => {
     const root = emptyDir();
     writeFile(root, "a.js", `${Array.from({ length: 2_000 }, (_, index) => `call${index}(x);`).join("\n")}\n`);
-    const results = Array.from({ length: 60_000 }, (_, index) => ({
+    const results = Array.from({ length: 50_000 }, (_, index) => ({
       ruleId: `rule-${index % 40}`,
       level: "warning",
       message: { text: "m" },
@@ -453,9 +455,14 @@ describe("SARIF import: hostile files", () => {
     const started = Date.now();
     const result = importSarifFiles([file], { root });
     expect(result.findings).toHaveLength(50_000);
-    expect(result.sources[0]?.dropped["over-limit"]).toBe(10_000);
     expect(crossEngineDedupe(result.findings)).toHaveLength(50_000);
     expect(Date.now() - started).toBeLessThan(60_000);
+    // One result more in one array is refused before it is parsed.
+    const over = writeSarif(root, "over.sarif", {
+      version: "2.1.0",
+      runs: [{ tool: { driver: { name: "Big" } }, results: [...results, results[0]] }],
+    });
+    expect(errorCode(() => importSarifFiles([over], { root }))).toBe("SARIF_TOO_MANY_ELEMENTS");
   });
 
   it("drops stale lines and malformed results, keeps going on wrong field types", () => {

@@ -40,8 +40,11 @@ into a finished run.
 | Limit | Value | When exceeded |
 |---|---|---|
 | Size of one SARIF file | 64 MiB | `SARIF_TOO_LARGE` |
+| Size of all SARIF files of one import | 64 MiB together (CLI `import --max-sarif-mib <n>`; not settable over MCP) | `SARIF_TOO_LARGE`, checked before any file is read; files are then read, checked, parsed and mapped one at a time |
+| JSON values in one file (containers, elements, members) | 2,000,000 | `SARIF_TOO_COMPLEX`, refused in one pass over the text, before it is parsed |
+| Elements of a `results` / `runs` / `rules` / `locations` array | 50,000 / 1,000 / 50,000 / 1,000 | `SARIF_TOO_MANY_ELEMENTS`, refused before parsing |
 | Files per import | 20 | `SARIF_TOO_MANY_FILES` |
-| Results per import (all files) | 50,000 | the rest are dropped with a warning |
+| Results per import (all files) | 50,000 | the rest are dropped (`over-limit`), import partial |
 | Nesting depth of arrays and objects | 64 | `SARIF_TOO_DEEP` (checked before parsing) |
 | Message, help text | 2,000 characters | cut, with `…` |
 | Message template expansion (`{0}` arguments) | output stops at 8,000 characters before it is cut to 2,000; each argument at most 500 characters; at most 200 placeholders | the rest of the template is not expanded |
@@ -50,6 +53,9 @@ into a finished run.
 | Time to map the results | 60 s | the rest are dropped (`time-limit`), import partial |
 | Estimated JSON size of the imported findings | 40 MiB | `SARIF_RUN_TOO_LARGE`: the import is refused, nothing is written |
 | findings.json of the run after the import | 64 MiB (half the run store's read limit) | `SARIF_RUN_TOO_LARGE`: refused, nothing is written |
+| run.json, coverage.json, report.md, results.sarif after the import | the run store's limit (128 MiB), checked for every file before the first is written, in `scan --import`, `code-audit import` and `--into` | `SARIF_RUN_TOO_LARGE`: refused, nothing of the run is written (a scan leaves only its failed state) |
+| Rule help recorded in run.json | 8 KiB (UTF-8) per rule, 4 MiB per import | not recorded; counted in `rulesNotRecorded` with a warning |
+| Text of one finding in results.sarif | 2,500 characters (message, rule help) | cut, with `…` |
 | Audited file read for evidence | 8 MiB | the finding is kept with `[evidence not read: ...]` |
 | Evidence cache | 64 MiB of file text, least recently used out; each audited file is read once per SARIF run, and a file over 1 MiB is kept as text with line offsets (only the lines around the evidence line are built) | — |
 
@@ -70,8 +76,11 @@ and are recorded in `run.json` (`args.imports[]`).
 
 `code-audit import --into` writes every changed run file to a temporary name
 first, checks each one (size, and that the run store reads it back), and
-only then renames them into place: a refused or failed import leaves the run
-as it was. Adding findings (`add-finding`, `audit_add_finding`) and importing
+only then renames them into place (`imported-findings.json` first), keeping
+a backup of each file it replaces until the end. When a rename fails, the
+files already renamed are restored from their backups and every temporary
+file and backup is removed (`RUN_STORE_WRITE`): a refused or failed import
+leaves the run as it was. Adding findings (`add-finding`, `audit_add_finding`) and importing
 take the same run lock as verdicts, so two writers never give out the same
 finding id.
 
@@ -136,16 +145,18 @@ The most specific statement wins:
 
 ## Dedupe and identity
 
-One rule for `scan --import` and `import --into`: an imported result merges
-into a code-audit finding on the same lines and CWE, the code-audit finding
-keeps its identity and its status, and its ignore-file suppression or
-baseline state therefore covers the merged finding, with its imported
-provenance. In a scan that is because the ignore file and the baseline are
-applied after the dedupe; `--into` merges into ignore-file-suppressed
-findings for the same reason. Findings that a scan keeps out of the dedupe
-take nothing in, in both paths: findings suppressed by inline comments or by
-an imported SARIF file, hotspots, and (in a stored run) findings a reviewer
-dismissed. An imported result does not undo the placeholder demotion of a
+One rule for `scan --import` and `import --into` (in a scan the imported
+results are folded in after the ignore file is applied, exactly as `--into`
+folds them into a stored run): an imported result merges into a code-audit
+finding on overlapping lines with the same CWE, and the code-audit finding
+keeps its identity, status and baseline state. When that finding is taken
+out of the counts - suppressed by the ignore file, or (in a stored run)
+dismissed by a reviewer - it absorbs the imported result only when the
+result **starts inside the finding's own lines**; otherwise the result stays
+a separate, active finding, so an ignore entry for one flaw never swallows
+another tool's result for a different flaw that merely overlaps. Findings
+suppressed by inline comments or by an imported SARIF file, and hotspots,
+take nothing in. An imported result does not undo the placeholder demotion of a
 built-in secret finding it merges into. A merged finding lists at most 100
 rule ids in `provenance.rules`.
 

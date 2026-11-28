@@ -60,7 +60,7 @@ import {
   writeLatestCopies,
   writeRunFile,
   writeRunState,
-  MAX_IMPORTED_RUN_FINDINGS_BYTES,
+  assertRunFilesFit,
 } from "./runstore.js";
 import { runSca, manifestLockfileIssues, type HttpClient, type ScaResult } from "./sca.js";
 import { scanSecrets } from "./secrets.js";
@@ -85,6 +85,7 @@ import {
   sweepStaleTempEntries,
   withHistoryNote,
   crossEngineDedupe,
+  mergeImportedInto,
   defaultOpengrepRulesDir,
   findTool,
   historyMaxCommits,
@@ -223,6 +224,8 @@ export interface ScanOptions {
   importToolName?: string;
   /** Every imported file must be inside the root when it is read (MCP). */
   importsInsideRoot?: boolean;
+  /** Bytes of all imported SARIF files together (CLI `--max-sarif-mib`). */
+  importMaxTotalBytes?: number;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -595,6 +598,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           ...(options.importToolName ? { toolName: options.importToolName } : {}),
           ignoreSuppressions: untrusted,
           ...(options.importsInsideRoot ? { filesInsideRoot: true } : {}),
+          ...(options.importMaxTotalBytes !== undefined ? { limits: { maxTotalBytes: options.importMaxTotalBytes } } : {}),
         })
       : undefined;
 
@@ -1061,7 +1065,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           engines.push({
             name: engine,
             enabled: true,
-            status: dropped > 0 ? "partial" : "ok",
+            status: dropped > 0 || source.partial === true ? "partial" : "ok",
             detail: `imported ${source.imported} of ${source.results} result(s) from ${importedToken(path.basename(source.file), 120)}${
               dropped > 0 ? ` (${dropped} dropped)` : ""
             }${source.suppressed > 0 ? `; ${source.suppressed} suppressed by the producing tool` : ""}`,
@@ -1258,8 +1262,12 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       ...ruleFindings,
       ...secretScan.findings.map(withPlaceholderPolicy),
       ...externalSastSecrets.map(withPlaceholderPolicy),
-      ...importedActive,
     ]);
+    // Imported results among themselves now; into the code-audit findings
+    // after the ignore file is applied (below), with the rule of
+    // `import --into`: a suppressed finding takes in only a result that
+    // starts inside its own lines.
+    const importedDeduped = crossEngineDedupe(importedActive);
     // Second pass of the history: a value that is still in the file, on a
     // line where the current scan reports a secret (any engine, for example
     // the built-in detectors when Gitleaks did not run on the working tree),
@@ -1297,7 +1305,6 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ...historyFindings.map(withPlaceholderPolicy),
         ...mergedSca,
         ...inlineSuppressedFindings,
-        ...importedSuppressed,
       ]),
     ).map(withPathContext);
     const sorted = sortFindings(merged);
@@ -1346,12 +1353,13 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         `--untrusted: applied the baseline given with --baseline: ${path.resolve(explicitBaseline)}`,
       );
     }
+    const today = started.toISOString().slice(0, 10);
+    const matchedEntries = new Set<number>();
+    let applySuppression = (finding: Finding): Finding => finding;
     if (ignorePath) {
       const loaded = loadIgnoreFile(ignorePath);
       ignoreEntries = loaded?.entries ?? [];
-      const today = started.toISOString().slice(0, 10);
-      const matchedEntries = new Set<number>();
-      const applySuppression = (finding: Finding): Finding => {
+      applySuppression = (finding: Finding): Finding => {
         if (finding.suppression) return finding;
         const match = matchIgnoreEntry(
           ignoreEntries,
@@ -1381,6 +1389,21 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       };
       findings = findings.map(applySuppression);
       hotspots = hotspots.map(applySuppression);
+    }
+    // ---- Imported SARIF results into the findings (see above) ----
+    if (imported) {
+      const folded = mergeImportedInto(findings, importedDeduped);
+      const addedImported = dedupeFindings(disambiguateFingerprints([...folded.added, ...importedSuppressed]))
+        .map(withPathContext)
+        .map(applySuppression);
+      // A merge works on the confidences the engines reported: the path
+      // context is applied to the merged finding again.
+      const foldedFindings = folded.findings.map((finding) =>
+        folded.merged.has(finding.fingerprint) ? withPathContext(finding) : finding,
+      );
+      findings = assignFindingIds(sortFindings([...foldedFindings, ...addedImported]), started.getUTCFullYear());
+    }
+    if (ignorePath) {
       for (let index = 0; index < ignoreEntries.length; index += 1) {
         const entry = ignoreEntries[index];
         if (!entry) continue;
@@ -1708,24 +1731,28 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       rules: ruleSet.rules,
     });
 
-    const findingsText = renderFindingsJson(findingsJsonRun(run), findings, hotspots);
-    // With imported results: never leave a findings.json the run store
-    // cannot read (the import budget keeps this from happening normally).
-    if (imported && Buffer.byteLength(findingsText, "utf8") > MAX_IMPORTED_RUN_FINDINGS_BYTES) {
-      throw new SarifImportError(
-        `findings.json would be ${Buffer.byteLength(findingsText, "utf8")} bytes with the imported results (limit ${MAX_IMPORTED_RUN_FINDINGS_BYTES})`,
-        "SARIF_RUN_TOO_LARGE",
-      );
+    // Every file of the run is rendered before the first one is written.
+    // With imported results none may exceed what the run store reads
+    // (findings.json: half of it); otherwise the import is refused and
+    // nothing of the run is written.
+    const runFiles: Array<[string, string]> = [
+      ["run.json", `${JSON.stringify(run, null, 2)}\n`],
+      ["coverage.json", `${JSON.stringify(coverage, null, 2)}\n`],
+      ["findings.json", renderFindingsJson(findingsJsonRun(run), findings, hotspots)],
+    ];
+    if (formats.includes("md")) runFiles.push(["report.md", renderMarkdown(reportContext)]);
+    if (formats.includes("sarif")) runFiles.push(["results.sarif", renderSarif(reportContext)]);
+    if (imported) {
+      try {
+        assertRunFilesFit(runFiles, { readBack: false });
+      } catch (error) {
+        throw new SarifImportError(
+          `${error instanceof Error ? error.message.replace(/^SARIF_RUN_TOO_LARGE: /, "") : "a run file is too large"}`,
+          "SARIF_RUN_TOO_LARGE",
+        );
+      }
     }
-    writeRunFile(runDir, "run.json", `${JSON.stringify(run, null, 2)}\n`);
-    writeRunFile(runDir, "coverage.json", `${JSON.stringify(coverage, null, 2)}\n`);
-    writeRunFile(runDir, "findings.json", findingsText);
-    if (formats.includes("md")) {
-      writeRunFile(runDir, "report.md", renderMarkdown(reportContext));
-    }
-    if (formats.includes("sarif")) {
-      writeRunFile(runDir, "results.sarif", renderSarif(reportContext));
-    }
+    for (const [name, text] of runFiles) writeRunFile(runDir, name, text);
 
     // --latest-link: plain copies (never a symlink) of the produced report
     // files under `<out>/latest/`, so CI can reference a stable path.

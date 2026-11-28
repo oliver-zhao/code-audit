@@ -3441,6 +3441,8 @@ export interface ImportIntoRunOptions extends ResolveRunOptions {
   toolName?: string;
   /** Every SARIF file must be inside the audit root when it is read. */
   filesInsideRoot?: boolean;
+  /** Bytes of all SARIF files of the import together (CLI `--max-sarif-mib`). */
+  maxTotalBytes?: number;
 }
 
 export interface ImportIntoRunResult {
@@ -3474,17 +3476,22 @@ const STAGED_SCHEMAS: Record<string, z.ZodTypeAny> = {
  * findings.json over `MAX_IMPORTED_RUN_FINDINGS_BYTES`, any JSON file over
  * the read limit or failing its schema.
  */
-function checkStagedRunFiles(files: ReadonlyMap<string, string>): void {
+export function assertRunFilesFit(
+  files: Iterable<readonly [string, string]>,
+  options: { findingsBytes?: number; otherBytes?: number; readBack?: boolean } = {},
+): void {
+  const findingsLimit = options.findingsBytes ?? MAX_IMPORTED_RUN_FINDINGS_BYTES;
+  const otherLimit = options.otherBytes ?? MAX_RUN_FILE_BYTES;
   for (const [name, text] of files) {
     const bytes = Buffer.byteLength(text, "utf8");
-    const limit = name === "findings.json" || name === "imported-findings.json" ? MAX_IMPORTED_RUN_FINDINGS_BYTES : MAX_RUN_FILE_BYTES;
+    const limit = name === "findings.json" || name === "imported-findings.json" ? findingsLimit : otherLimit;
     if (bytes > limit) {
       throw new RunStoreError(
         `SARIF_RUN_TOO_LARGE: after the import ${name} would be ${bytes} bytes (limit ${limit}); nothing was written`,
         "SARIF_RUN_TOO_LARGE",
       );
     }
-    const schema = STAGED_SCHEMAS[name];
+    const schema = options.readBack === false ? undefined : STAGED_SCHEMAS[name];
     if (schema) {
       try {
         parseRunFile(text, schema, name);
@@ -3498,30 +3505,88 @@ function checkStagedRunFiles(files: ReadonlyMap<string, string>): void {
   }
 }
 
+/** `fs.renameSync`, replaceable by the tests to make one rename fail. */
+let renameRunFile: (from: string, to: string) => void = (from, to) => fs.renameSync(from, to);
+
+/** Tests only: replace the rename used by `import --into` (undefined restores it). */
+export function setImportRenameForTests(rename: ((from: string, to: string) => void) | undefined): void {
+  renameRunFile = rename ?? ((from, to) => fs.renameSync(from, to));
+}
+
 /**
  * Write staged run files: each to a temporary name in the run directory
- * first, then every one renamed into place, so that a failed write leaves
- * the previous files; then the `latest/` copies, as `writeDerived` does.
+ * first, then every one renamed into place - imported-findings.json first -
+ * with a backup of the file it replaces. When a write or a rename fails,
+ * the files already renamed are put back from their backups and every
+ * temporary file and backup is removed: the run is left as it was, and the
+ * error is a `RunStoreError` (RUN_STORE_WRITE). Then the `latest/` copies,
+ * as `writeDerived` does.
  */
 function writeStaged(run: LoadedRun, files: ReadonlyMap<string, string>): string[] {
   const token = crypto.randomBytes(6).toString("hex");
+  const order = [...files.keys()].sort((left, right) =>
+    left === "imported-findings.json" ? -1 : right === "imported-findings.json" ? 1 : 0,
+  );
+  const at = (name: string): string => path.join(run.runDir, name);
   const temporary: Array<[string, string]> = [];
+  const backups: Array<[string, string | undefined]> = [];
+  const removeQuietly = (file: string): void => {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      // Best effort: a leftover file is named in the error below.
+    }
+  };
+  const fail = (error: unknown): never => {
+    // Put back what was replaced, newest first.
+    for (const [name, backup] of [...backups].reverse()) {
+      try {
+        if (backup !== undefined) {
+          fs.renameSync(at(backup), at(name));
+          // A rename between two links of one file does nothing: the
+          // target was never replaced, and the backup link goes.
+          removeQuietly(at(backup));
+        } else removeQuietly(at(name));
+      } catch {
+        // The backup stays; the error below says so.
+      }
+    }
+    for (const [temp] of temporary) removeQuietly(at(temp));
+    const code = (error as NodeJS.ErrnoException)?.code ?? (error as { code?: string })?.code ?? "error";
+    throw new RunStoreError(
+      `the import could not write the run files (${printable(String(code), 40)}); the previous files were restored and nothing was changed`,
+      "RUN_STORE_WRITE",
+    );
+  };
   try {
-    for (const [name, text] of files) {
+    for (const name of order) {
       const temp = `.${name}.import-${token}.tmp`;
-      writeText(run.runDir, temp, text);
+      writeText(run.runDir, temp, files.get(name) as string);
       temporary.push([temp, name]);
     }
   } catch (error) {
-    for (const [temp] of temporary) fs.rmSync(path.join(run.runDir, temp), { force: true });
-    throw error;
+    fail(error);
   }
   const written: string[] = [];
-  for (const [temp, name] of temporary) {
-    const target = path.join(run.runDir, name);
-    fs.renameSync(path.join(run.runDir, temp), target);
-    written.push(target);
+  try {
+    for (const [temp, name] of temporary) {
+      let backup: string | undefined;
+      if (existsNoFollow(at(name))) {
+        backup = `.${name}.import-${token}.bak`;
+        try {
+          fs.linkSync(at(name), at(backup));
+        } catch {
+          fs.copyFileSync(at(name), at(backup), fs.constants.COPYFILE_EXCL);
+        }
+      }
+      backups.push([name, backup]);
+      renameRunFile(at(temp), at(name));
+      written.push(at(name));
+    }
+  } catch (error) {
+    fail(error);
   }
+  for (const [, backup] of backups) if (backup !== undefined) removeQuietly(at(backup));
   const derivedOnly = new Map([...files].filter(([name]) => name !== "imported-findings.json" && name !== "coverage.json"));
   for (const file of writeLatestOnly(run, derivedOnly)) written.push(file);
   return written;
@@ -3602,6 +3667,7 @@ function importIntoLoadedRun(
     ignoreSuppressions: untrusted,
     redactLine,
     ...(options.filesInsideRoot ? { filesInsideRoot: true } : {}),
+    ...(options.maxTotalBytes !== undefined ? { limits: { maxTotalBytes: options.maxTotalBytes } } : {}),
   });
 
   // A cheap check before anything is rendered: the stored findings plus the
@@ -3789,7 +3855,7 @@ function importIntoLoadedRun(
         return source.engines.map((engine) => ({
           name: engine,
           enabled: true,
-          status: dropped > 0 ? "partial" : "ok",
+          status: dropped > 0 || source.partial === true ? "partial" : "ok",
           detail: `imported ${source.imported} of ${source.results} result(s) from ${importedToken(path.basename(source.file), 120)} into the stored run${
             dropped > 0 ? ` (${dropped} dropped)` : ""
           }`,
@@ -3819,7 +3885,7 @@ function importIntoLoadedRun(
   }
   // All or nothing: every file is checked (size, and that the run store
   // reads it back) before the first one replaces anything.
-  checkStagedRunFiles(staged);
+  assertRunFilesFit(staged);
   const refreshed = writeStaged(updated, staged);
   return {
     runId: run.runId,

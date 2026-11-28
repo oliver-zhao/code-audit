@@ -69,6 +69,18 @@ export interface SarifImportLimits {
   maxSourceBytes: number;
   /** SARIF files in one import. */
   maxFiles: number;
+  /** Bytes of all SARIF files of one import together. */
+  maxTotalBytes: number;
+  /** JSON values (containers, elements, members) of one file. */
+  maxNodes: number;
+  /** Longest `rules` array of a file. */
+  maxRulesArray: number;
+  /** Longest `locations` array of a file. */
+  maxLocations: number;
+  /** UTF-8 bytes of the help text recorded for one rule. */
+  maxHelpBytesPerRule: number;
+  /** UTF-8 bytes of all help text recorded by one import. */
+  maxHelpBytes: number;
   /** SARIF runs read from all files of one import together. */
   maxRuns: number;
   /** Distinct tools (engines `import:<tool>`) in one import. */
@@ -90,6 +102,12 @@ export const SARIF_IMPORT_LIMITS: Readonly<SarifImportLimits> = {
   maxDepth: 64,
   maxSourceBytes: 8 * 1024 * 1024,
   maxFiles: 20,
+  maxTotalBytes: 64 * 1024 * 1024,
+  maxNodes: 2_000_000,
+  maxRulesArray: 50_000,
+  maxLocations: 1_000,
+  maxHelpBytesPerRule: 8 * 1024,
+  maxHelpBytes: 4 * 1024 * 1024,
   maxRuns: 1_000,
   maxTools: 20,
   maxRules: 5_000,
@@ -108,6 +126,8 @@ export type SarifImportErrorCode =
   | "SARIF_INVALID"
   | "SARIF_TOO_MANY_FILES"
   | "SARIF_OUTSIDE_ROOT"
+  | "SARIF_TOO_COMPLEX"
+  | "SARIF_TOO_MANY_ELEMENTS"
   | "SARIF_RUN_TOO_LARGE";
 
 export class SarifImportError extends Error {
@@ -244,12 +264,140 @@ export function jsonNestingDepth(text: string, limit = Number.POSITIVE_INFINITY)
   return max;
 }
 
+/** Element limits of named arrays, checked on the text before it is parsed. */
+export interface SarifStructureLimits {
+  maxDepth: number;
+  /** Containers plus array elements and object members of the whole file. */
+  maxNodes: number;
+  /** Longest `results` array. */
+  maxResults: number;
+  /** Longest `runs` array. */
+  maxRuns: number;
+  /** Longest `rules` array. */
+  maxRulesArray: number;
+  /** Longest `locations` array. */
+  maxLocations: number;
+}
+
+/**
+ * One linear pass over a JSON text before `JSON.parse`: nesting depth, the
+ * number of nodes, and the length of the arrays named `results`, `runs`,
+ * `rules` and `locations`. A file over a limit is refused here, before
+ * anything is built from it, so its cost is one pass over the text.
+ */
+export function checkSarifStructure(text: string, limits: SarifStructureLimits, shown: string): void {
+  interface Frame {
+    array: boolean;
+    cap: number;
+    name: string;
+    elements: number;
+  }
+  const stack: Frame[] = [];
+  let nodes = 0;
+  let inString = false;
+  let stringStart = 0;
+  let lastString = "";
+  let pendingKey: string | undefined;
+  const capOf = (key: string | undefined): number =>
+    key === "results"
+      ? limits.maxResults
+      : key === "runs"
+        ? limits.maxRuns
+        : key === "rules"
+          ? limits.maxRulesArray
+          : key === "locations"
+            ? limits.maxLocations
+            : Number.POSITIVE_INFINITY;
+  const countNode = (): void => {
+    nodes += 1;
+    if (nodes > limits.maxNodes) {
+      throw new SarifImportError(
+        `SARIF file ${shown} has more than ${limits.maxNodes} JSON values; it is refused before it is parsed`,
+        "SARIF_TOO_COMPLEX",
+      );
+    }
+  };
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (inString) {
+      if (code === 0x5c) index += 1;
+      else if (code === 0x22) {
+        inString = false;
+        lastString = index - stringStart <= 32 ? text.slice(stringStart + 1, index) : "";
+      }
+      continue;
+    }
+    switch (code) {
+      case 0x22:
+        inString = true;
+        stringStart = index;
+        break;
+      case 0x3a: // ':' after a member name
+        pendingKey = lastString;
+        break;
+      case 0x7b: // {
+      case 0x5b: {
+        // [
+        countNode();
+        const parent = stack[stack.length - 1];
+        const key = parent && !parent.array ? pendingKey : undefined;
+        pendingKey = undefined;
+        if (parent?.array && parent.elements === 0) parent.elements = 1;
+        stack.push({ array: code === 0x5b, cap: code === 0x5b ? capOf(key) : Number.POSITIVE_INFINITY, name: key ?? "", elements: 0 });
+        if (stack.length > limits.maxDepth) {
+          throw new SarifImportError(`SARIF file ${shown} nests deeper than ${limits.maxDepth} levels`, "SARIF_TOO_DEEP");
+        }
+        break;
+      }
+      case 0x7d:
+      case 0x5d:
+        stack.pop();
+        pendingKey = undefined;
+        break;
+      case 0x2c: {
+        // ',': one more element or member
+        countNode();
+        const top = stack[stack.length - 1];
+        if (top?.array) {
+          top.elements += 1;
+          if (top.elements > top.cap) {
+            throw new SarifImportError(
+              `SARIF file ${shown} has a "${top.name}" array longer than ${top.cap}; it is refused before it is parsed`,
+              "SARIF_TOO_MANY_ELEMENTS",
+            );
+          }
+        }
+        pendingKey = undefined;
+        break;
+      }
+      case 0x20:
+      case 0x0a:
+      case 0x0d:
+      case 0x09:
+        break;
+      default: {
+        // The first character of a number or literal: an element.
+        const top = stack[stack.length - 1];
+        if (top?.array && top.elements === 0) top.elements = 1;
+      }
+    }
+    if (code === 0x22) {
+      const top = stack[stack.length - 1];
+      if (top?.array && top.elements === 0) top.elements = 1;
+    }
+  }
+}
+
 /** Read and parse one SARIF file; every failure is a `SarifImportError`. */
 export function readSarifDocument(
   file: string,
-  limits: Pick<SarifImportLimits, "maxFileBytes" | "maxDepth"> = SARIF_IMPORT_LIMITS,
+  limits: Pick<
+    SarifImportLimits,
+    "maxFileBytes" | "maxDepth" | "maxNodes" | "maxResults" | "maxRuns" | "maxRulesArray" | "maxLocations"
+  > = SARIF_IMPORT_LIMITS,
   insideRoot?: string,
 ): { log: z.infer<typeof LogSchema>; sha256: string; bytes: number } {
+  const structure: SarifStructureLimits = limits;
   const shown = importedToken(file, 300);
   let real: string;
   try {
@@ -291,13 +439,7 @@ export function readSarifDocument(
   } catch {
     throw new SarifImportError(`SARIF file ${shown} is not valid UTF-8`, "SARIF_NOT_UTF8");
   }
-  const depth = jsonNestingDepth(text, limits.maxDepth);
-  if (depth > limits.maxDepth) {
-    throw new SarifImportError(
-      `SARIF file ${shown} nests deeper than ${limits.maxDepth} levels`,
-      "SARIF_TOO_DEEP",
-    );
-  }
+  checkSarifStructure(text, structure, shown);
   let document: unknown;
   try {
     document = JSON.parse(text);
@@ -988,8 +1130,14 @@ export interface SarifImportSource {
   suppressed: number;
   /** Results dropped, by reason. */
   dropped: Partial<Record<DropReason, number>>;
-  /** Full help text by rule id (`import:<tool>:<rule>`), once per rule. */
+  /** Help text by rule id (`import:<tool>:<rule>`), once per rule, within the help budget. */
   rules: Record<string, ImportedRuleHelp>;
+  /** Rules whose help was not recorded because the help budget was used up. */
+  rulesNotRecorded?: number;
+  /** SARIF runs not read because of the run or tool limit. */
+  runsDropped?: number;
+  /** A limit cut this file's results short. */
+  partial?: boolean;
 }
 
 export interface SarifImportResult {
@@ -1084,11 +1232,23 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
   const now = options.now ?? Date.now;
   const started = now();
   const root = validateAuditRoot(options.root, { allowSensitive: true }).root;
-  // Every file is read and checked before any result is mapped.
-  const documents = files.map((file) => ({
-    file,
-    ...readSarifDocument(file, limits, options.filesInsideRoot === true ? root : undefined),
-  }));
+  // The total size of all files first (no file is read when they are too
+  // large together); then one file at a time: read, check, parse, map, and
+  // let it go before the next one is read.
+  let totalBytes = 0;
+  for (const file of files) {
+    try {
+      totalBytes += fs.statSync(file).size;
+    } catch {
+      throw new SarifImportError(`SARIF file not found: ${importedToken(file, 300)}`, "SARIF_NOT_FOUND");
+    }
+  }
+  if (totalBytes > limits.maxTotalBytes) {
+    throw new SarifImportError(
+      `the SARIF files of one import may hold ${limits.maxTotalBytes} bytes together (${totalBytes} given)`,
+      "SARIF_TOO_LARGE",
+    );
+  }
   const redactLine = options.redactLine ?? defaultImportLineRedactor;
   const sourceCache = new SourceCache(limits.maxSourceBytes, limits.maxCacheBytes);
   const pathCache: PathCache = new Map();
@@ -1101,10 +1261,15 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
   let taken = 0;
   let runsSeen = 0;
   let findingBytes = 0;
+  let helpBytesTotal = 0;
   let partial = false;
   let timedOut = false;
 
-  for (const document of documents) {
+  for (const file of files) {
+    const document = {
+      file,
+      ...readSarifDocument(file, limits, options.filesInsideRoot === true ? root : undefined),
+    };
     const source: SarifImportSource = {
       file: document.file,
       sha256: document.sha256,
@@ -1122,7 +1287,9 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
     // Warnings name reasons and counts only: no text of the SARIF file (a
     // location can be any sentence) reaches them.
     const drop = (reason: DropReason, _detail?: string, count = 1): void => {
+      if (count <= 0) return;
       source.dropped[reason] = (source.dropped[reason] ?? 0) + count;
+      if (reason === "over-limit" || reason === "time-limit" || reason === "too-many-tools") source.partial = true;
     };
     for (const rawRun of document.log.runs) {
       const runResults = (rawRun as { results?: unknown } | null)?.results;
@@ -1142,6 +1309,8 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
       if (runsSeen > limits.maxRuns || (!allEngines.has(engine) && allEngines.size >= limits.maxTools)) {
         source.results += resultCount;
         drop("too-many-tools", undefined, resultCount);
+        source.runsDropped = (source.runsDropped ?? 0) + 1;
+        source.partial = true;
         partial = true;
         continue;
       }
@@ -1299,16 +1468,26 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
           if (recorded) help = recorded.help ?? "";
           else {
             help = importedText(rule?.help?.text ?? rule?.fullDescription?.text, limits.maxMessageChars);
-            if (ruleHelpCount < limits.maxRules) {
-              source.rules[ruleId] = { ...(help ? { help } : {}), ...(helpUri ? { helpUri } : {}) };
+            // Recorded in run.json: counted in UTF-8 bytes, per rule and for
+            // the whole import.
+            let recordedHelp = help;
+            while (recordedHelp && Buffer.byteLength(recordedHelp, "utf8") > limits.maxHelpBytesPerRule) {
+              recordedHelp = `${recordedHelp.slice(0, Math.floor(recordedHelp.length * 0.9))}…`;
+            }
+            const helpBytes = Buffer.byteLength(recordedHelp, "utf8") + Buffer.byteLength(helpUri ?? "", "utf8");
+            if (ruleHelpCount < limits.maxRules && helpBytesTotal + helpBytes <= limits.maxHelpBytes) {
+              source.rules[ruleId] = { ...(recordedHelp ? { help: recordedHelp } : {}), ...(helpUri ? { helpUri } : {}) };
               ruleHelpCount += 1;
+              helpBytesTotal += helpBytes;
+            } else {
+              source.rulesNotRecorded = (source.rulesNotRecorded ?? 0) + 1;
             }
           }
         }
         const remediation = help
           ? help.length <= REMEDIATION_IN_FINDING
             ? help
-            : `${help.slice(0, REMEDIATION_IN_FINDING)}… (the full help text of ${ruleId} is recorded once in run.json, args.imports[].rules)`
+            : `${help.slice(0, REMEDIATION_IN_FINDING)}… (the help text of ${ruleId} is recorded once in run.json, args.imports[].rules, within the import's help budget)`
           : `Review the result reported by ${tool} and apply the fix its rule describes; code-audit did not verify it.`;
         const references = [...(helpUri ? [helpUri] : []), ...(cwe ? [cwe] : [])];
         const suppression = suppressionOf(result, limits.maxMessageChars);
@@ -1352,7 +1531,7 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
         };
         // The run budget: the findings of an import must leave findings.json
         // well inside what the run store reads.
-        findingBytes += JSON.stringify(withExtras).length;
+        findingBytes += Buffer.byteLength(JSON.stringify(withExtras), "utf8");
         if (findingBytes > limits.maxImportBytes) {
           throw new SarifImportError(
             `the imported findings would take more than ${limits.maxImportBytes} bytes in the run (after ${taken} results); import fewer results or files with shorter messages`,
@@ -1376,6 +1555,14 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
     if (evidenceProblems.size > 0) {
       warnings.push(
         `${label}: the evidence of results in ${evidenceProblems.size} file(s) could not be read (binary, unreadable or larger than ${limits.maxSourceBytes} bytes); those findings say so in their evidence`,
+      );
+    }
+    if ((source.runsDropped ?? 0) > 0) {
+      warnings.push(`${label}: ${source.runsDropped} SARIF run(s) were not read (at most ${limits.maxRuns} runs and ${limits.maxTools} tools per import)`);
+    }
+    if ((source.rulesNotRecorded ?? 0) > 0) {
+      warnings.push(
+        `${label}: the help text of ${source.rulesNotRecorded} rule(s) was not recorded in run.json (help budget of ${limits.maxHelpBytes} bytes per import used up); their findings keep a short form`,
       );
     }
     if (source.suppressed > 0) {

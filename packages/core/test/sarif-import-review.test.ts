@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   SarifImportError,
   addFinding,
+  assertRunFilesFit,
   crossEngineDedupe,
   fillArguments,
   importIntoRun,
@@ -16,6 +17,7 @@ import {
   loadRun,
   mergeImportedInto,
   scanProject,
+  setImportRenameForTests,
   type Finding,
 } from "../src/index.js";
 import { CLI, FIXTURES, cleanup, makeTempDir, writeFile } from "./helpers.js";
@@ -188,15 +190,30 @@ describe("M1: one unusable location never aborts the import", () => {
 });
 
 describe("M2: no super-linear paths", () => {
-  it("80,000 runs with distinct tools (runs80000.sarif)", () => {
+  it("80,000 runs (runs80000.sarif) are refused before parsing; 30 tools give a partial import", () => {
     const root = dir();
     const file = writeLog(root, "runs.sarif", Array.from({ length: 80_000 }, (_, index) => ({ tool: { driver: { name: `t${index}` } } })));
     const started = Date.now();
-    const result = importSarifFiles([file], { root });
+    expect(codeOf(() => importSarifFiles([file], { root }))).toBe("SARIF_TOO_MANY_ELEMENTS");
     expect(Date.now() - started).toBeLessThan(10_000);
-    expect(result.engines.length).toBeLessThanOrEqual(20);
-    expect(result.sources[0]?.engines.length).toBeLessThanOrEqual(20);
+    // Within the run limit, more tools than allowed: the rest is dropped and
+    // the import (and the file) is partial, even for runs without results.
+    writeFile(root, "a.js", "eval(x);\n");
+    const tools = writeLog(
+      root,
+      "tools.sarif",
+      Array.from({ length: 30 }, (_, index) => ({
+        tool: { driver: { name: `t${index}` } },
+        results: index % 2 === 0 ? [{ ruleId: "r", message: { text: "m" }, locations: [location("a.js")] }] : [],
+      })),
+    );
+    const result = importSarifFiles([tools], { root });
+    expect(result.engines).toHaveLength(20);
     expect(result.partial).toBe(true);
+    expect(result.sources[0]?.partial).toBe(true);
+    expect(result.sources[0]?.runsDropped).toBe(10);
+    expect(result.sources[0]?.dropped["too-many-tools"]).toBe(5);
+    expect(result.warnings.join("\n")).not.toContain("dropped 0 result");
   });
 
   it("a rule with a million tags and 4,000 results (tags4000.sarif)", () => {
@@ -454,4 +471,166 @@ describe("LOW items", () => {
     fs.symlinkSync(target, path.join(root, "link.sarif"));
     expect(codeOf(() => importSarifFiles([path.join(root, "link.sarif")], { root, filesInsideRoot: true }))).toBe("SARIF_OUTSIDE_ROOT");
   });
+});
+
+describe("Re-verification N1: bounded memory before mapping", () => {
+  it("refuses a results array over the cap before mapping (scaled-down m0.sarif)", () => {
+    const root = dir();
+    writeFile(root, "src/a.js", "eval(x);\n");
+    const valid = { ruleId: "r", message: { text: "m" }, locations: [location("src/a.js")] };
+    const text = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"T"}},"results":[${JSON.stringify(valid)},${"{},".repeat(60_000)}{}]}]}`;
+    const file = writeFile(root, "m0.sarif", text);
+    let mapped = 0;
+    const started = Date.now();
+    expect(
+      codeOf(() =>
+        importSarifFiles([file], {
+          root,
+          redactLine: () => {
+            mapped += 1;
+            return "x";
+          },
+        }),
+      ),
+    ).toBe("SARIF_TOO_MANY_ELEMENTS");
+    expect(mapped).toBe(0);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("refuses more than 2 million JSON values in one file, before parsing", () => {
+    const root = dir();
+    const file = writeFile(root, "n.sarif", `{"version":"2.1.0","runs":[{"properties":{"x":[${"0,".repeat(2_100_000)}0]}}]}`);
+    const started = Date.now();
+    expect(codeOf(() => importSarifFiles([file], { root }))).toBe("SARIF_TOO_COMPLEX");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    // runs, rules and locations arrays have caps of their own.
+    const rules = writeFile(root, "r.sarif", JSON.stringify({ version: "2.1.0", runs: [{ tool: { driver: { name: "T", rules: Array.from({ length: 11 }, (_, index) => ({ id: `r${index}` })) } } }] }));
+    expect(codeOf(() => importSarifFiles([rules], { root, limits: { maxRulesArray: 10 } }))).toBe("SARIF_TOO_MANY_ELEMENTS");
+    const locations = writeFile(root, "l.sarif", JSON.stringify({ version: "2.1.0", runs: [{ results: [{ ruleId: "r", locations: Array.from({ length: 11 }, () => location("a.js")) }] }] }));
+    expect(codeOf(() => importSarifFiles([locations], { root, limits: { maxLocations: 10 } }))).toBe("SARIF_TOO_MANY_ELEMENTS");
+    // Brackets and commas inside strings do not count.
+    const strings = writeFile(root, "s.sarif", JSON.stringify({ version: "2.1.0", runs: [{ results: [], properties: { note: "[,,,,[[[,,,]]]".repeat(1000) } }] }));
+    expect(importSarifFiles([strings], { root, limits: { maxNodes: 50 } }).findings).toHaveLength(0);
+  });
+
+  it("caps the bytes of all files of one import together, before reading any", () => {
+    const root = dir();
+    writeFile(root, "src/a.js", "eval(x);\n");
+    const log = (name: string) => writeLog(root, name, [{ tool: { driver: { name: "T" } }, results: [{ ruleId: "r", message: { text: "m".repeat(400) }, locations: [location("src/a.js")] }] }]);
+    const files = [log("a.sarif"), log("b.sarif")];
+    let mapped = 0;
+    expect(
+      codeOf(() =>
+        importSarifFiles(files, {
+          root,
+          limits: { maxTotalBytes: 1_000 },
+          redactLine: () => {
+            mapped += 1;
+            return "x";
+          },
+        }),
+      ),
+    ).toBe("SARIF_TOO_LARGE");
+    expect(mapped).toBe(0);
+    expect(importSarifFiles(files, { root }).findings).toHaveLength(2);
+    // The CLI can set the budget; at least 1 MiB.
+    expect(cli(["import", ...files, "--root", root, "--max-sarif-mib", "0"]).status).toBe(2);
+  });
+});
+
+describe("Re-verification N2: run.json and every run file are budgeted", () => {
+  it("records rule help within a per-rule and a per-import byte budget (scaled-down helpbomb)", () => {
+    const root = dir();
+    writeFile(root, "a.py", `${Array.from({ length: 50 }, (_, index) => `x${index} = 1`).join("\n")}\n`);
+    const files = Array.from({ length: 4 }, (_, fileIndex) =>
+      writeLog(root, `hb${fileIndex}.sarif`, [
+        {
+          tool: { driver: { name: "hb", rules: Array.from({ length: 50 }, (_, index) => ({ id: `r${fileIndex}-${index}`, help: { text: "漢".repeat(2_100) } })) } },
+          results: Array.from({ length: 50 }, (_, index) => ({ ruleId: `r${fileIndex}-${index}`, message: { text: "m" }, locations: [location("a.py", { startLine: index + 1 })] })),
+        },
+      ]),
+    );
+    const result = importSarifFiles(files, { root, limits: { maxHelpBytesPerRule: 3_000, maxHelpBytes: 100_000 } });
+    const recorded = result.sources.flatMap((source) => Object.values(source.rules));
+    const bytes = recorded.reduce((sum, rule) => sum + Buffer.byteLength(rule.help ?? "", "utf8"), 0);
+    expect(bytes).toBeLessThanOrEqual(100_000);
+    for (const rule of recorded) expect(Buffer.byteLength(rule.help ?? "", "utf8")).toBeLessThanOrEqual(3_000);
+    const notRecorded = result.sources.reduce((sum, source) => sum + (source.rulesNotRecorded ?? 0), 0);
+    expect(notRecorded).toBeGreaterThan(0);
+    expect(recorded.length + notRecorded).toBe(200);
+    expect(result.warnings.join("\n")).toContain("help budget");
+  });
+
+  it("checks every run file against the run-store limit before writing", () => {
+    const files: Array<[string, string]> = [
+      ["run.json", "{}"],
+      ["report.md", "x".repeat(2_000)],
+    ];
+    expect(() => assertRunFilesFit(files, { otherBytes: 1_000, readBack: false })).toThrow(/SARIF_RUN_TOO_LARGE.*report\.md/);
+    expect(() => assertRunFilesFit([["findings.json", "x".repeat(2_000)]], { findingsBytes: 1_000, readBack: false })).toThrow(/findings\.json/);
+    expect(() => assertRunFilesFit(files, { readBack: false })).not.toThrow();
+  });
+});
+
+describe("Re-verification N3: suppressed findings absorb only results inside their lines", () => {
+  /** The reviewer's m5: an ignore entry for the line-8 XSS, and a CodeQL result for lines 3-9. */
+  async function m5(region: Record<string, unknown>) {
+    const root = project();
+    const plain = await scanProject({ root, offline: true, engines: ["builtin"], noBaseline: true });
+    const line8 = plain.findings.find((finding) => finding.file === "src/render.js" && finding.startLine === 8) as Finding;
+    expect(line8).toBeDefined();
+    writeFile(root, ".code-audit-ignore", `version: 1\nignore:\n  - fingerprint: "${line8.fingerprint}"\n    reason: "farewell is internal"\n`);
+    const sarif = writeLog(root, "m5.sarif", [
+      {
+        tool: { driver: { name: "CodeQL", rules: [{ id: "js/reflected-xss", properties: { tags: [line8.cwe], "security-severity": "9.6" } }] } },
+        results: [{ ruleId: "js/reflected-xss", ruleIndex: 0, message: { text: "xss" }, locations: [location("src/render.js", region)] }],
+      },
+    ]);
+    const together = await scanProject({ root, offline: true, engines: ["builtin"], noBaseline: true, imports: [sarif], out: dir() });
+    const scan = await scanProject({ root, offline: true, engines: ["builtin"], noBaseline: true });
+    importIntoRun(scan.runId, [sarif], { root });
+    const into = loadRun(scan.runId, { root });
+    const view = (findings: Finding[]) =>
+      findings
+        .filter((finding) => finding.file === "src/render.js")
+        .map((finding) => [finding.ruleId, finding.startLine, finding.status, finding.severity])
+        .sort();
+    expect(view(into.findings)).toEqual(view(together.findings));
+    return { together, view: view(together.findings) };
+  }
+
+  it("a result starting outside the suppressed finding stays separate and active", async () => {
+    const { together, view } = await m5({ startLine: 3, endLine: 9 });
+    expect(view).toContainEqual(["import:codeql:js-reflected-xss", 3, "candidate", "critical"]);
+    expect(together.summary.exitCode.code).toBe(1);
+  }, 60_000);
+
+  it("a result starting inside it is absorbed and stays suppressed", async () => {
+    const { view } = await m5({ startLine: 8, endLine: 8 });
+    expect(view.some((row) => String(row[0]).startsWith("import:"))).toBe(false);
+  }, 60_000);
+});
+
+describe("Re-verification LOW: --into rolls back on a rename failure", () => {
+  it("restores the renamed files, removes temporary files and backups", async () => {
+    const root = project();
+    const scan = await scanProject({ root, offline: true, engines: ["builtin"], noBaseline: true });
+    const before = new Map(fs.readdirSync(scan.runDir).map((name) => [name, fs.readFileSync(path.join(scan.runDir, name))]));
+    let renames = 0;
+    setImportRenameForTests((from, to) => {
+      renames += 1;
+      if (renames === 3) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      fs.renameSync(from, to);
+    });
+    try {
+      expect(() => importIntoRun(scan.runId, [path.join(SARIF_DIR, "codeql.sarif")], { root })).toThrow(/RUN_STORE_WRITE|could not write/);
+    } finally {
+      setImportRenameForTests(undefined);
+    }
+    expect(fs.readdirSync(scan.runDir).sort()).toEqual([...before.keys()].sort());
+    for (const [name, content] of before) expect(fs.readFileSync(path.join(scan.runDir, name)).equals(content), name).toBe(true);
+    expect(loadRun(scan.runId, { root }).findings).toHaveLength(scan.findings.length);
+    // And the import works afterwards.
+    expect(importIntoRun(scan.runId, [path.join(SARIF_DIR, "codeql.sarif")], { root }).added.length).toBeGreaterThan(0);
+  }, 60_000);
 });

@@ -712,6 +712,13 @@ function fmt(template: string, values: Record<string, string | number>): string 
   );
 }
 
+/** Longest text of one finding in results.sarif (message, rule help). */
+const SARIF_TEXT_MAX = 2_500;
+
+function capSarifText(value: string): string {
+  return value.length > SARIF_TEXT_MAX ? `${value.slice(0, SARIF_TEXT_MAX)}…` : value;
+}
+
 /** Longest repository-derived string that reaches a report in one piece. */
 export const MARKDOWN_TEXT_MAX = 1000;
 
@@ -3631,7 +3638,7 @@ export function renderSarif(input: ReportContext): string {
       finding.kind,
       finding.cwe,
       finding.owasp,
-      `${finding.message ?? finding.title}\n\n${finding.remediation}`,
+      capSarifText(`${finding.message ?? finding.title}\n\n${finding.remediation}`),
     );
   }
 
@@ -3649,7 +3656,7 @@ export function renderSarif(input: ReportContext): string {
         CONFIDENCE_ORDER[finding.confidence] * 5,
     ),
     message: {
-      text: `${finding.title}${finding.message ? `\n\n${finding.message}` : ""}`,
+      text: capSarifText(`${finding.title}${finding.message ? `\n\n${finding.message}` : ""}`),
     },
     locations: [
       {

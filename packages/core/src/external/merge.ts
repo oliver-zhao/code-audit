@@ -352,12 +352,13 @@ class MergeIndex {
  * finding that `crossEngineDedupe` would merge into an existing finding
  * (same file, overlapping lines, same CWE, another engine) is merged into
  * it; the existing finding keeps its identity (see `mergePairUnadjusted`),
- * including its status: an existing finding suppressed by the ignore file
- * absorbs the imported result and stays suppressed, exactly as in a scan,
- * where the ignore file is applied after the dedupe. Findings a scan keeps
- * out of the dedupe take nothing in: hotspots, findings suppressed inline or
- * by an imported SARIF file, and findings a reviewer dismissed. Existing
- * findings are never merged with each other here.
+ * including its status. An existing finding suppressed by the ignore file,
+ * or dismissed by a reviewer, absorbs an imported result only when that
+ * result starts inside the finding's own lines (it then stays suppressed or
+ * dismissed); otherwise the result is a separate, active finding. Hotspots
+ * and findings suppressed inline or by an imported SARIF file take nothing
+ * in. Used by `import --into` and, after the ignore file is applied, by the
+ * scan. Existing findings are never merged with each other here.
  */
 export function mergeImportedInto(
   existing: readonly Finding[],
@@ -373,16 +374,27 @@ export function mergeImportedInto(
   const index = new MergeIndex(findings);
   const takesIn = (finding: Finding): boolean =>
     finding.kind !== "hotspot" &&
-    finding.status !== "false_positive" &&
     (finding.status !== "suppressed" || finding.suppression?.source === "ignore-file");
   findings.forEach((finding, position) => {
     if (takesIn(finding)) index.register(position);
   });
+  // A finding taken out of the counts (suppressed by the ignore file, or
+  // dismissed by a reviewer) absorbs an imported result only when the result
+  // starts inside its own lines: an ignore entry for one flaw must not
+  // swallow another tool's result for a different flaw that merely overlaps.
+  const absorbs = (existing: Finding, finding: Finding): boolean =>
+    takesIn(existing) &&
+    (existing.status !== "suppressed" && existing.status !== "false_positive"
+      ? true
+      : finding.startLine >= existing.startLine && finding.startLine <= existing.endLine);
   const added: Finding[] = [];
   const merged = new Map<string, Finding>();
   const mergedInto: Array<string | undefined> = [];
   for (const finding of imported) {
-    const target = !finding.cwe || finding.status === "suppressed" ? -1 : index.firstMergeable(finding, takesIn);
+    const target =
+      !finding.cwe || finding.status === "suppressed"
+        ? -1
+        : index.firstMergeable(finding, (existing) => absorbs(existing, finding));
     if (target < 0) {
       added.push(finding);
       mergedInto.push(undefined);
