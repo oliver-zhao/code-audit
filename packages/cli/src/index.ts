@@ -32,6 +32,8 @@ import {
   type Severity,
   initRunVerdicts,
   importIntoRun,
+  VERIFY_SECRETS_NOTICE,
+  verifySecretsRefusal,
 } from "@code-audit/core";
 import { runMcpServer } from "@code-audit/mcp";
 import fs from "node:fs";
@@ -57,7 +59,7 @@ const USAGE = `code-audit ${TOOL_VERSION}
 Usage:
   code-audit scan <path> [--profile quick|standard] [--format md,json,sarif]
                         [--out <dir>] [--offline] [--no-external]
-                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks,trivy]
+                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks,trivy,trufflehog]
                         [--fail-on info|low|medium|high|critical]
                         [--min-confidence low|medium|high] [--lang en|zh]
                         [--rules <dir>] [--ignore-file <path>] [--no-ignore-file]
@@ -67,7 +69,7 @@ Usage:
                         [--since <git-ref> [--diff-lines]] [--ci] [--latest-link]
                         [--allow-sensitive-root]
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
-                        [--import <sarif-file>]... [--trivy-terraform]
+                        [--import <sarif-file>]... [--trivy-terraform] [--verify-secrets]
                         [--vex <file>]... [--no-repo-vex] [--vex-max-age <days>]
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
                         [--tool-name <name>] [--max-sarif-mib <n>] [--json]
@@ -158,13 +160,18 @@ Scan options:
   --no-baseline          do not use a baseline
   --fail-on-existing     findings already in the baseline count toward the exit code
   --since <git-ref>      report only findings in files changed since the ref
-  --history[=<range>]    also scan the git history for secrets (needs gitleaks;
-                         skipped without it): every commit reachable from any
+  --history[=<range>]    also scan the git history for secrets (needs gitleaks
+                         or trufflehog; skipped without both; both run when both
+                         are installed): every commit reachable from any
                          ref, or the range <ref>, <ref>..<ref> or <ref>...<ref>.
                          Runs in an isolated clone; at most 10000 commits
                          (CODE_AUDIT_HISTORY_MAX_COMMITS) and 5 minutes. A
                          shallow clone is scanned only partially: fetch the full
                          history first (fetch-depth: 0 in GitHub Actions)
+  --verify-secrets       let TruffleHog check each secret it finds with the
+                         provider (sends the secrets over the network to third
+                         parties; off by default; refused with --offline,
+                         --profile quick and --untrusted, never over MCP)
   --diff-lines           with --since: report only findings on lines added or
                          changed since the ref (dependency and secret findings
                          are kept per file)
@@ -269,6 +276,11 @@ const TOOL_META: ToolMeta[] = [
     url: "https://trivy.dev",
     install: "optional (misconfigurations and licenses): install trivy with your package manager or from the release page",
   },
+  {
+    name: "trufflehog",
+    url: "https://github.com/trufflesecurity/trufflehog",
+    install: "install trufflehog with your package manager or from the release page (AGPL-3.0; run as a separate program only)",
+  },
 ];
 
 function takeValue(args: string[], index: number, flag: string): string {
@@ -307,6 +319,8 @@ interface ScanArgs {
   allowSensitiveRoot: boolean;
   history?: boolean | string;
   strictEvidence: boolean;
+  /** `--verify-secrets`: TruffleHog verifies secrets live (network). */
+  verifySecrets: boolean;
   imports: string[];
   vex: string[];
   noRepoVex: boolean;
@@ -343,6 +357,7 @@ function parseScanArgs(args: string[]): ScanArgs {
   let history: boolean | string | undefined;
   let strictEvidence = false;
   let trivyTerraform = false;
+  let verifySecrets = false;
   const imports: string[] = [];
   const vex: string[] = [];
   let noRepoVex = false;
@@ -465,6 +480,8 @@ function parseScanArgs(args: string[]): ScanArgs {
       strictEvidence = true;
     } else if (arg === "--trivy-terraform") {
       trivyTerraform = true;
+    } else if (arg === "--verify-secrets") {
+      verifySecrets = true;
     } else if (arg === "--import") {
       imports.push(takeValue(args, index + 1, arg));
       index += 1;
@@ -496,6 +513,10 @@ function parseScanArgs(args: string[]): ScanArgs {
   }
   if (diffLines && since === undefined) {
     throw new CliError("--diff-lines requires --since <git-ref>");
+  }
+  if (verifySecrets) {
+    const refusal = verifySecretsRefusal({ offline: offline || profile === "quick", untrusted });
+    if (refusal) throw new CliError(refusal);
   }
   return {
     root,
@@ -530,6 +551,7 @@ function parseScanArgs(args: string[]): ScanArgs {
     noRepoVex,
     ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
     trivyTerraform,
+    verifySecrets,
   };
 }
 
@@ -556,6 +578,8 @@ async function runScan(args: string[]): Promise<number> {
   const parsed = parseScanArgs(args);
   // A human at a shell may audit a credential directory on purpose.
   if (parsed.allowSensitiveRoot) allowSensitiveRoot(parsed.root);
+  // Every use says plainly what verification does.
+  if (parsed.verifySecrets) process.stderr.write(`NOTICE: ${VERIFY_SECRETS_NOTICE}\n`);
   const result = await scanProject({
     root: parsed.root,
     profile: parsed.profile,
@@ -586,6 +610,7 @@ async function runScan(args: string[]): Promise<number> {
     ...(parsed.noRepoVex ? { noRepoVex: true } : {}),
     ...(parsed.vexMaxAgeDays !== undefined ? { vexMaxAgeDays: parsed.vexMaxAgeDays } : {}),
     ...(parsed.trivyTerraform ? { trivyTerraform: true } : {}),
+    ...(parsed.verifySecrets ? { verifySecrets: true } : {}),
   });
   // Every later verdict of this run needs structured evidence.
   if (parsed.strictEvidence) initRunVerdicts(result.runDir, result.runId, { strictEvidence: true });
@@ -1125,11 +1150,15 @@ async function runDoctor(args: string[]): Promise<number> {
   const trivyAvailable = externalTools.some(
     (tool) => tool.name === "trivy" && tool.found,
   );
+  const trufflehogAvailable = externalTools.some(
+    (tool) => tool.name === "trufflehog" && tool.found,
+  );
   const tier1 = [
     ...(sastAvailable ? ["opengrep/semgrep"] : []),
     ...(osvAvailable ? ["osv-scanner"] : []),
     ...(gitleaksAvailable ? ["gitleaks"] : []),
     ...(trivyAvailable ? ["trivy"] : []),
+    ...(trufflehogAvailable ? ["trufflehog"] : []),
   ];
   const tier = {
     active: tier1.length > 0 ? "Tier 0 + Tier 1" : "Tier 0 only",

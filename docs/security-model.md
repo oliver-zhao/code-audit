@@ -299,6 +299,7 @@ the audited repository, is reported, and can be switched off:
 | `trivy.yaml`, `.trivyignore` | Trivy may report less (filters, skipped directories, ignored checks); `trivy.yaml` can also load custom Rego checks from the repository, set Trivy's cache directory or name another ignore file (see [engines.md](engines.md#repository-configuration)) | A run warning naming the file (when trivy is selected) | `--untrusted` (Trivy gets an empty configuration and ignore file), `--engines builtin` |
 | `trivy:ignore` comments in IaC files | Trivy skips that check for that resource (no Trivy flag turns this off) | A run warning naming up to three such files | `--engines builtin`; the built-in IaC rules ignore these comments |
 | `gitleaks:allow` comments in committed content | Gitleaks skips that line | — | `--untrusted` for the `--history` scan (`--ignore-gitleaks-allow`); the working-tree Gitleaks scan honours them |
+| `trufflehog:ignore` comments in committed content | TruffleHog skips that line | The `trufflehog` engine detail in `coverage.json` says whether they were honoured | `--untrusted` (`--no-ignore-tag`, working tree and `--history`) when the installed TruffleHog has the flag; with an older TruffleHog the engine is `partial` and the run warns |
 
 One switch turns all of it off:
 
@@ -536,6 +537,147 @@ Documented limits:
   is allowlisted there). It is never false for a value still in the file.
 - Commit dates come from the commits and can be forged; the order of
   `rev-list --topo-order` decides first.
+
+## TruffleHog engine and `--verify-secrets`
+
+TruffleHog (AGPL-3.0) is an optional secrets engine (`--engines ...,trufflehog`;
+selected by default when the user has installed `trufflehog`). code-audit
+never downloads, bundles or links it, and contains none of its code, detector
+list or patterns: it starts the user's executable as a separate process with
+an argument array (no shell), a minimal environment, a time limit, an output
+cap and process-tree cleanup, like the other external engines.
+
+Working tree:
+
+```text
+trufflehog filesystem <root> --json --no-update --no-verification [--no-ignore-tag]
+```
+
+- `--no-verification` is always passed unless `scan --verify-secrets` (CLI
+  only) is given. `--no-update` stops the self-update check. With
+  `--untrusted`, `--no-ignore-tag` is added when `trufflehog --help` lists it
+  (older versions stop at an unknown flag), so `trufflehog:ignore` comments
+  of the audited repository do not hide a secret; without it the engine is
+  `partial` and the run warns.
+- TruffleHog reads no configuration file from the scanned directory
+  (`--config`, `--include-paths` and `--exclude-paths` are only read when
+  passed, and code-audit passes none), so no TruffleHog file is added to the
+  tool-configuration hashes of `verify-fix`; its only repository-controlled
+  mechanism is the inline `trufflehog:ignore` comment, which `verify-fix`
+  never accepts as a fix (it re-runs TruffleHog with `--no-ignore-tag` where
+  supported and reports `suppressed-not-fixed` when such a comment is all
+  that changed).
+- The JSON output is read from the pipe only; code-audit writes none of it
+  to disk. TruffleHog's own temporary files go to a private
+  `code-audit-trufflehog-*` directory (mode 0700, set as its `TMPDIR`) that
+  is removed when it exits and swept by a later run if code-audit was
+  killed. Neither stdout nor stderr is ever quoted in a warning, error or
+  report: both can carry secrets.
+- Each output line is parsed on its own (a broken line is counted, never
+  quoted), at most 10,000 results and 64 MiB of output are read, line numbers
+  go through the same positive-integer check as the other engines, and a
+  path outside the audit root is dropped. The secret (`Raw`, else `RawV2`)
+  is used in memory only: to hash it (SHA-256, as for Gitleaks), to find its
+  line in the file, to mask it in the evidence, and for the placeholder
+  check. `VerificationError`, `ExtraData`, `Redacted` and `SecretParts` are
+  never used. A result TruffleHog found through a decoder (base64, UTF-16,
+  escapes) has the fixed evidence `[redacted secret]`. A `file` that is a URL
+  (`file://...`) is dropped, and so is every result in `.git/` and (unless
+  `--untrusted`) in the directories the scan excludes by default
+  (`node_modules/`, `vendor/`, `dist/`, ...).
+- Evidence is masked in two layers. First every value TruffleHog reported
+  on that line - `Raw`, `RawV2`, every part of six or more characters when
+  they are split on `:` `,` `;` `|` `=`, quotes and white space (a
+  multi-part credential such as an AWS key id and secret), and, when one
+  value contains the other (`RawV2` = id + secret joined without a
+  separator), what is left beside it from four characters on - is masked
+  wherever it occurs, together with every string literal. Then every
+  token-like run of 16 or more characters (`[A-Za-z0-9+/_.-]`, with `=` padding) is masked,
+  except a path, dotted or snake_case name or single-case word made of letters (`src/app/main.js`, `aws_access_key_id`). Findings
+  of other engines in the same file have TruffleHog's values masked too; a
+  finding TruffleHog was merged into gets the second layer as well.
+  Fail-safe: when the evidence of a finding still holds a TruffleHog value
+  of its file whole, or any 8-character window of `Raw` or `RawV2`, the
+  whole evidence is replaced by `[redacted secret]`. MCP `audit_read` and
+  `audit_search` mask every token-like run on every line of a file in which
+  the run reported a secret (the values are not kept after the scan, so a
+  value on a line the run did not report is covered only by this masking).
+- Results are merged with the built-in detectors and Gitleaks **by secret
+  value on overlapping lines**: the same value (by hash) on the same lines
+  is one finding listing every engine; one value containing the other merges
+  too, but only on overlapping lines; the same value on another line, or a
+  different value on the same line, stays a separate finding. When the other
+  finding's value is unknown (a private-key block, a built-in rule about a
+  hard-coded credential), overlapping lines decide. A verification state is
+  only carried into a finding of the identical value: a verified result
+  whose value differs stays a finding of its own.
+
+`--verify-secrets` sends every credential TruffleHog finds to the service it
+belongs to (and, for some detectors, to TruffleHog's own endpoints). It is
+off by default and refused (exit code 2, before anything is written) with
+`--offline` or `--profile quick`, with `--untrusted` (a hostile repository
+could plant credentials whose verification reaches hosts it chooses), and
+over MCP in any form (the MCP server always scans with
+`--no-verification`). The CLI prints a notice every time it is used. Proxy
+variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) are forwarded to
+TruffleHog only in this mode, and TruffleHog gets an `--exclude-paths` file
+(in its private temporary directory) for `.git/` and every default-excluded
+directory, so nothing the scan does not inventory is read and sent for
+verification. Each pattern is anchored at the escaped absolute scan root
+(`^<root>/(?:.*/)?<dir>/`, the directory name case-insensitive), because
+TruffleHog matches the paths it walks under the absolute root it is given:
+a project that itself lies under `build/` or `vendor/` (a CI checkout under
+`.../agent/build`) is still scanned. A result TruffleHog verified is marked
+`secretVerification: "verified"` and gets confidence `high`; path context
+lowers it like any other finding (a verified secret in `tests/` is
+`medium`), so verification never decides on its own what counts. One it
+checked without confirming is marked `unverified` and nothing else changes.
+A merged finding keeps the strongest state. The history scan never verifies.
+
+`--history` with TruffleHog: when `trufflehog` is installed and selected it
+scans the same isolated mirror as Gitleaks, at the same time:
+
+```text
+trufflehog git file://<mirror> --json --no-update --no-verification [--branch=<commit>] [--since-commit=<commit>] --max-depth=<max commits> [--no-ignore-tag]
+```
+
+It runs with the same hardened git environment (no user or system git
+configuration, no hooks, fsmonitor, pager, external diff or lazy fetch,
+every transport refused) except that the file transport is allowed, because
+TruffleHog clones the local mirror it is given; that clone goes to a private
+directory inside the history scan's temporary directory, removed with it.
+`--trust-local-git-config` is never passed. A symmetric range
+(`<ref>...<ref>`) cannot be expressed in TruffleHog's options: TruffleHog is
+skipped for it (warning) and Gitleaks scans it alone. Results of both tools
+are deduplicated by value (file and secret hash); a merged history finding
+lists `gitleaks-history` and `trufflehog-history`, and keeps the earliest
+commit either tool saw. Without gitleaks, TruffleHog alone scans the history
+(engine `trufflehog-history`). When one tool fails, the history scan is
+`partial` with the other's results. TruffleHog scans its own clone of the
+mirror, which holds branches and tags only: when the repository has other
+refs (`refs/pull/*`, `refs/notes/*`, `refs/stash`, custom refs) the
+`trufflehog-history` engine is `partial` and the run warns, naming the ref
+kinds. Gitleaks, which scans the mirror itself, remains the complete history
+engine; without it the whole history scan is `partial` in that case.
+
+Known limits of the TruffleHog engine:
+
+- One value containing another on overlapping lines merges (one finding);
+  so `a="X" b="QX9"`, where TruffleHog reports only the value that contains
+  `X`, costs one finding (nothing leaks: every literal is masked; a verified
+  result is never merged this way).
+- `--exclude-paths` is a list of path patterns: a symbolic link to an
+  excluded directory (`nm -> node_modules`) is not matched by it. If
+  TruffleHog follows directory links, a value there can be sent for
+  verification before code-audit drops the result (code-audit drops it after
+  resolving the real path). Whether TruffleHog follows them is to be checked
+  on the real binary.
+- In `audit_read` / `audit_search`, a secret shorter than 16 characters on a
+  line the run did not report is not masked by the token-run masking.
+- That TruffleHog matches `--exclude-paths` against the absolute paths it
+  walks, accepts a commit id for `--branch`, and scans all refs of its clone
+  without `--branch` is taken from its documentation and checked by the
+  real-tool tests (run where TruffleHog is installed).
 
 ## Run directories are not trusted
 

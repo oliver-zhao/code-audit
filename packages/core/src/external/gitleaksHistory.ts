@@ -26,8 +26,14 @@
  *    `stillPresent`) and the report is deleted right after it is read. The
  *    value never goes anywhere else.
  *
+ * TruffleHog (when installed and selected) scans the same copy, concurrently
+ * with Gitleaks: `trufflehog git file://<copy> --json --no-update
+ * --no-verification`, its JSON read from the pipe (never written to disk),
+ * with its own temporary clone in a private directory inside the scan's
+ * temporary directory. Results of both are deduplicated by secret value.
+ *
  * Every git process started here (in the audited repository, for the clone,
- * in the copy, and the one Gitleaks starts) runs with no lazy fetch, no
+ * in the copy, and the ones Gitleaks and TruffleHog start) runs with no lazy fetch, no
  * replace objects and every transport protocol refused - except the file
  * transport of the clone itself. The temporary directory is removed when the
  * scan ends, also on error, timeout, SIGINT, SIGTERM, SIGHUP and exit.
@@ -50,6 +56,15 @@ import { redactSecret } from "../secrets.js";
 import { gitleaksRuleConfidence, isGitleaksPlaceholder, secretHash } from "./gitleaks.js";
 import { registerCleanup, type CleanupHandle } from "./cleanup.js";
 import { runTool, type RunToolResult } from "./run.js";
+import {
+  MAX_TRUFFLEHOG_OUTPUT_BYTES,
+  TRUFFLEHOG_HISTORY_ENGINE,
+  isTrufflehogPlaceholder,
+  parseTrufflehogOutput,
+  trufflehogRuleSlug,
+  trufflehogSupportsNoIgnoreTag,
+  type TrufflehogRecord,
+} from "./trufflehog.js";
 
 /** Invalid `--history` value (CLI argument or MCP parameter). */
 export class HistoryOptionError extends Error {
@@ -61,6 +76,11 @@ export class HistoryOptionError extends Error {
 
 /** Engine name of history results (`provenance.engine`, coverage). */
 export const HISTORY_ENGINE = "gitleaks-history";
+
+/** True for the engine of a finding that only the git history scan reported. */
+export function isHistoryEngine(engine: string): boolean {
+  return engine === HISTORY_ENGINE || engine === TRUFFLEHOG_HISTORY_ENGINE;
+}
 
 /** Default `--max-count` of the history scan. */
 export const DEFAULT_HISTORY_MAX_COMMITS = 10_000;
@@ -95,6 +115,9 @@ export const HISTORY_REMEDIATION_ZH =
 
 export const HISTORY_MESSAGE_ZH =
   "Gitleaks 在 git 历史中发现了凭据；所有输出中该值都已脱敏。";
+
+export const TRUFFLEHOG_HISTORY_MESSAGE_ZH =
+  "TruffleHog 在 git 历史中发现了凭据；所有输出中该值都已脱敏。";
 
 /** Appended to the remediation of a current finding that is also in the history. */
 export const HISTORY_ROTATE_NOTE =
@@ -524,6 +547,8 @@ function historyEvidence(entry: HistoryReportEntry, file: string, secret: string
 
 /** One history result; `identity` (the secret) is in memory only. */
 interface ParsedResult {
+  /** The tool that reported it. */
+  engine: "gitleaks" | "trufflehog";
   rule: string;
   description: string;
   file: string;
@@ -548,6 +573,11 @@ export interface HistoryCandidate {
    * when the report did not carry the value.
    */
   matchKey?: string;
+  /**
+   * `<file>\0<sha256 of the secret>`: in memory only, to recognise the same
+   * secret among current results of any engine whose value is known.
+   */
+  valueKey?: string;
   history: { commit: string; date: string; occurrences: number };
   /** The file in the working tree still contains the value. */
   presentInWorkingTree: boolean;
@@ -563,11 +593,21 @@ export interface HistoryScanResult {
   commits: number;
   /** Commits Gitleaks was asked to scan (`--max-count`). */
   maxCommits: number;
-  /** Results in the Gitleaks report (before deduplication). */
+  /** Results in the Gitleaks report and the TruffleHog output (before deduplication). */
   results: number;
   candidates: HistoryCandidate[];
   warnings: string[];
   timedOut: boolean;
+  /** What each tool of the history scan did (absent on early failures). */
+  tools?: HistoryToolOutcome[];
+}
+
+/** One tool's part of the history scan. */
+export interface HistoryToolOutcome {
+  name: "gitleaks" | "trufflehog";
+  status: "ok" | "partial" | "failed" | "skipped";
+  detail: string;
+  results: number;
 }
 
 /**
@@ -642,6 +682,12 @@ export async function historyCandidatesFromReport(
     commitOrder?: readonly string[];
     maxResults?: number;
     deadline?: number;
+    /**
+     * Results of TruffleHog's git mode over the same copy (`parseTrufflehogOutput`
+     * with source "git"); deduplicated with the Gitleaks results by value.
+     */
+    trufflehogRecords?: readonly TrufflehogRecord[];
+    trufflehogVersion?: string;
   },
 ): Promise<{
   candidates: HistoryCandidate[];
@@ -690,6 +736,7 @@ export async function historyCandidatesFromReport(
     const identity = secretOf(entry);
     if (identity === undefined) withoutValue += 1;
     parsed.push({
+      engine: "gitleaks",
       rule,
       description:
         typeof entry.Description === "string" && entry.Description
@@ -711,14 +758,62 @@ export async function historyCandidatesFromReport(
       `history: ${withoutValue} Gitleaks result(s) carried no value; they are not deduplicated`,
     );
   }
+  const trufflehogRecords = options.trufflehogRecords ?? [];
+  trufflehogRecords.forEach((record, position) => {
+    const commit = (record.commit ?? "").toLowerCase();
+    if (!COMMIT_ID.test(commit)) {
+      warnings.add("trufflehog history result without a valid commit id was dropped");
+      return;
+    }
+    const repoPath = safeRepoPath(record.file);
+    if (!repoPath) {
+      warnings.add("trufflehog history result with an unusable file path was dropped");
+      return;
+    }
+    if (options.prefix && !repoPath.startsWith(options.prefix)) return;
+    const file = repoPath.slice(options.prefix.length);
+    if (!file) return;
+    const startLine = record.line ?? 1;
+    const span = record.secret ? (record.secret.match(/\n/g) ?? []).length : 0;
+    const label = record.detector.replace(/[^A-Za-z0-9 ._-]+/g, "").trim().slice(0, 64) || "unknown detector";
+    parsed.push({
+      engine: "trufflehog",
+      rule: trufflehogRuleSlug(record.detector),
+      description: `TruffleHog detected a ${label} credential`,
+      file,
+      commit,
+      date: normalizedDate(record.timestamp),
+      startLine,
+      endLine: startLine + span,
+      // TruffleHog's output carries no masked context line: a fixed text.
+      evidence: "[redacted secret]",
+      ...(record.secret !== undefined ? { identity: record.secret } : {}),
+      placeholder: record.secret !== undefined && isTrufflehogPlaceholder(record.secret),
+      // After every Gitleaks result: positions only order results of one tool.
+      index: entries.length + position,
+    });
+  });
 
   // Deduplicate by (rule, file, secret).
   interface Group {
     first: ParsedResult;
     occurrences: number;
     hash?: string;
+    /** Earliest commit of any tool's result folded in (when not `first`'s). */
+    earliest: ParsedResult;
+    engines: Set<"gitleaks" | "trufflehog">;
   }
   const groups = new Map<string, Group>();
+  // `<file>\0<hash>` -> the first group of that value (any rule, any tool).
+  const byValue = new Map<string, Group>();
+  // Between two tools: by commit order, then date (report positions of two
+  // tools cannot be compared).
+  const earlierCommit = (a: ParsedResult, b: ParsedResult): boolean => {
+    const left = order.get(a.commit);
+    const right = order.get(b.commit);
+    if (left !== undefined && right !== undefined) return left > right;
+    return Boolean(a.date && b.date && a.date < b.date);
+  };
   const earlier = (a: ParsedResult, b: ParsedResult): boolean => {
     if (a.commit !== b.commit) {
       const left = order.get(a.commit);
@@ -731,25 +826,50 @@ export async function historyCandidatesFromReport(
     }
     return a.startLine < b.startLine;
   };
+  const earlierAny = (a: ParsedResult, b: ParsedResult): boolean =>
+    a.engine === b.engine ? earlier(a, b) : a.commit !== b.commit && earlierCommit(a, b);
   for (const result of parsed) {
     const hash = result.identity !== undefined ? secretHash(result.identity) : undefined;
+    // A TruffleHog result joins any group of the same value in the same file
+    // (a Gitleaks one first): the two tools name their rules differently.
+    const sameValue =
+      result.engine === "trufflehog" && hash ? byValue.get(`${result.file}\0${hash}`) : undefined;
+    if (sameValue) {
+      sameValue.occurrences += 1;
+      sameValue.engines.add(result.engine);
+      if (earlierAny(result, sameValue.earliest)) sameValue.earliest = result;
+      continue;
+    }
     const key = hash
-      ? `${result.rule}\0${result.file}\0${hash}`
-      : `${result.rule}\0${result.file}\0@${result.commit}:${result.startLine}`;
+      ? `${result.engine}\0${result.rule}\0${result.file}\0${hash}`
+      : `${result.engine}\0${result.rule}\0${result.file}\0@${result.commit}:${result.startLine}`;
     const group = groups.get(key);
     if (!group) {
-      groups.set(key, { first: result, occurrences: 1, ...(hash ? { hash } : {}) });
+      const created: Group = {
+        first: result,
+        earliest: result,
+        occurrences: 1,
+        engines: new Set([result.engine]),
+        ...(hash ? { hash } : {}),
+      };
+      groups.set(key, created);
+      if (hash && !byValue.has(`${result.file}\0${hash}`)) byValue.set(`${result.file}\0${hash}`, created);
       continue;
     }
     group.occurrences += 1;
     if (earlier(result, group.first)) group.first = result;
+    if (earlierAny(result, group.earliest)) group.earliest = result;
   }
 
   const workingCache = new Map<string, string | undefined>();
   const work: Array<() => Promise<HistoryCandidate>> = [];
   for (const group of groups.values()) {
     const first = group.first;
-    const ruleId = `gitleaks-${first.rule}`;
+    const earliest = group.earliest;
+    const fromTrufflehog = first.engine === "trufflehog";
+    const ruleId = `${fromTrufflehog ? "trufflehog" : "gitleaks"}-${first.rule}`;
+    const engine = fromTrufflehog ? TRUFFLEHOG_HISTORY_ENGINE : HISTORY_ENGINE;
+    const toolName = fromTrufflehog ? "TruffleHog" : "Gitleaks";
     let workingLines: number[] = [];
     if (first.identity !== undefined) {
       if (!workingCache.has(first.file)) {
@@ -763,29 +883,33 @@ export async function historyCandidatesFromReport(
     }
     const presentInWorkingTree = workingLines.length > 0;
     const occurrencesText = group.occurrences > 1 ? `, in ${group.occurrences} results` : "";
+    const both = group.engines.size > 1;
     const finding = createFinding({
       ruleId,
-      title: `Gitleaks (git history): ${first.description}`,
+      title: `${toolName} (git history): ${first.description}`,
       category: "secrets",
       severity: "high",
-      confidence: gitleaksRuleConfidence(first.rule),
+      confidence: fromTrufflehog ? "medium" : gitleaksRuleConfidence(first.rule),
       cwe: "CWE-798",
       owasp: "A07:2021",
       file: first.file,
       startLine: first.startLine,
       endLine: first.endLine,
       evidence: first.evidence,
-      message: `A credential was found in the git history by Gitleaks (added in commit ${shortCommit(first.commit)}${first.date ? ` on ${first.date.slice(0, 10)}` : ""}${occurrencesText}); the value is redacted in every output.`,
+      message: `A credential was found in the git history by ${both ? "Gitleaks and TruffleHog" : toolName} (added in commit ${shortCommit(earliest.commit)}${earliest.date ? ` on ${earliest.date.slice(0, 10)}` : ""}${occurrencesText}); the value is redacted in every output.`,
       remediation: HISTORY_REMEDIATION,
       references: ["CWE-798", "OWASP A07:2021"],
       provenance: {
-        engine: HISTORY_ENGINE,
+        engine,
         rule: first.rule,
-        ...(options.version ? { version: options.version } : {}),
+        ...((fromTrufflehog ? options.trufflehogVersion : options.version)
+          ? { version: (fromTrufflehog ? options.trufflehogVersion : options.version) as string }
+          : {}),
+        ...(both ? { engines: [HISTORY_ENGINE, TRUFFLEHOG_HISTORY_ENGINE] } : {}),
       },
       history: {
-        commit: first.commit,
-        date: first.date,
+        commit: earliest.commit,
+        date: earliest.date,
         stillPresent: presentInWorkingTree,
         occurrences: group.occurrences,
       },
@@ -803,8 +927,8 @@ export async function historyCandidatesFromReport(
         finding: placeholder
           ? lowerConfidence(withFingerprint, ADJUSTMENT_PLACEHOLDER, "low")
           : withFingerprint,
-        ...(hash ? { matchKey: `${ruleId}\0${first.file}\0${hash}` } : {}),
-        history: { commit: first.commit, date: first.date, occurrences: group.occurrences },
+        ...(hash ? { matchKey: `${ruleId}\0${first.file}\0${hash}`, valueKey: `${first.file}\0${hash}` } : {}),
+        history: { commit: earliest.commit, date: earliest.date, occurrences: group.occurrences },
         presentInWorkingTree,
         workingLines,
       };
@@ -832,7 +956,7 @@ export async function historyCandidatesFromReport(
   return {
     candidates,
     warnings: [...warnings],
-    results: allEntries.length,
+    results: allEntries.length + trufflehogRecords.length,
     truncated,
     outOfTime,
   };
@@ -845,8 +969,11 @@ export interface HistoryScanOptions {
   /** Canonical audit root. */
   root: string;
   target: HistoryTarget;
-  toolPath: string;
+  /** Gitleaks; when absent only TruffleHog scans the history. */
+  toolPath?: string;
   version?: string;
+  /** TruffleHog, when installed and selected: scans the same copy. */
+  trufflehog?: { toolPath: string; version?: string };
   range: string | null;
   untrusted: boolean;
   maxCommits?: number;
@@ -867,6 +994,290 @@ function controlFileInRoot(root: string, name: string): string | undefined {
 
 /** A Gitleaks log line at error level (its git failed, for example). */
 const GITLEAKS_ERROR_LINE = /(?:^|\s)(?:ERR|FTL)\s|level=(?:error|fatal)/m;
+
+/** What one tool of the history scan produced (secrets in memory only). */
+interface ToolPart {
+  name: "gitleaks" | "trufflehog";
+  status: "ok" | "partial" | "failed" | "skipped";
+  detail: string;
+  /** Gitleaks: the parsed report. */
+  document?: unknown;
+  /** TruffleHog: its results. */
+  records: TrufflehogRecord[];
+  results: number;
+  partialReasons: string[];
+  /**
+   * Gaps of this tool alone that another tool of the scan covers (refs
+   * TruffleHog's clone lacks, when Gitleaks scanned the copy).
+   */
+  coveredReasons?: string[];
+  warnings: string[];
+  timedOut: boolean;
+}
+
+function toolOutcome(part: ToolPart): HistoryToolOutcome {
+  return {
+    name: part.name,
+    status: part.status,
+    detail: part.detail || (part.status === "ok" ? `${part.results} result(s)` : part.status),
+    results: part.results,
+  };
+}
+
+/** `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` for a list. */
+function gitConfigEnv(config: ReadonlyArray<readonly [string, string]>): Record<string, string> {
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(config.length) };
+  config.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
+interface CopyContext {
+  tmp: string;
+  mirror: string;
+  maxCommits: number;
+  timeoutMs: number;
+  cleanup: CleanupHandle;
+}
+
+async function runGitleaksOnCopy(
+  options: HistoryScanOptions,
+  toolPath: string,
+  context: CopyContext & {
+    ignoreDir: string;
+    reportPath: string;
+    revs: string[];
+    configEnv: Record<string, string>;
+  },
+): Promise<ToolPart> {
+  const part: ToolPart = {
+    name: "gitleaks",
+    status: "ok",
+    detail: "",
+    records: [],
+    results: 0,
+    partialReasons: [],
+    warnings: [],
+    timedOut: false,
+  };
+  const { reportPath } = context;
+  // Without --redact: the report stays in the private directory and is
+  // deleted as soon as it has been read.
+  const logOpts = ["--full-history", `--max-count=${context.maxCommits}`, ...context.revs].join(" ");
+  const args = [
+    "git",
+    context.mirror,
+    "--log-opts",
+    logOpts,
+    "--report-format",
+    "json",
+    "--report-path",
+    reportPath,
+    "--no-banner",
+    "--no-color",
+    "--exit-code",
+    "0",
+    // No .gitleaksignore of the working directory or the copy.
+    "--gitleaks-ignore-path",
+    context.ignoreDir,
+  ];
+  if (options.untrusted) {
+    // Nothing of the audited repository may lower the result: no
+    // `gitleaks:allow` comments, no configuration of its own (Gitleaks then
+    // uses its default rules; the copy has no working tree to hold one).
+    args.push("--ignore-gitleaks-allow");
+  } else {
+    // The project's own Gitleaks configuration applies to its history as
+    // it does to the working tree.
+    const config = controlFileInRoot(options.root, ".gitleaks.toml");
+    if (config) args.push("--config", config);
+    const ignore = controlFileInRoot(options.root, ".gitleaksignore");
+    if (ignore) {
+      const index = args.indexOf("--gitleaks-ignore-path");
+      args[index + 1] = ignore;
+    }
+  }
+  const run = await runTool(toolPath, args, {
+    cwd: context.tmp,
+    timeoutMs: context.timeoutMs,
+    env: { ...historyGitEnv(options.pathEnv), ...context.configEnv },
+    onSpawn: context.cleanup.track,
+  });
+  part.timedOut = run.timedOut;
+
+  let reportRead = false;
+  let reportTooLarge = false;
+  try {
+    if (fs.statSync(reportPath).size > MAX_REPORT_BYTES) {
+      reportTooLarge = true;
+      part.warnings.push(
+        `gitleaks history report is larger than ${MAX_REPORT_BYTES / (1024 * 1024)} MB and was not read`,
+      );
+    } else {
+      const text = fs.readFileSync(reportPath, "utf8");
+      fs.rmSync(reportPath, { force: true });
+      try {
+        part.document = JSON.parse(text);
+        reportRead = true;
+      } catch {
+        // The parser's message can quote the report, which holds secrets.
+        part.warnings.push("gitleaks history report could not be parsed");
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      part.warnings.push("gitleaks history report could not be read");
+    }
+  } finally {
+    fs.rmSync(reportPath, { force: true });
+  }
+  if (Array.isArray(part.document)) part.results = part.document.length;
+  if (!run.timedOut && run.exitCode !== 0) {
+    return { ...part, document: undefined, status: "failed", detail: `gitleaks exited with code ${run.exitCode}` };
+  }
+  // With `--exit-code 0` Gitleaks exits 0 also when its `git log` failed;
+  // it says so on an error-level log line (never quoted: it could hold
+  // anything git printed).
+  if (!run.timedOut && GITLEAKS_ERROR_LINE.test(`${run.stdout}\n${run.stderr}`)) {
+    return {
+      ...part,
+      document: undefined,
+      status: "failed",
+      detail: "gitleaks reported an error (its git log of the copy failed)",
+    };
+  }
+  if (reportTooLarge) part.partialReasons.push("the Gitleaks report was too large to read");
+  if (run.timedOut) {
+    part.partialReasons.push(
+      `timed out after ${Math.round((options.timeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS) / 1000)} s${reportRead ? "" : "; no results"}`,
+    );
+  }
+  if (part.partialReasons.length > 0) {
+    part.status = "partial";
+    part.detail = part.partialReasons.join("; ");
+  }
+  return part;
+}
+
+/**
+ * TruffleHog's range options for a resolved range (commit ids): every ref
+ * for null, `--branch=<id>` for one commit, `--since-commit=<a> --branch=<b>`
+ * for `a..b`. Undefined for a symmetric range (`a...b`), which TruffleHog
+ * cannot express.
+ */
+export function trufflehogRangeArgs(resolvedRange: string | null): string[] | undefined {
+  if (resolvedRange === null) return [];
+  if (resolvedRange.includes("...")) return undefined;
+  const at = resolvedRange.indexOf("..");
+  if (at < 0) return [`--branch=${resolvedRange}`];
+  const from = resolvedRange.slice(0, at);
+  const to = resolvedRange.slice(at + 2);
+  if (!to) return undefined;
+  return [...(from ? [`--since-commit=${from}`] : []), `--branch=${to}`];
+}
+
+/** A TruffleHog log line at error level (its git failed, for example). */
+const TRUFFLEHOG_ERROR_LINE = /(?:^|\t)(?:error|fatal|ERROR|FATAL)\t|"level"\s*:\s*"(?:error|fatal)"/m;
+
+/**
+ * The git configuration of TruffleHog's own git: the hardening of the
+ * Gitleaks run, except that the file transport is allowed (TruffleHog clones
+ * the local copy it is given before it reads it; that copy is ours).
+ */
+const TRUFFLEHOG_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
+  ...GITLEAKS_GIT_CONFIG.filter(([key]) => key !== "protocol.file.allow"),
+  ["protocol.file.allow", "always"],
+];
+
+async function runTrufflehogOnCopy(
+  options: HistoryScanOptions,
+  toolPath: string,
+  context: CopyContext & { otherRefKinds: string[] },
+): Promise<ToolPart> {
+  const part: ToolPart = {
+    name: "trufflehog",
+    status: "ok",
+    detail: "",
+    records: [],
+    results: 0,
+    partialReasons: [],
+    warnings: [],
+    timedOut: false,
+  };
+  const range = trufflehogRangeArgs(options.target.resolvedRange);
+  if (range === undefined) {
+    part.status = "skipped";
+    part.detail = "TruffleHog cannot scan a symmetric range (<ref>...<ref>); only Gitleaks scanned it";
+    part.warnings.push(`history: ${part.detail}`);
+    return part;
+  }
+  let ignoreTagsOff = false;
+  if (options.untrusted) {
+    ignoreTagsOff = await trufflehogSupportsNoIgnoreTag(toolPath);
+    if (!ignoreTagsOff) {
+      part.partialReasons.push("TruffleHog honoured trufflehog:ignore comments (this version has no --no-ignore-tag)");
+    }
+  }
+  // TruffleHog's own clone of the copy goes into a private directory inside
+  // the scan's temporary directory (removed with it).
+  const ownTmp = path.join(context.tmp, "trufflehog-tmp");
+  fs.mkdirSync(ownTmp, { mode: 0o700 });
+  const args = [
+    "git",
+    `file://${context.mirror}`,
+    "--json",
+    "--no-update",
+    "--no-verification",
+    ...range,
+    `--max-depth=${context.maxCommits}`,
+    ...(ignoreTagsOff ? ["--no-ignore-tag"] : []),
+  ];
+  const run = await runTool(toolPath, args, {
+    cwd: context.tmp,
+    timeoutMs: context.timeoutMs,
+    maxOutputBytes: MAX_TRUFFLEHOG_OUTPUT_BYTES,
+    env: { ...historyGitEnv(options.pathEnv), ...gitConfigEnv(TRUFFLEHOG_GIT_CONFIG), TMPDIR: ownTmp },
+    onSpawn: context.cleanup.track,
+  });
+  part.timedOut = run.timedOut;
+  if (!run.timedOut && run.exitCode !== 0) {
+    return { ...part, status: "failed", detail: `trufflehog exited with code ${run.exitCode}` };
+  }
+  // Output stays in memory; neither stream is ever quoted.
+  const parsed = parseTrufflehogOutput(run.stdout, "git");
+  part.records = parsed.records;
+  part.results = parsed.results;
+  if (parsed.malformed > 0) {
+    part.warnings.push(`history: ${parsed.malformed} TruffleHog output line(s) could not be read and were skipped`);
+  }
+  if (parsed.truncated) part.partialReasons.push(`only the first ${parsed.records.length} of ${parsed.results} TruffleHog results were read`);
+  if (run.truncated) part.partialReasons.push("the TruffleHog output size limit was reached");
+  if (context.otherRefKinds.length > 0) {
+    const kinds = context.otherRefKinds.join(", ");
+    (options.toolPath ? (part.coveredReasons ??= []) : part.partialReasons).push(
+      `TruffleHog scanned branches and tags only; commits reachable only from ${kinds} were not scanned by it${options.toolPath ? " (Gitleaks scanned them)" : ""}`,
+    );
+    part.warnings.push(
+      `history: the repository has refs other than branches and tags (${kinds}); TruffleHog does not scan commits reachable only from them${options.toolPath ? ", Gitleaks does" : "; install gitleaks for a complete history scan"}`,
+    );
+  }
+  if (!run.timedOut && TRUFFLEHOG_ERROR_LINE.test(run.stderr)) {
+    part.partialReasons.push("TruffleHog reported an error while scanning the copy; some commits may be missing");
+  }
+  if (run.timedOut) {
+    part.partialReasons.push(
+      `TruffleHog timed out after ${Math.round((options.timeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS) / 1000)} s`,
+    );
+  }
+  const ownGaps = [...part.partialReasons, ...(part.coveredReasons ?? [])];
+  if (ownGaps.length > 0) {
+    part.status = "partial";
+    part.detail = ownGaps.join("; ");
+  }
+  return part;
+}
 
 /**
  * Scan the git history of `options.target` with Gitleaks in an isolated
@@ -976,6 +1387,26 @@ async function scanHistory(options: HistoryScanOptions): Promise<HistoryScanResu
     }
     fs.rmSync(path.join(mirror, "info", "grafts"), { force: true });
 
+    // TruffleHog scans its own clone of the copy, which carries branches and
+    // tags only: commits reachable only from other refs (pull requests,
+    // notes, stash, custom refs) are scanned by Gitleaks alone.
+    let otherRefKinds: string[] = [];
+    if (options.trufflehog) {
+      const refs = await runHistoryGit(
+        ["-C", mirror, "for-each-ref", "--format=%(refname)"],
+        { ...gitOptions, timeoutMs: remaining(), maxOutputBytes: 16 * 1024 * 1024 },
+      );
+      const kinds = new Set<string>();
+      for (const ref of refs.stdout.split("\n")) {
+        if (!ref.startsWith("refs/") || ref.startsWith("refs/heads/") || ref.startsWith("refs/tags/")) continue;
+        const parts = ref.split("/");
+        kinds.add(parts.length > 2 ? `${parts[0]}/${parts[1]}/*` : ref);
+        if (kinds.size >= 20) break;
+      }
+      if (refs.exitCode !== 0) kinds.add("(refs could not be listed)");
+      otherRefKinds = [...kinds].sort();
+    }
+
     // 3. The commits of the range must be in the copy: a pseudo-ref or a ref
     // outside refs/ resolves in the audited repository to a commit the clone
     // does not have.
@@ -1021,114 +1452,81 @@ async function scanHistory(options: HistoryScanOptions): Promise<HistoryScanResu
       .map((line) => line.trim())
       .filter((line) => COMMIT_ID.test(line));
 
-    // 5. Gitleaks on the copy, without --redact: the report stays in the
-    // private directory and is deleted as soon as it has been read.
-    const logOpts = ["--full-history", `--max-count=${maxCommits}`, ...revs].join(" ");
-    const args = [
-      "git",
-      mirror,
-      "--log-opts",
-      logOpts,
-      "--report-format",
-      "json",
-      "--report-path",
-      reportPath,
-      "--no-banner",
-      "--no-color",
-      "--exit-code",
-      "0",
-      // No .gitleaksignore of the working directory or the copy.
-      "--gitleaks-ignore-path",
-      ignoreDir,
-    ];
-    if (options.untrusted) {
-      // Nothing of the audited repository may lower the result: no
-      // `gitleaks:allow` comments, no configuration of its own (Gitleaks then
-      // uses its default rules; the copy has no working tree to hold one).
-      args.push("--ignore-gitleaks-allow");
-    } else {
-      // The project's own Gitleaks configuration applies to its history as
-      // it does to the working tree.
-      const config = controlFileInRoot(options.root, ".gitleaks.toml");
-      if (config) args.push("--config", config);
-      const ignore = controlFileInRoot(options.root, ".gitleaksignore");
-      if (ignore) {
-        const index = args.indexOf("--gitleaks-ignore-path");
-        args[index + 1] = ignore;
-      }
-    }
-    const configEnv: Record<string, string> = {
-      GIT_CONFIG_COUNT: String(GITLEAKS_GIT_CONFIG.length),
-    };
-    GITLEAKS_GIT_CONFIG.forEach(([key, value], index) => {
-      configEnv[`GIT_CONFIG_KEY_${index}`] = key;
-      configEnv[`GIT_CONFIG_VALUE_${index}`] = value;
-    });
-    // Gitleaks gets the budget less a reserve for reading its report and
-    // fingerprinting, so that a slow Gitleaks still leaves time for those.
+    // 5. Gitleaks and TruffleHog on the copy, side by side. Each gets the
+    // budget less a reserve for reading results and fingerprinting.
     const reserveMs = Math.min(10_000, Math.floor(timeoutMs / 10));
-    const run = await runTool(options.toolPath, args, {
-      cwd: tmp,
-      timeoutMs: Math.max(1, remaining() - reserveMs),
-      env: { ...historyGitEnv(options.pathEnv), ...configEnv },
-      onSpawn: cleanup.track,
-    });
-
-    let document: unknown = [];
-    let reportRead = false;
-    let reportTooLarge = false;
-    try {
-      if (fs.statSync(reportPath).size > MAX_REPORT_BYTES) {
-        reportTooLarge = true;
-        warnings.push(
-          `gitleaks history report is larger than ${MAX_REPORT_BYTES / (1024 * 1024)} MB and was not read`,
-        );
-      } else {
-        const text = fs.readFileSync(reportPath, "utf8");
-        fs.rmSync(reportPath, { force: true });
-        try {
-          document = JSON.parse(text);
-          reportRead = true;
-        } catch {
-          // The parser's message can quote the report, which holds secrets.
-          warnings.push("gitleaks history report could not be parsed");
-        }
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        warnings.push("gitleaks history report could not be read");
-      }
-    } finally {
-      fs.rmSync(reportPath, { force: true });
+    const configEnv = gitConfigEnv(GITLEAKS_GIT_CONFIG);
+    const [gitleaksPart, trufflehogPart] = await Promise.all([
+      options.toolPath
+        ? runGitleaksOnCopy(options, options.toolPath, {
+            tmp,
+            mirror,
+            ignoreDir,
+            reportPath,
+            revs,
+            maxCommits,
+            configEnv,
+            timeoutMs: Math.max(1, remaining() - reserveMs),
+            cleanup,
+          })
+        : Promise.resolve(undefined),
+      options.trufflehog
+        ? runTrufflehogOnCopy(options, options.trufflehog.toolPath, {
+            tmp,
+            mirror,
+            otherRefKinds,
+            maxCommits,
+            timeoutMs: Math.max(1, remaining() - reserveMs),
+            cleanup,
+          })
+        : Promise.resolve(undefined),
+    ]);
+    const parts = [gitleaksPart, trufflehogPart].filter(
+      (part): part is ToolPart => part !== undefined,
+    );
+    for (const part of parts) for (const warning of part.warnings) warnings.push(warning);
+    const ran = parts.filter((part) => part.status !== "skipped");
+    if (ran.length === 0) {
+      return failed(parts.map((part) => part.detail).join("; ") || "no history scanner ran", {
+        commits,
+        tools: parts.map(toolOutcome),
+      });
     }
-    if (!run.timedOut && run.exitCode !== 0) {
-      return failed(`gitleaks exited with code ${run.exitCode}`, { commits });
-    }
-    // With `--exit-code 0` Gitleaks exits 0 also when its `git log` failed;
-    // it says so on an error-level log line (never quoted: it could hold
-    // anything git printed).
-    if (!run.timedOut && GITLEAKS_ERROR_LINE.test(`${run.stdout}\n${run.stderr}`)) {
-      return failed("gitleaks reported an error (its git log of the copy failed)", { commits });
+    if (ran.length > 0 && ran.every((part) => part.status === "failed")) {
+      return failed(ran.map((part) => part.detail).join("; "), {
+        commits,
+        tools: parts.map(toolOutcome),
+      });
     }
 
     // 6. Deduplicate (in memory), within the same time budget.
-    const parsed = await historyCandidatesFromReport(document, {
-      prefix: options.target.prefix,
-      version: options.version,
-      commitOrder,
-      deadline,
-      readWorkingFile: (file) => {
-        try {
-          const resolved = resolveInside(options.root, file);
-          const stat = fs.statSync(resolved);
-          if (!stat.isFile() || stat.size > MAX_WORKING_FILE_BYTES) return undefined;
-          return fs.readFileSync(resolved, "utf8");
-        } catch {
-          return undefined;
-        }
+    const parsed = await historyCandidatesFromReport(
+      gitleaksPart && gitleaksPart.status !== "failed" ? gitleaksPart.document : [],
+      {
+        prefix: options.target.prefix,
+        version: options.version,
+        commitOrder,
+        deadline,
+        ...(trufflehogPart && trufflehogPart.status !== "failed"
+          ? { trufflehogRecords: trufflehogPart.records }
+          : {}),
+        ...(options.trufflehog?.version ? { trufflehogVersion: options.trufflehog.version } : {}),
+        readWorkingFile: (file) => {
+          try {
+            const resolved = resolveInside(options.root, file);
+            const stat = fs.statSync(resolved);
+            if (!stat.isFile() || stat.size > MAX_WORKING_FILE_BYTES) return undefined;
+            return fs.readFileSync(resolved, "utf8");
+          } catch {
+            return undefined;
+          }
+        },
       },
-    });
-    document = undefined;
+    );
+    for (const part of parts) {
+      part.document = undefined;
+      part.records = [];
+    }
     for (const warning of parsed.warnings) warnings.push(warning);
 
     const partialReasons: string[] = [];
@@ -1147,24 +1545,26 @@ async function scanHistory(options: HistoryScanOptions): Promise<HistoryScanResu
     if (parsed.outOfTime) {
       partialReasons.push("the time limit was reached while fingerprinting; some secrets are not reported");
     }
-    if (reportTooLarge) partialReasons.push("the Gitleaks report was too large to read");
-    if (run.timedOut) {
-      partialReasons.push(
-        `timed out after ${Math.round(timeoutMs / 1000)} s${reportRead ? "" : "; no results"}`,
-      );
+    for (const part of parts) for (const reason of part.partialReasons) partialReasons.push(reason);
+    // A gap of TruffleHog's that Gitleaks was to cover counts when Gitleaks failed.
+    const gitleaksCovered = gitleaksPart !== undefined && gitleaksPart.status !== "failed";
+    if (!gitleaksCovered) {
+      for (const part of parts) for (const reason of part.coveredReasons ?? []) partialReasons.push(reason);
     }
+    for (const part of parts) if (part.status === "failed") partialReasons.push(part.detail);
     const scanned = Math.min(commits, maxCommits);
     return {
       ...base,
       commits,
       results: parsed.results,
       candidates: parsed.candidates,
-      timedOut: run.timedOut,
+      timedOut: parts.some((part) => part.timedOut),
       status: partialReasons.length > 0 ? "partial" : "ok",
       detail:
         partialReasons.length > 0
           ? partialReasons.join("; ")
-          : `${scanned} commit(s) scanned, ${parsed.results} result(s), ${parsed.candidates.length} distinct secret(s)`,
+          : `${scanned} commit(s) scanned${parts.length > 1 ? " by Gitleaks and TruffleHog" : parts[0]?.name === "trufflehog" ? " by TruffleHog" : ""}, ${parsed.results} result(s), ${parsed.candidates.length} distinct secret(s)`,
+      tools: parts.map(toolOutcome),
     };
   } finally {
     cleanup.release();

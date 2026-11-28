@@ -8,3 +8,4 @@ export * from "./merge.js";
 export * from "./gitleaksHistory.js";
 export * from "./trivy.js";
 export * from "./cleanup.js";
+export * from "./trufflehog.js";

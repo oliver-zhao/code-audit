@@ -18,7 +18,9 @@ import { countPathContexts } from "./pathContext.js";
 import { redactText } from "./redact.js";
 import {
   HISTORY_ENGINE,
+  isHistoryEngine,
   HISTORY_MESSAGE_ZH,
+  TRUFFLEHOG_HISTORY_MESSAGE_ZH,
   HISTORY_REMEDIATION_ZH,
   HISTORY_ROTATE_NOTE,
   HISTORY_ROTATE_NOTE_ZH,
@@ -111,6 +113,10 @@ const EN = {
   historyFinding:
     "**Git history**: added in commit `{commit}`{date} · {occurrences} · still in the working tree: {present}. Rotate the credential: deleting the file or rewriting the history is not enough.",
   historyOn: " on {date}",
+  secretVerified:
+    "**Secret verification**: verified live by TruffleHog (the provider accepted the credential). Revoke it now.",
+  secretUnverified:
+    "**Secret verification**: checked by TruffleHog, not confirmed live (it may still be valid elsewhere).",
   historyOccurrencesOne: "1 result",
   historyOccurrences: "{n} results",
   scopeChanged: "files changed since {ref} ({n} files)",
@@ -405,6 +411,8 @@ const ZH: Labels = {
   historyFinding:
     "**Git 历史**：首次加入于提交 `{commit}`{date} · {occurrences} · 当前工作区仍存在：{present}。必须轮换该凭据：仅删除文件或改写历史并不够。",
   historyOn: "（{date}）",
+  secretVerified: "**密钥验证**：TruffleHog 已向服务方验证该凭据有效。请立即吊销。",
+  secretUnverified: "**密钥验证**：TruffleHog 已验证，未确认有效（它可能在别处仍然有效）。",
   historyOccurrencesOne: "1 条结果",
   historyOccurrences: "{n} 条结果",
   scopeChanged: "自 {ref} 以来变更的文件（{n} 个）",
@@ -2681,7 +2689,7 @@ export function renderMarkdown(input: ReportContext): string {
   ): { title: string; message: string; remediation: string } => {
     const text = baseRuleText(finding);
     // A current finding that is also in the git history: rotate.
-    if (!finding.history || finding.provenance.engine === HISTORY_ENGINE) return text;
+    if (!finding.history || isHistoryEngine(finding.provenance.engine)) return text;
     const plain = text.remediation.replace(` ${HISTORY_ROTATE_NOTE}`, "").replace(HISTORY_ROTATE_NOTE, "");
     const note = context.lang === "zh" ? HISTORY_ROTATE_NOTE_ZH : HISTORY_ROTATE_NOTE;
     return { ...text, remediation: `${plain}${plain ? " " : ""}${note}` };
@@ -2692,10 +2700,13 @@ export function renderMarkdown(input: ReportContext): string {
     const rule = ruleById.get(finding.ruleId);
     if (rule) return localizeRule(rule, context.lang);
     // A secret that only the history scan reported.
-    if (context.lang === "zh" && finding.provenance.engine === HISTORY_ENGINE) {
+    if (context.lang === "zh" && isHistoryEngine(finding.provenance.engine)) {
       return {
-        title: "Gitleaks（git 历史）：历史提交中的凭据",
-        message: HISTORY_MESSAGE_ZH,
+        title:
+          finding.provenance.engine === HISTORY_ENGINE
+            ? "Gitleaks（git 历史）：历史提交中的凭据"
+            : "TruffleHog（git 历史）：历史提交中的凭据",
+        message: finding.provenance.engine === HISTORY_ENGINE ? HISTORY_MESSAGE_ZH : TRUFFLEHOG_HISTORY_MESSAGE_ZH,
         remediation: HISTORY_REMEDIATION_ZH,
       };
     }
@@ -3164,6 +3175,9 @@ export function renderMarkdown(input: ReportContext): string {
           }),
           "",
         );
+      }
+      if (finding.secretVerification) {
+        lines.push(finding.secretVerification === "verified" ? l.secretVerified : l.secretUnverified, "");
       }
       lines.push(codeBlock(truncate(finding.evidence, 800)), "");
     }
@@ -3882,6 +3896,7 @@ export function renderSarif(input: ReportContext): string {
             },
           }
         : {}),
+      ...(finding.secretVerification ? { secretVerification: finding.secretVerification } : {}),
       countsTowardExitCode: countsTowardExitCode(finding, summary.thresholds),
       // A fix template without a suggested replacement: its description only
       // (with a replacement it is the description of `fixes`).

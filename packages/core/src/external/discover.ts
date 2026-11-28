@@ -11,6 +11,7 @@ export const EXTERNAL_TOOL_NAMES = [
   "osv-scanner",
   "gitleaks",
   "trivy",
+  "trufflehog",
 ] as const;
 
 export type ExternalToolName = (typeof EXTERNAL_TOOL_NAMES)[number];
@@ -193,6 +194,7 @@ export interface DiscoveredTools {
   "osv-scanner"?: ToolInfo;
   gitleaks?: ToolInfo;
   trivy?: ToolInfo;
+  trufflehog?: ToolInfo;
 }
 
 /** Discover every supported external tool on PATH (or the given PATH). */
