@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, describe, expect, it } from "vitest";
@@ -452,8 +453,9 @@ describe.skipIf(!gitleaks)("real gitleaks: verify-fix", () => {
 
 describe.skipIf(!opengrep)("real opengrep: verify-fix", () => {
   it("re-runs only the finding's rule over the project", async () => {
-    const root = path.join(temp, "verify-opengrep");
-    fs.mkdirSync(root, { recursive: true });
+    // Outside the repository: Opengrep honours the enclosing repository's
+    // .gitignore, which ignores the .tmp-test-* directories.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-verify-opengrep-"));
     fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return eval(user_input)\n");
     const result = await scanProject({ root, offline: true, engines: ["opengrep"], noBaseline: true, pathEnv });
     const finding = result.findings.find((candidate) => candidate.ruleId === "py-opengrep-eval");
