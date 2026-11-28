@@ -99,6 +99,9 @@ rules:
     references:
       - CWE-1104
       - OWASP A06:2021
+    fix:
+      description: 'Pin the base image to a version tag and, for reproducible builds, its digest (image:1.2.3@sha256:...).'
+      description_zh: '把基础镜像固定到版本标签，需要可复现构建时再固定摘要（image:1.2.3@sha256:...）。'
   - id: dockerfile-untagged-base-image
     title: Dockerfile base image has no tag or digest
     title_zh: Dockerfile 基础镜像未指定标签或 digest
@@ -130,6 +133,9 @@ rules:
     message_zh: ADD 在构建时下载 URL 且不校验内容，服务器被攻破或被重定向即可篡改镜像。
     remediation: Use ADD --checksum=sha256:... or download with curl, verify the SHA256 and extract in one RUN step.
     remediation_zh: 使用 ADD --checksum=sha256:...，或在同一个 RUN 中用 curl 下载、校验 SHA256 后再解压。
+    fix:
+      description: 'Download with curl or wget in a RUN step and verify a checksum (or use ADD --checksum=sha256:...).'
+      description_zh: '在 RUN 步骤中用 curl 或 wget 下载并校验哈希（或使用 ADD --checksum=sha256:...）。'
   - id: dockerfile-secret-env
     title: Dockerfile ENV or ARG holds a literal secret
     title_zh: Dockerfile 的 ENV 或 ARG 包含明文密钥
@@ -161,6 +167,12 @@ rules:
     message_zh: 所有人可写的文件允许容器内任何进程替换他人执行或信任的程序和数据。
     remediation: Give ownership to the user that needs write access (chown) and use 755 / 644, or 1777 for shared temporary directories.
     remediation_zh: 把所有权交给需要写权限的用户（chown），使用 755 / 644；共享临时目录使用 1777。
+    fix:
+      description: 'Give the files only the permissions they need (for example 755 for programs, 644 for data) and the owner with chown.'
+      description_zh: '只授予所需权限（例如程序 755、数据 644），并用 chown 设置属主。'
+      replace:
+        pattern: '(?<cmd>\bchmod\s+(?:-[a-zA-Z]+\s+){0,3})(?:0?777|a\+rwx|ugo\+rwx)(?=\s|$|;|&)'
+        with: '$<cmd>755'
   - id: dockerfile-sudo
     title: Dockerfile uses or installs sudo
     title_zh: Dockerfile 使用或安装 sudo
@@ -208,6 +220,12 @@ rules:
     message_zh: 下载不校验服务器证书，网络路径上的任何人都可以替换写入镜像的内容。
     remediation: Remove -k / --insecure / --no-check-certificate; install the needed CA certificate instead, and verify a checksum.
     remediation_zh: 删除 -k / --insecure / --no-check-certificate，改为安装所需的 CA 证书，并校验文件哈希。
+    fix:
+      description: 'Remove the option that disables certificate checks (--insecure, -k, --no-check-certificate) and install the CA the server needs.'
+      description_zh: '删除关闭证书校验的选项（--insecure、-k、--no-check-certificate），并安装服务器所需的 CA。'
+      replace:
+        pattern: '\s(?:--insecure|--no-check-certificate)(?=\s|$)'
+        with: ''
   - id: dockerfile-package-tls-disabled
     title: Dockerfile disables TLS verification of a package manager
     title_zh: Dockerfile 关闭了包管理器的 TLS 校验

@@ -228,6 +228,12 @@ rules:
     references:
       - CWE-78
       - OWASP A03:2021
+    fix:
+      description: 'Run the program without a shell (shell=False) and pass the command as a list of arguments; the suggested text alone does not convert a command string into a list.'
+      description_zh: '不经过 shell 运行（shell=False），并以参数列表传入命令；建议文本本身不会把命令字符串改成列表。'
+      replace:
+        pattern: '\bshell(?<eq>\s*=\s*)True\b'
+        with: 'shell$<eq>False'
   - id: py-subprocess-shell-api
     codeOnly: true
     title: Python subprocess with shell=True
@@ -391,6 +397,12 @@ rules:
     message_zh: autoescape=False 使所有模板变量按原始 HTML 输出；模板生成 HTML 时可造成跨站脚本。
     remediation: Keep autoescape enabled (select_autoescape for HTML templates).
     remediation_zh: 保持自动转义开启（HTML 模板使用 select_autoescape）。
+    fix:
+      description: 'Turn autoescaping on (autoescape=True, or select_autoescape() for HTML and XML templates).'
+      description_zh: '开启自动转义（autoescape=True，或对 HTML/XML 模板使用 select_autoescape()）。'
+      replace:
+        pattern: '\b(?<head>autoescape\s*=\s*)False\b'
+        with: '$<head>True'
   - id: py-jinja-autoescape-missing
     title: Jinja2 Environment without an autoescape setting
     title_zh: Jinja2 Environment 未设置自动转义
@@ -516,6 +528,12 @@ rules:
     references:
       - CWE-502
       - OWASP A08:2021
+    fix:
+      description: 'Use yaml.safe_load (or yaml.safe_load_all) and drop any Loader argument; the safe loader builds only plain data.'
+      description_zh: '改用 yaml.safe_load（或 yaml.safe_load_all），并去掉 Loader 参数；安全加载器只构造普通数据。'
+      replace:
+        pattern: '\byaml\.(?:load|unsafe_load|full_load)(?<all>_all)?\s*\((?<args>(?:[^()\n]|\([^()\n]{0,200}\)){0,300}?)(?:,\s*Loader\s*=\s*(?:yaml\.)?\w+\s*)?\)'
+        with: 'yaml.safe_load$<all>($<args>)'
   - id: py-torch-load
     codeOnly: true
     title: PyTorch torch.load without weights_only=True
@@ -532,6 +550,9 @@ rules:
     message_zh: 除非 weights_only=True（PyTorch 2.6 起才是默认值），torch.load 会反序列化检查点；需确认文件可信。
     remediation: Pass weights_only=True or load a safetensors file.
     remediation_zh: 传入 weights_only=True，或加载 safetensors 文件。
+    fix:
+      description: 'Pass weights_only=True to torch.load, or load weights in the safetensors format.'
+      description_zh: '给 torch.load 传入 weights_only=True，或改用 safetensors 格式加载权重。'
   - id: py-numpy-load-pickle
     title: NumPy load with allow_pickle=True
     title_zh: NumPy load 启用 allow_pickle
@@ -546,6 +567,12 @@ rules:
     message_zh: allow_pickle=True 使 numpy.load 反序列化对象；需确认文件可信。
     remediation: Keep allow_pickle=False and load plain arrays.
     remediation_zh: 保持 allow_pickle=False，仅加载普通数组。
+    fix:
+      description: 'Load with allow_pickle=False; store object data in a safe format instead of pickled arrays.'
+      description_zh: '使用 allow_pickle=False 加载；对象数据改用安全格式保存，不要使用 pickle 数组。'
+      replace:
+        pattern: '\b(?<head>allow_pickle\s*=\s*)True\b'
+        with: '$<head>False'
 
   # ---- Files and paths ----
   - id: py-path-traversal
@@ -635,6 +662,9 @@ rules:
     message_zh: 未设置 filter= 的 tarfile.extractall 会按归档中的成员名和链接解压（Python 3.14 之前），恶意归档可写到目标目录之外。
     remediation: Pass filter="data" (Python 3.12+) or validate member paths before extracting.
     remediation_zh: 传入 filter="data"（Python 3.12+），或在解压前校验成员路径。
+    fix:
+      description: 'Pass filter="data" to extractall (Python 3.12+, backported to 3.8+), or check every member path before extracting.'
+      description_zh: '给 extractall 传入 filter="data"（Python 3.12+，已回移到 3.8+），或在解压前逐个检查成员路径。'
   - id: py-zip-extractall
     title: zipfile extractall
     title_zh: zipfile extractall
@@ -666,6 +696,12 @@ rules:
     message_zh: mktemp 只返回文件名而不创建文件，其他本地用户可抢先创建（符号链接竞态）。该函数因此已被弃用。
     remediation: Use tempfile.mkstemp, NamedTemporaryFile or TemporaryDirectory.
     remediation_zh: 使用 tempfile.mkstemp、NamedTemporaryFile 或 TemporaryDirectory。
+    fix:
+      description: 'Create the file atomically with tempfile.mkstemp() (it returns a descriptor and a path) or use tempfile.NamedTemporaryFile.'
+      description_zh: '用 tempfile.mkstemp() 原子地创建文件（返回文件描述符和路径），或使用 tempfile.NamedTemporaryFile。'
+      replace:
+        pattern: '\btempfile\.mktemp\s*\('
+        with: 'tempfile.mkstemp('
   - id: py-chmod-777
     title: os.chmod with world-writable permissions
     title_zh: os.chmod 设置全局可写权限
@@ -680,6 +716,12 @@ rules:
     message_zh: 该权限模式允许所有本地用户写入。
     remediation: Use the least privilege mode, typically 0o600 or 0o640.
     remediation_zh: 使用最小权限，通常为 0o600 或 0o640。
+    fix:
+      description: 'Give the file only the permissions it needs (for example 0o640 for data, 0o750 for a directory); never world-writable.'
+      description_zh: '只授予所需权限（例如数据文件 0o640、目录 0o750），不要让所有用户可写。'
+      replace:
+        pattern: '(?<sep>,\s*)0o?[0-7]{2,3}[2367](?=\s*\))'
+        with: '$<sep>0o640'
 
   # ---- Outbound requests, redirects, LDAP ----
   - id: py-ssrf

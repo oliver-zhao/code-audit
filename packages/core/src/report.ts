@@ -3537,6 +3537,14 @@ export function renderMarkdown(input: ReportContext): string {
   return `${lines.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;
 }
 
+/** Longest fix verification detail shown in a report. */
+const FIX_DETAIL_MAX = 300;
+
+/** The description of a finding's fix template; SARIF stays in English. */
+function fixDescription(finding: Finding): string {
+  return finding.fix ? redactText(finding.fix.description) : "";
+}
+
 function sarifLevel(severity: Severity): "error" | "warning" | "note" {
   if (severity === "critical" || severity === "high") return "error";
   if (severity === "medium") return "warning";
@@ -3687,6 +3695,24 @@ export function renderSarif(input: ReportContext): string {
           }
         : {}),
       countsTowardExitCode: countsTowardExitCode(finding, summary.thresholds),
+      // A fix template without a suggested replacement: its description only
+      // (with a replacement it is the description of `fixes`).
+      ...(finding.fix && !finding.fix.replacements?.length
+        ? { fix: { description: fixDescription(finding) } }
+        : {}),
+      ...(finding.fixVerification
+        ? {
+            fixVerification: {
+              result: finding.fixVerification.result,
+              ...(finding.fixVerification.reason ? { reason: finding.fixVerification.reason } : {}),
+              checkedAt: finding.fixVerification.checkedAt,
+              engine: finding.fixVerification.engine,
+              detail: redactText(singleLineText(finding.fixVerification.detail, FIX_DETAIL_MAX)),
+              ...(finding.fixVerification.newFingerprint ? { newFingerprint: finding.fixVerification.newFingerprint } : {}),
+              checks: finding.fixVerification.checks,
+            },
+          }
+        : {}),
       // The review state of the result. A proof_gap or needs_review verdict
       // is open, never a suppression.
       ...(finding.review
@@ -3714,6 +3740,29 @@ export function renderSarif(input: ReportContext): string {
           }
         : {}),
     },
+    // SARIF 3.55: a proposed fix, as text replacements in the artifact of the
+    // result. Only the suggestion of the rule's fix template; never applied.
+    ...(finding.fix?.replacements?.length
+      ? {
+          fixes: [
+            {
+              description: { text: fixDescription(finding) },
+              artifactChanges: [
+                {
+                  artifactLocation: {
+                    uri: encodeURI(finding.file).replace(/#/g, "%23"),
+                    uriBaseId: "%SRCROOT%",
+                  },
+                  replacements: finding.fix.replacements.map((item) => ({
+                    deletedRegion: { startLine: item.line, startColumn: item.startColumn, endColumn: item.endColumn },
+                    insertedContent: { text: redactText(item.inserted) },
+                  })),
+                },
+              ],
+            },
+          ],
+        }
+      : {}),
     // SARIF 3.27.23: an empty array states "not suppressed"; a suppressed
     // result names where the suppression lives and the reason given for it.
     // A false_positive verdict is a suppression made outside the source: by

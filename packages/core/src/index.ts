@@ -30,3 +30,4 @@ export * from "./scan.js";
 export * from "./archive.js";
 export * from "./skill.js";
 export * from "./external/index.js";
+export * from "./fix.js";

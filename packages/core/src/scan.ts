@@ -17,10 +17,13 @@ import {
   sortFindings,
   type Confidence,
   type Finding,
+  type FindingFix,
   type Severity,
 } from "./finding.js";
 import { scanBinaryRules } from "./binaryRules.js";
-import { inventory, type InventoryResult } from "./inventory.js";
+import { inventory, MAX_TEXT_FILE_BYTES, type InventoryResult } from "./inventory.js";
+import { suggestFix } from "./fix.js";
+import { readFileNoFollow } from "./safeFs.js";
 import { SOURCE_LIKE_LANGUAGES, type Language } from "./language.js";
 import { defaultRulesDir, TOOL_NAME, TOOL_VERSION } from "./meta.js";
 import { validateAuditRoot } from "./pathJail.js";
@@ -51,7 +54,7 @@ import {
   type RuleScanResult,
   type RuleSet,
 } from "./rules.js";
-import { isCredentialFinding, redactText } from "./redact.js";
+import { isCredentialFinding, redactText, splitLines } from "./redact.js";
 import {
   prepareRunOutput,
   registerRunIndex,
@@ -662,6 +665,31 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         })
       : emptySecretScan();
 
+    // Fix templates (`fix` of a rule): the suggested replacement is computed
+    // on the physical line of the hit, read again here (only for rules with
+    // a `fix.replace`; a few files at a time are kept).
+    const fixLines = new Map<string, string[] | undefined>();
+    const hitLine = (hit: RuleHit): string | undefined => {
+      if (!hit.rule.fix?.replace) return undefined;
+      const key = hit.file.absPath;
+      if (!fixLines.has(key)) {
+        if (fixLines.size >= 16) fixLines.clear();
+        let lines: string[] | undefined;
+        try {
+          const buffer = readFileNoFollow(key, MAX_TEXT_FILE_BYTES);
+          lines = buffer === undefined ? undefined : splitLines(buffer.toString("utf8"));
+        } catch {
+          lines = undefined;
+        }
+        fixLines.set(key, lines);
+      }
+      return fixLines.get(key)?.[hit.line - 1];
+    };
+    const fixOfHit = (hit: RuleHit): { fix?: FindingFix } => {
+      if (!hit.rule.fix) return {};
+      const fix = suggestFix(hit.rule, hitLine(hit), hit.line);
+      return fix ? { fix } : {};
+    };
     const findingOfHit = (hit: RuleHit): Finding =>
       createFinding({
         ruleId: hit.rule.id,
@@ -684,6 +712,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ],
         provenance: { engine: "builtin-rules", rule: hit.rule.id, version: TOOL_VERSION },
         ...(hit.tags ?? hit.rule.tags ? { tags: hit.tags ?? hit.rule.tags } : {}),
+        ...fixOfHit(hit),
       });
 
     const ruleFindings: Finding[] = [];

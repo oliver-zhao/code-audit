@@ -354,11 +354,51 @@ in `packages/core/src/rules.ts`, by a test):
 | `remediation_zh` | string | no | Chinese remediation. |
 | `references` | list of strings | no | Links or identifiers. |
 | `tags` | list of strings (same form as `id`) | no | Classification labels, copied to the `tags` of every finding of the rule; when several rules of a `group` match one expression, the reported finding carries the union of their tags. Defined tags: `malicious-intent` — a match is evidence of hostile intent rather than a careless mistake (data exfiltration, persistence, decode-and-execute, tool poisoning). The skill-package verdict treats such a match as "do not install". Unknown tags are allowed and ignored. |
+| `fix` | mapping | no | How to fix a match: `description` (required, for the agent that writes the patch), `description_zh`, and optionally `replace: { pattern, with }`, a regular-expression replacement suggested for the physical line the hit is reported on. See [Fix templates](#fix-templates). Not with `redactEvidence` (a credential line is never quoted) and, for `replace`, not in a binary rule. |
 
 A file that does not parse, a rule that fails the schema, an invalid regular
 expression, an unknown `{{NAME}}` or a duplicate `id` stops the scan with exit
 code 2 and a message naming the file and the rule index. Fields that are not
 in the table are ignored.
+
+## Fix templates
+
+A rule may say how a match is fixed:
+
+```yaml
+    fix:
+      description: Use yaml.safe_load (or yaml.safe_load_all) and drop any Loader argument.
+      description_zh: 改用 yaml.safe_load（或 yaml.safe_load_all），并去掉 Loader 参数。
+      replace:
+        pattern: '\byaml\.(?:load|unsafe_load|full_load)(?<all>_all)?\s*\((?<args>(?:[^()\n]|\([^()\n]{0,200}\)){0,300}?)(?:,\s*Loader\s*=\s*(?:yaml\.)?\w+\s*)?\)'
+        with: 'yaml.safe_load$<all>($<args>)'
+```
+
+- `description` is copied to every finding of the rule (`fix.description` in
+  findings.json, `properties.fix` in SARIF when there is no replacement).
+- `replace` is applied, as a suggestion, to the **physical line the hit is
+  reported on** and nowhere else: every non-empty match of `pattern` (the
+  rule's `flags` plus `g`; `{{NAME}}` definitions are expanded) is replaced
+  by `with`, in the syntax of JavaScript's `String.prototype.replace` (`$1`,
+  `$<name>`, `$&`, `$$`). The finding gets `fix.replacements` (line, 1-based
+  start and end column in UTF-16 code units, the replaced and the inserted
+  text), and SARIF gets a `fixes` entry with one `artifactChanges` item whose
+  `replacements` hold `deletedRegion` and `insertedContent`.
+- code-audit never writes the suggestion to a file. When the dangerous part
+  of a multi-line statement is on another line than the one reported, when
+  the line is longer than 2,000 characters, or when the line or the inserted
+  text holds anything the redaction would mask, the finding has the
+  description only. At most 20 replacements per line, each at most 500
+  characters.
+- A replacement is mechanical: it can change behaviour (`shell=False` needs
+  the command as a list, `yaml.safe_load` refuses Python tags). The
+  description says what else the patch needs; the agent writes the patch and
+  checks it with [`code-audit verify-fix`](mcp.md#audit_verify_fix).
+- Every bundled rule with `fix.replace` is tested: on each of its seeds the
+  replacement applies to, the replaced line is no longer matched by the rule
+  (`packages/core/test/fix-templates.test.ts`), and at least one seed must be
+  such a line. The replacement pattern goes through the same regular
+  expression cost check as the other patterns.
 
 ## Findings and hotspots
 

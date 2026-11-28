@@ -391,6 +391,12 @@ rules:
     references:
       - CWE-95
       - OWASP A03:2021
+    fix:
+      description: 'Do not evaluate strings: parse data with JSON.parse (the suggestion assumes the string is JSON) or dispatch to known functions.'
+      description_zh: '不要执行字符串：数据用 JSON.parse 解析（建议文本假设字符串是 JSON），或改为调用已知函数。'
+      replace:
+        pattern: '(?<![\w.$\"\x27`#])eval(?=\s*\()'
+        with: 'JSON.parse'
   - id: js-code-injection-request
     title: "Request data evaluated as JavaScript"
     title_zh: "请求数据被当作 JavaScript 执行"
@@ -574,6 +580,12 @@ rules:
     references:
       - CWE-502
       - OWASP A08:2021
+    fix:
+      description: 'Load with a schema that cannot construct functions or classes (CORE_SCHEMA or the default schema of js-yaml 4); never the full schema for input.'
+      description_zh: '使用不能构造函数或类的 schema（CORE_SCHEMA 或 js-yaml 4 的默认 schema）；外部输入绝不用 full schema。'
+      replace:
+        pattern: '\b(?:DEFAULT_FULL_SCHEMA|FULL_SCHEMA)\b'
+        with: 'CORE_SCHEMA'
   - id: js-yaml-load
     title: "js-yaml load of possibly untrusted YAML"
     title_zh: "js-yaml 加载可能不可信的 YAML"
@@ -830,6 +842,12 @@ rules:
     references:
       - CWE-79
       - OWASP A03:2021
+    fix:
+      description: 'Insert text with textContent instead of innerHTML; when HTML is really needed, sanitize it (DOMPurify) first.'
+      description_zh: '用 textContent 代替 innerHTML 插入文本；确实需要 HTML 时先用 DOMPurify 等清洗。'
+      replace:
+        pattern: '\.innerHTML(?=\s*\+?=(?!=))'
+        with: '.textContent'
   - id: js-jquery-html
     title: "jQuery .html() with a runtime value"
     title_zh: "jQuery .html() 使用运行时值"
@@ -968,6 +986,12 @@ rules:
     references:
       - CWE-328
       - OWASP A02:2021
+    fix:
+      description: 'Use SHA-256 or stronger (crypto.createHash("sha256")); for passwords use scrypt or argon2.'
+      description_zh: '改用 SHA-256 或更强的算法（crypto.createHash("sha256")）；口令请用 scrypt 或 argon2。'
+      replace:
+        pattern: '(?<head>createHash\(\s*)(?<q>[\"\x27])(?:md5|sha1)\k<q>'
+        with: '$<head>$<q>sha256$<q>'
   - id: js-weak-password-hash
     title: "Password hashed with a fast or broken hash"
     title_zh: "口令使用快速或已破解的哈希"
@@ -1206,6 +1230,12 @@ rules:
     references:
       - CWE-613
       - OWASP A07:2021
+    fix:
+      description: 'Check the expiry (ignoreExpiration: false, the default).'
+      description_zh: '校验过期时间（ignoreExpiration: false，即默认值）。'
+      replace:
+        pattern: '\b(?<head>ignoreExpiration\s*:\s*)true\b'
+        with: '$<head>false'
   - id: js-tls-disabled
     title: "Node.js TLS certificate validation disabled"
     title_zh: "Node.js 关闭 TLS 证书校验"
@@ -1227,6 +1257,12 @@ rules:
     references:
       - CWE-295
       - OWASP A02:2021
+    fix:
+      description: 'Keep certificate verification on (rejectUnauthorized: true); for a private CA pass it with the ca option.'
+      description_zh: '保持证书校验开启（rejectUnauthorized: true）；私有 CA 用 ca 选项传入。'
+      replace:
+        pattern: '\b(?<name>rejectUnauthorized|strictSSL)(?<sep>\s*:\s*)false\b'
+        with: '$<name>$<sep>true'
   - id: js-tls-env-disabled
     title: "NODE_TLS_REJECT_UNAUTHORIZED set to 0"
     title_zh: "NODE_TLS_REJECT_UNAUTHORIZED 被设为 0"
@@ -1249,6 +1285,12 @@ rules:
     references:
       - CWE-295
       - OWASP A02:2021
+    fix:
+      description: 'Remove the NODE_TLS_REJECT_UNAUTHORIZED override (or set it to 1); trust a private CA with NODE_EXTRA_CA_CERTS.'
+      description_zh: '删除 NODE_TLS_REJECT_UNAUTHORIZED 覆盖（或设为 1）；私有 CA 用 NODE_EXTRA_CA_CERTS 信任。'
+      replace:
+        pattern: '(?<head>\bNODE_TLS_REJECT_UNAUTHORIZED\b[\"\x27\]]{0,2}\s*[=:]\s*[\"\x27]?)0\b'
+        with: '$<head>1'
   - id: js-tls-old-protocol
     title: "Obsolete SSL/TLS protocol version"
     title_zh: "使用过时的 SSL/TLS 协议版本"
@@ -1271,6 +1313,12 @@ rules:
     references:
       - CWE-327
       - OWASP A02:2021
+    fix:
+      description: 'Require TLS 1.2 or later (minVersion: "TLSv1.2").'
+      description_zh: '要求 TLS 1.2 及以上（minVersion: "TLSv1.2"）。'
+      replace:
+        pattern: '\b(?<head>(?:minVersion|maxVersion)\s*:\s*)(?<q>[\"\x27])(?:SSLv3|TLSv1|TLSv1\.1)\k<q>'
+        with: '$<head>$<q>TLSv1.2$<q>'
   - id: js-cors-credentials-any-origin
     title: "CORS reflects any origin together with credentials"
     title_zh: "CORS 允许任意来源并携带凭据"
@@ -1339,6 +1387,12 @@ rules:
     references:
       - CWE-614
       - OWASP A05:2021
+    fix:
+      description: 'Set the cookie flag to true (httpOnly: true, secure: true).'
+      description_zh: '把 Cookie 标志设为 true（httpOnly: true、secure: true）。'
+      replace:
+        pattern: '\b(?<name>httpOnly|secure)(?<sep>\s*:\s*)false\b'
+        with: '$<name>$<sep>true'
   - id: js-cookie-samesite-none
     title: "Cookie with SameSite=None"
     title_zh: "Cookie 设置了 SameSite=None"
@@ -1362,6 +1416,12 @@ rules:
     references:
       - CWE-1275
       - OWASP A05:2021
+    fix:
+      description: 'Use sameSite "lax" (or "strict") unless the cookie must be sent cross-site; then keep secure: true and add CSRF protection.'
+      description_zh: '使用 sameSite "lax"（或 "strict"）；只有必须跨站发送时才用 none，并保持 secure: true 和 CSRF 防护。'
+      replace:
+        pattern: '\b(?<head>sameSite\s*:\s*)(?:(?<q>[\"\x27])none\k<q>|false\b)'
+        with: '$<head>"lax"'
   - id: js-session-hardcoded-secret
     title: "Hard-coded session or cookie signing secret"
     title_zh: "硬编码会话或 Cookie 签名密钥"
@@ -1411,6 +1471,12 @@ rules:
     references:
       - CWE-693
       - OWASP A05:2021
+    fix:
+      description: 'Keep helmet''s Content-Security-Policy on and adjust its directives instead of turning it off.'
+      description_zh: '保持 helmet 的 Content-Security-Policy 开启，按需调整指令而不是关闭。'
+      replace:
+        pattern: '\b(?<head>contentSecurityPolicy\s*:\s*)false\b'
+        with: '$<head>true'
   - id: js-postmessage-no-origin
     title: "message event handler without an origin check"
     title_zh: "message 事件处理器未校验 origin"
@@ -1478,6 +1544,12 @@ rules:
     references:
       - CWE-94
       - OWASP A05:2021
+    fix:
+      description: 'Turn Node.js integration off in renderers (nodeIntegration: false) and expose what the page needs through a preload script.'
+      description_zh: '在渲染进程中关闭 Node.js 集成（nodeIntegration: false），通过 preload 脚本暴露页面需要的功能。'
+      replace:
+        pattern: '\b(?<head>nodeIntegration\s*:\s*)true\b'
+        with: '$<head>false'
   - id: js-electron-node-integration-frames
     title: "Electron Node.js integration in sub-frames or workers"
     title_zh: "Electron 在子框架或 Worker 中启用 Node.js 集成"
@@ -1524,6 +1596,12 @@ rules:
     references:
       - CWE-693
       - OWASP A05:2021
+    fix:
+      description: 'Keep context isolation on (contextIsolation: true) and use contextBridge in the preload script.'
+      description_zh: '保持上下文隔离开启（contextIsolation: true），在 preload 脚本中使用 contextBridge。'
+      replace:
+        pattern: '\b(?<head>contextIsolation\s*:\s*)false\b'
+        with: '$<head>true'
   - id: js-electron-web-security
     title: "Electron webSecurity disabled or insecure content allowed"
     title_zh: "Electron 关闭 webSecurity 或允许不安全内容"
@@ -1546,6 +1624,12 @@ rules:
     references:
       - CWE-693
       - OWASP A05:2021
+    fix:
+      description: 'Keep web security on (webSecurity: true) and do not allow insecure content.'
+      description_zh: '保持 webSecurity 开启（webSecurity: true），不要允许不安全内容。'
+      replace:
+        pattern: '\b(?<head>webSecurity\s*:\s*)false\b'
+        with: '$<head>true'
   - id: js-electron-open-external
     title: "shell.openExternal with a runtime URL"
     title_zh: "shell.openExternal 使用运行时 URL"
@@ -1615,3 +1699,9 @@ rules:
     references:
       - CWE-200
       - OWASP A05:2021
+    fix:
+      description: 'Turn introspection off in production (introspection: false, or base it on NODE_ENV).'
+      description_zh: '生产环境关闭自省（introspection: false，或根据 NODE_ENV 决定）。'
+      replace:
+        pattern: '\b(?<head>introspection\s*:\s*)true\b'
+        with: '$<head>false'

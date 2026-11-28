@@ -2795,6 +2795,13 @@
       "kind": "finding"
     },
     {
+      "file": "python/rules_jwt_web.py",
+      "line": 33,
+      "ruleId": "py-jwt-verify-false",
+      "language": "python",
+      "kind": "finding"
+    },
+    {
       "file": "python/rules_misc.py",
       "line": 11,
       "ruleId": "py-sql-injection",

@@ -29,6 +29,12 @@ rules:
     references:
       - CWE-250
       - OWASP A05:2021
+    fix:
+      description: 'Remove privileged mode (privileged: false) and grant only the capabilities the service needs with cap_add.'
+      description_zh: '去掉特权模式（privileged: false），只用 cap_add 授予服务需要的能力。'
+      replace:
+        pattern: '^(?<head>\s*privileged\s*:\s*[\"\x27]?)true\b'
+        with: '$<head>false'
   - id: compose-docker-sock
     title: docker-compose mounts the Docker socket
     title_zh: docker-compose 挂载 docker.sock

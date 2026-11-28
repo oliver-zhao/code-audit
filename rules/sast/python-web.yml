@@ -22,6 +22,12 @@ rules:
     message_zh: debug=True 会启动 Werkzeug 调试器，任何能访问该端口的人都可获得交互式 Python 控制台。
     remediation: Take the debug flag from the environment, default it to off, and run production behind a WSGI server.
     remediation_zh: 从环境变量读取 debug 开关并默认关闭；生产环境使用 WSGI 服务器运行。
+    fix:
+      description: 'Turn the debugger off (debug=False) outside local development; the Werkzeug debugger executes code.'
+      description_zh: '本地开发以外关闭调试器（debug=False）；Werkzeug 调试器可以执行代码。'
+      replace:
+        pattern: '(?<head>\bdebug\s*=\s*|\[\s*[\"\x27]DEBUG[\"\x27]\s*\]\s*=\s*)True\b'
+        with: '$<head>False'
   - id: py-django-debug
     title: Django DEBUG enabled in a settings file
     title_zh: Django settings 文件开启 DEBUG
@@ -38,6 +44,12 @@ rules:
     message_zh: DEBUG=True 会泄露配置和回溯；需确认这不是生产配置。
     remediation: Read DEBUG from the environment and default it to False.
     remediation_zh: 从环境变量读取 DEBUG，并默认设为 False。
+    fix:
+      description: 'Set DEBUG = False in production settings (read it from the environment for development).'
+      description_zh: '生产配置中设置 DEBUG = False（开发环境从环境变量读取）。'
+      replace:
+        pattern: '^(?<head>[ \t]*DEBUG[ \t]*=[ \t]*)True\b'
+        with: '$<head>False'
   - id: py-allowed-hosts
     title: Django ALLOWED_HOSTS wildcard
     title_zh: Django ALLOWED_HOSTS 通配符
@@ -116,6 +128,12 @@ rules:
     message_zh: 该 Cookie 被显式设为不带 Secure（可经明文 HTTP 发送）或不带 HttpOnly（可被脚本读取）。
     remediation: Set Secure and HttpOnly on session cookies.
     remediation_zh: 为会话 Cookie 设置 Secure 和 HttpOnly。
+    fix:
+      description: 'Set the cookie flag to True (Secure and HttpOnly) so the session cookie is sent only over HTTPS and hidden from scripts.'
+      description_zh: '把 Cookie 标志设为 True（Secure 与 HttpOnly），使会话 Cookie 只经 HTTPS 发送且脚本不可读。'
+      replace:
+        pattern: '\b(?<name>(?:SESSION|REMEMBER|CSRF)_COOKIE_(?:SECURE|HTTPONLY)|secure|httponly)(?<eq>(?:[\"\x27]\s*\])?\s*=\s*)False\b'
+        with: '$<name>$<eq>True'
   - id: py-cors-wildcard
     title: CORS wildcard origin with credentials
     title_zh: CORS 通配源携带凭证
@@ -179,6 +197,12 @@ rules:
     message_zh: 绑定到 0.0.0.0 会在所有网卡暴露服务；需确认是否有意为之。
     remediation: Bind to 127.0.0.1 or a specific interface behind a firewall.
     remediation_zh: 绑定到 127.0.0.1 或指定网卡，并置于防火墙之后。
+    fix:
+      description: 'Bind to the loopback address (127.0.0.1) unless the service must be reachable from other hosts; then put it behind a firewall or proxy.'
+      description_zh: '除非服务必须对其他主机可达，否则绑定回环地址（127.0.0.1）；需要对外时放在防火墙或代理之后。'
+      replace:
+        pattern: '(?<q>[\"\x27])(?:0\.0\.0\.0|::)\k<q>'
+        with: '$<q>127.0.0.1$<q>'
   - id: py-logging-secret
     title: Logging a password, secret or token variable
     title_zh: 日志记录口令、密钥或令牌变量
