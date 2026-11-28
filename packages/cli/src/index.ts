@@ -57,7 +57,7 @@ const USAGE = `code-audit ${TOOL_VERSION}
 Usage:
   code-audit scan <path> [--profile quick|standard] [--format md,json,sarif]
                         [--out <dir>] [--offline] [--no-external]
-                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks]
+                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks,trivy]
                         [--fail-on info|low|medium|high|critical]
                         [--min-confidence low|medium|high] [--lang en|zh]
                         [--rules <dir>] [--ignore-file <path>] [--no-ignore-file]
@@ -67,7 +67,7 @@ Usage:
                         [--since <git-ref> [--diff-lines]] [--ci] [--latest-link]
                         [--allow-sensitive-root]
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
-                        [--import <sarif-file>]...
+                        [--import <sarif-file>]... [--trivy-terraform]
                         [--vex <file>]... [--no-repo-vex] [--vex-max-age <days>]
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
                         [--tool-name <name>] [--max-sarif-mib <n>] [--json]
@@ -187,6 +187,9 @@ Scan options:
   --no-repo-vex          do not read vex.json and .vex/*.json of the target
   --vex-max-age <days>   warn about VEX statements older than this (default 365;
                          0 turns the warning off); they are still applied
+  --trivy-terraform      also run Trivy's Terraform scanner (off by default: it
+                         downloads remote modules named in the scanned files);
+                         refused with --offline, --profile quick and --untrusted
   --profile <name>       standard (default): every installed engine, OSV.dev lookups;
                          quick: built-in engines only, no network (same as
                          --no-external --offline; --engines still applies)
@@ -261,6 +264,11 @@ const TOOL_META: ToolMeta[] = [
     url: "https://github.com/gitleaks/gitleaks",
     install: "install gitleaks with your package manager or from the release page",
   },
+  {
+    name: "trivy",
+    url: "https://trivy.dev",
+    install: "optional (misconfigurations and licenses): install trivy with your package manager or from the release page",
+  },
 ];
 
 function takeValue(args: string[], index: number, flag: string): string {
@@ -303,6 +311,7 @@ interface ScanArgs {
   vex: string[];
   noRepoVex: boolean;
   vexMaxAgeDays?: number;
+  trivyTerraform: boolean;
 }
 
 function parseScanArgs(args: string[]): ScanArgs {
@@ -333,6 +342,7 @@ function parseScanArgs(args: string[]): ScanArgs {
   let allowSensitive = false;
   let history: boolean | string | undefined;
   let strictEvidence = false;
+  let trivyTerraform = false;
   const imports: string[] = [];
   const vex: string[] = [];
   let noRepoVex = false;
@@ -453,6 +463,8 @@ function parseScanArgs(args: string[]): ScanArgs {
       history = arg.slice("--history=".length);
     } else if (arg === "--strict-evidence") {
       strictEvidence = true;
+    } else if (arg === "--trivy-terraform") {
+      trivyTerraform = true;
     } else if (arg === "--import") {
       imports.push(takeValue(args, index + 1, arg));
       index += 1;
@@ -477,6 +489,11 @@ function parseScanArgs(args: string[]): ScanArgs {
   }
 
   if (!root) throw new CliError("scan requires a target path");
+  if (trivyTerraform && (offline || untrusted || profile === "quick")) {
+    throw new CliError(
+      "--trivy-terraform cannot be combined with --offline, --profile quick or --untrusted: Trivy's Terraform scanner downloads remote modules",
+    );
+  }
   if (diffLines && since === undefined) {
     throw new CliError("--diff-lines requires --since <git-ref>");
   }
@@ -512,6 +529,7 @@ function parseScanArgs(args: string[]): ScanArgs {
     vex,
     noRepoVex,
     ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
+    trivyTerraform,
   };
 }
 
@@ -567,6 +585,7 @@ async function runScan(args: string[]): Promise<number> {
     ...(parsed.vex.length > 0 ? { vex: parsed.vex } : {}),
     ...(parsed.noRepoVex ? { noRepoVex: true } : {}),
     ...(parsed.vexMaxAgeDays !== undefined ? { vexMaxAgeDays: parsed.vexMaxAgeDays } : {}),
+    ...(parsed.trivyTerraform ? { trivyTerraform: true } : {}),
   });
   // Every later verdict of this run needs structured evidence.
   if (parsed.strictEvidence) initRunVerdicts(result.runDir, result.runId, { strictEvidence: true });
@@ -1103,10 +1122,14 @@ async function runDoctor(args: string[]): Promise<number> {
   const gitleaksAvailable = externalTools.some(
     (tool) => tool.name === "gitleaks" && tool.found,
   );
+  const trivyAvailable = externalTools.some(
+    (tool) => tool.name === "trivy" && tool.found,
+  );
   const tier1 = [
     ...(sastAvailable ? ["opengrep/semgrep"] : []),
     ...(osvAvailable ? ["osv-scanner"] : []),
     ...(gitleaksAvailable ? ["gitleaks"] : []),
+    ...(trivyAvailable ? ["trivy"] : []),
   ];
   const tier = {
     active: tier1.length > 0 ? "Tier 0 + Tier 1" : "Tier 0 only",

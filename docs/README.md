@@ -13,6 +13,7 @@ Current for this version of the code.
 | [vex.md](vex.md) | VEX (OpenVEX v0.2.0, CycloneDX VEX): sources, matching, effect on dependency findings, limits. |
 | [sarif-import.md](sarif-import.md) | `code-audit import` / `scan --import`: SARIF of other scanners as findings, mapping, limits, dedupe. |
 | [skill-scan.md](skill-scan.md) | `code-audit skill`: vetting a skill or plugin before install, verdicts, archive and git handling. |
+| [engines.md](engines.md) | Optional external engines; Trivy (misconfigurations and licenses): flags, offline and untrusted behaviour, dedupe with the built-in IaC rules. |
 | [security-model.md](security-model.md) | Threat model, guarantees and non-guarantees, repository-controlled mechanisms. |
 | [github-action.md](github-action.md) | The GitHub Action: inputs, outputs, diff mode, permissions, fork pull requests, comments, threat model. |
 | [../CHANGELOG.md](../CHANGELOG.md) | Changes per release. |

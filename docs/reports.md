@@ -394,14 +394,16 @@ Per engine:
   Offline, a pin below a known fixed version or without one is
   `inconclusive` (`offline`).
 - **Git history results**, findings added by an agent without a rule of the
-  rule set, and findings of any other engine (imported results): `inconclusive`
-  (`history-finding`, `no-engine`).
+  rule set, and findings of any other engine (imported results, Trivy
+  results that did not merge into a built-in finding): `inconclusive`
+  (`history-finding`, `no-engine`). A built-in IaC finding that absorbed a
+  Trivy result is checked with its built-in rule.
 
 Run-level checks make every finding of the run `inconclusive`:
 
 - `tool-config-changed`: the scan records the SHA-256 (or absence) of
   `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `osv-scanner.toml`,
-  `.code-audit-ignore`, `.code-audit-baseline.json` and an `--ignore-file` /
+  `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `.code-audit-ignore`, `.code-audit-baseline.json` and an `--ignore-file` /
   `--baseline` named on the command line in run.json (`toolConfig`). Any of
   them added, changed or removed since: inconclusive. Modification times are
   not used.

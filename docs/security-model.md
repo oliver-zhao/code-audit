@@ -258,12 +258,15 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
   secret-like word in running text outside a configuration file
   (`the password is swordfish`), a credential in a file format the tool does
   not know, and anything that only context makes a secret.
-- **Behaviour of external scanners.** Opengrep, Semgrep, OSV-Scanner and
-  Gitleaks read their own configuration files from the repository
+- **Behaviour of external scanners.** Opengrep, Semgrep, OSV-Scanner,
+  Gitleaks and Trivy read their own configuration files from the repository
   (`.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`,
-  `osv-scanner.toml`) and may report less because of them. The scan warns
-  when one is present; use `--engines builtin` or scan a copy without the
-  file when that matters.
+  `osv-scanner.toml`, `trivy.yaml`, `.trivyignore`) and may report less
+  because of them. The scan warns when one is present; use `--engines
+  builtin` or scan a copy without the file when that matters. With
+  `--untrusted`, Trivy is given an empty configuration and ignore file
+  instead (see [engines.md](engines.md#trivy)); `trivy:ignore` comments in
+  IaC files are still honoured by Trivy, and the scan warns about them.
 - **A race-free file system.** A parent directory swapped for a symbolic
   link between validation and rename can still redirect a write; Node.js
   offers no directory-descriptor traversal to close this completely. Do not
@@ -293,6 +296,8 @@ the audited repository, is reported, and can be switched off:
 | `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `osv-scanner.toml` | The external engine that reads the file may report less (the `--history` scan passes the root's `.gitleaks.toml` and `.gitleaksignore` to Gitleaks too, but not with `--untrusted`) | A run warning naming the file (when that engine is selected, or `--history` reads it) | `--engines builtin`, or scan a copy without the file; for `--history`: `--untrusted` |
 | Suppressions in an imported SARIF file (`scan --import`, `code-audit import`, `import` of `audit_start`; over MCP the file must be inside the audited root) | That imported result is listed as suppressed (`suppression.source: "sarif"`); it never suppresses a finding of another engine, because suppressed imported results take no part in the cross-engine dedupe | A run warning per file with the count; "Suppressed findings" section; `suppressed.imported` in the summary | `--untrusted` (imported as active, `provenance.sarifSuppressed: true`) |
 | `vex.json` and `.vex/*.json` in the repository (or a `--vex` path inside it) | Dependency findings with a matching `not_affected` statement (or `fixed` naming the installed version) suppressed (`suppression.source: "vex"`); see [vex.md](vex.md) | `WARNING: VEX documents from the audited repository suppressed N dependency finding(s) (M at severity ≥ <fail-on>)`; "Suppressed findings" section; `suppressed.vex` in the summary | `--no-repo-vex`, `--untrusted` |
+| `trivy.yaml`, `.trivyignore` | Trivy may report less (filters, skipped directories, ignored checks); `trivy.yaml` can also load custom Rego checks from the repository, set Trivy's cache directory or name another ignore file (see [engines.md](engines.md#repository-configuration)) | A run warning naming the file (when trivy is selected) | `--untrusted` (Trivy gets an empty configuration and ignore file), `--engines builtin` |
+| `trivy:ignore` comments in IaC files | Trivy skips that check for that resource (no Trivy flag turns this off) | A run warning naming up to three such files | `--engines builtin`; the built-in IaC rules ignore these comments |
 | `gitleaks:allow` comments in committed content | Gitleaks skips that line | — | `--untrusted` for the `--history` scan (`--ignore-gitleaks-allow`); the working-tree Gitleaks scan honours them |
 
 One switch turns all of it off:

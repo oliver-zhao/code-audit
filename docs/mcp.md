@@ -142,7 +142,7 @@ Starts a scan in the background and returns immediately.
 | `failOn` | `info` \| `low` \| `medium` \| `high` \| `critical` | `high` | Severity threshold recorded in the run (`--fail-on`). |
 | `minConfidence` | `low` \| `medium` \| `high` | `medium` | Confidence threshold of the headline (`--min-confidence`). |
 | `formats` | list of `md`, `json`, `sarif` | all three | Report files to write (`--format`). |
-| `engines` | list of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks` | builtin + installed tools | Engines to run (`--engines`). |
+| `engines` | list of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks`, `trivy` | builtin + installed tools | Engines to run (`--engines`). |
 | `lang` | `en` \| `zh` | `en` | Report language (`--lang`). |
 | `baseline` | string | `<root>/.code-audit-baseline.json` if present | Baseline file; must resolve inside the root (`--baseline`). |
 | `noBaseline` | boolean | false | Use no baseline (`--no-baseline`). |
