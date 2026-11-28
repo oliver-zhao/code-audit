@@ -249,7 +249,7 @@ function isInsideRoot(root: string, file: string): boolean {
     real = path.resolve(file);
   }
   const relative = path.relative(root, real);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (!(relative === ".." || relative.startsWith("../") || relative.startsWith("..\\")) && !path.isAbsolute(relative));
 }
 
 /** Real path with the file system's own spelling (case), or the resolved path. */
@@ -271,7 +271,7 @@ function isInsideTree(tree: string, file: string, caseInsensitive: boolean): boo
     return caseInsensitive ? normalized.toLowerCase() : normalized;
   };
   const relative = path.relative(fold(canonicalPath(tree)), fold(canonicalPath(file)));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (!(relative === ".." || relative.startsWith("../") || relative.startsWith("..\\")) && !path.isAbsolute(relative));
 }
 
 /**

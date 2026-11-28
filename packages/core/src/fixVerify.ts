@@ -714,7 +714,7 @@ function linksLeavingRoot(context: Context): string[] {
     try {
       const target = fs.realpathSync(path.join(context.root, ...entry.relPath.replace(/\/$/, "").split("/")));
       const relative = path.relative(context.root, target);
-      if ((relative.startsWith("..") || path.isAbsolute(relative)) && fs.statSync(target).isDirectory()) result.push(entry.relPath);
+      if (((relative === ".." || relative.startsWith("../") || relative.startsWith("..\\")) || path.isAbsolute(relative)) && fs.statSync(target).isDirectory()) result.push(entry.relPath);
     } catch {
       // a dangling link holds nothing
     }

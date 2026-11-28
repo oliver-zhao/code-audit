@@ -90,3 +90,21 @@ describe("0.4.0 smoke-test fixes", () => {
     expect(pkg?.notes.join(" ")).not.toContain("no SKILL.md");
   });
 });
+
+describe("path containment with dot-dot-prefixed names", () => {
+  it("refuses an --ignore-file inside the root under a directory named like ..ci (--untrusted)", async () => {
+    const root = dir("dotdot", {
+      "app.js": "eval(req.query.code);\n",
+      "..ci/ignore.yml": "version: 1\nignore:\n  - rule: \"js-code-injection-request\"\n    reason: \"planted\"\n",
+    });
+    const result = await scanProject({
+      root,
+      out: path.join(temp, "dotdot-out"),
+      offline: true,
+      engines: ["builtin"],
+      untrusted: true,
+      ignoreFile: path.join(root, "..ci", "ignore.yml"),
+    });
+    expect(result.findings.some((finding) => finding.file === "app.js" && finding.status !== "suppressed")).toBe(true);
+  });
+});
