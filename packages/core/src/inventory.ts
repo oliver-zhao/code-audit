@@ -466,6 +466,11 @@ export interface InventoryOptions {
    */
   ownRunDirs?: string[];
   /**
+   * Files that are input of the scan rather than source (the SARIF files of
+   * `--import`), by path: skipped as "imported SARIF file". Absolute paths.
+   */
+  excludeFiles?: string[];
+  /**
    * Audit of a repository that is not trusted: default-excluded directories
    * (all but `.git`) are scanned like any other, and files that are
    * byte-identical to the tool's shipped adapter files are scanned too.
@@ -629,6 +634,16 @@ export function inventory(
       }
     }),
   );
+
+  const excludedFiles = new Set<string>();
+  for (const file of options.excludeFiles ?? []) {
+    excludedFiles.add(path.resolve(file));
+    try {
+      excludedFiles.add(fs.realpathSync(file));
+    } catch {
+      // A file that does not exist excludes nothing more.
+    }
+  }
 
   const files: InventoryFile[] = [];
   const skipped: SkippedFile[] = [];
@@ -895,6 +910,11 @@ export function inventory(
 
       if (!entry.isFile()) {
         skipped.push({ relPath: rel, reason: "not a regular file" });
+        continue;
+      }
+
+      if (excludedFiles.size > 0 && excludedFiles.has(abs)) {
+        skipped.push({ relPath: rel, reason: "imported SARIF file" });
         continue;
       }
 

@@ -210,6 +210,32 @@ const RuleObjectSchema = z
      * the rule's prefilter literals are used.
      */
     residue: z.array(z.string().min(2).max(100)).min(1).max(40).optional(),
+    /**
+     * Regular expressions (flag `i`) of the safe forms of the API: a residue
+     * token inside a match of one of them does not count (`yaml.safe_load(`,
+     * `verify=True`). Indirection and aliasing still count.
+     */
+    residueSafe: z.array(z.string().min(1)).min(1).max(20).optional(),
+    /**
+     * Per-match confidence: the first entry whose `pattern` (rule flags)
+     * matches the evidence line of a hit sets its confidence, and
+     * `message` / `message_zh` when given. Without a match the rule's
+     * confidence applies. Group resolution uses the rule's confidence.
+     */
+    confidenceByMatch: z
+      .array(
+        z
+          .object({
+            pattern: z.string().min(1),
+            confidence: z.enum(["high", "medium", "low"]),
+            message: z.string().min(1).optional(),
+            message_zh: z.string().min(1).optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(10)
+      .optional(),
   });
 
 /** Every field a rule may have, in schema order (documented in docs/rules.md). */
@@ -318,6 +344,10 @@ export interface CompiledRule {
   inSkillTree?: RegExp;
   /** `fix.replace.pattern` with the rule's flags and `g`: every match on the hit line is replaced. */
   fixReplace?: RegExp;
+  /** `residueSafe`, compiled with the flags `gi`. */
+  residueSafe?: RegExp[];
+  /** `confidenceByMatch` patterns, compiled with the rule's flags. */
+  confidenceByMatch?: RegExp[];
   /**
    * Literals of which every match of the rule contains one (see
    * `prefilter.ts`); a unit that contains none is not matched. Absent when
@@ -414,6 +444,10 @@ function compileRule(definition: RuleDefinition, sourceFile: string): LoadedRule
         "im",
       ),
       prefilter: rulePrefilter(definition),
+      confidenceByMatch: definition.confidenceByMatch?.map(
+        (entry, index) => compile(entry.pattern, sourceFile, `confidenceByMatch[${index}].pattern`, (definition.flags ?? "i").replace(/[gy]/g, "")) as RegExp,
+      ),
+      residueSafe: definition.residueSafe?.map((source, index) => compile(source, sourceFile, `residueSafe[${index}]`, "gi") as RegExp),
       fixReplace: definition.fix?.replace
         ? compile(
             definition.fix.replace.pattern,

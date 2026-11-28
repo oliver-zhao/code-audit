@@ -1583,6 +1583,8 @@ describe("regular-expression cost of the built-in rules", () => {
         ["filePattern", compiled.filePattern],
         ["fileAbsentPattern", compiled.fileAbsentPattern],
         ["fix.replace.pattern", compiled.fixReplace],
+        ...(compiled.residueSafe ?? []).map((pattern, index): [string, RegExp] => [`residueSafe[${index}]`, pattern]),
+        ...(compiled.confidenceByMatch ?? []).map((pattern, index): [string, RegExp] => [`confidenceByMatch[${index}]`, pattern]),
       ];
       for (const [field, regex] of entries) {
         if (!regex) continue;

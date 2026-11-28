@@ -721,13 +721,17 @@ describe("MCP trust boundary", () => {
     expect(String(check?.file)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
     fs.writeFileSync(path.join(root, "app.py"), source.replace("yaml.load(data)", "yaml.safe_load(data)"));
     const after = await call("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id });
-    // The safe call still names yaml: not_detected with a residue warning, not a pass.
-    expect(after.summary).toEqual({ still_vulnerable: 0, not_detected: 1, inconclusive: 0, residue: 1 });
-    expect(after.passed).toBe(false);
+    // The rule's own safe form passes (residueSafe).
+    expect(after.summary).toEqual({ still_vulnerable: 0, not_detected: 1, inconclusive: 0, residue: 0 });
+    expect(after.passed).toBe(true);
     expect(String(after.relay)).toContain("NOT proof of a fix");
-    const afterCheck = (after.checks as Array<Record<string, unknown>>)[0];
-    expect(String(afterCheck?.residue)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
     expect(after.recorded).toBe(1);
+    // An alias still names yaml: not_detected with a residue warning, not a pass.
+    fs.writeFileSync(path.join(root, "app.py"), "import yaml as y\n\n\ndef load(data):\n    return y.load(data)\n");
+    const aliased = await call("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id });
+    expect(aliased.passed).toBe(false);
+    const aliasedCheck = (aliased.checks as Array<Record<string, unknown>>)[0];
+    expect(String(aliasedCheck?.residue)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
     expect(JSON.stringify(after)).not.toContain('"fixed"');
     const report = await call("audit_report", { run_id: run.id, root, format: "md" });
     expect(String(report.text)).toContain("Fix verification");

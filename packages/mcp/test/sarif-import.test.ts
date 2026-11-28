@@ -137,6 +137,20 @@ describe("audit_start import", () => {
     const tasks = items.filter((item) => item.file === "src/tasks.py" && Number(item.start_line) === 6);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]?.rule_id.startsWith("import:")).toBe(false);
+    // The merge is visible: every engine, and the imported tools by name.
+    const merged = tasks[0] as unknown as { engines?: string[]; imported_from?: string[] };
+    expect(merged.engines).toEqual(expect.arrayContaining(["builtin-rules", "import:snykcode"]));
+    expect(merged.imported_from).toEqual(["snykcode"]);
+    expect((hostile as unknown as { imported_from?: string[] }).imported_from).toEqual(["hostile-tool"]);
+    // A finding of code-audit alone carries neither.
+    const plain = items.find((item) => !String(item.rule_id).startsWith("import:") && item.file !== "src/tasks.py" && item.file !== "src/db.js");
+    if (plain) expect((plain as unknown as { imported_from?: unknown }).imported_from).toBeUndefined();
+    // audit_status counts what the import contributed.
+    const status2 = await call("audit_status", { run_id: started.run_id, root: project });
+    const imports = status2.imports as { results: number; findings: number; merged: number; standalone: number };
+    expect(imports.merged).toBeGreaterThanOrEqual(2);
+    expect(imports.standalone).toBeGreaterThanOrEqual(1);
+    expect(imports.findings).toBe(imports.merged + imports.standalone);
     // The built-in SQL finding on src/db.js:8 also lists the CodeQL result.
     const sql = items.filter((item) => item.file === "src/db.js");
     expect(sql).toHaveLength(1);

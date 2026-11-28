@@ -114,11 +114,13 @@ describe("verify-fix with the built-in rules", () => {
     expect(runStatus(result.runId, { root }).phase).toBe("complete");
   });
 
-  it("warns about residue when the safe form still names the API the rule is about", async () => {
+  it("passes the rule's own safe form (residueSafe) and warns about residue for anything else", async () => {
     const root = project({ "app.py": TLS_APP });
     const result = await scan(root);
     const finding = findingOf(result, "py-tls-disabled");
     fs.writeFileSync(path.join(root, "app.py"), TLS_APP.replace("verify=False", "verify=True"));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "not_detected", passed: true });
+    fs.writeFileSync(path.join(root, "app.py"), TLS_APP.replace("verify=False", "verify=CHECK"));
     const outcome = await check(result.runId, finding.id, root);
     expect(outcome).toMatchObject({ result: "not_detected", passed: false });
     expect(outcome.residue?.[0]).toMatchObject({ kind: "token", token: "verify", line: 5 });
@@ -564,6 +566,8 @@ describe("code-audit verify-fix (CLI)", () => {
     expect(after.status, after.stderr).toBe(0);
     expect((JSON.parse(after.stdout) as { summary: Record<string, number> }).summary.not_detected).toBe(1);
     fs.writeFileSync(path.join(root, "app.py"), "import yaml\n\n\ndef load(data):\n    return yaml.safe_load(data)\n");
+    expect(cli(["verify-fix", result.runId, finding.id]).status).toBe(0);
+    fs.writeFileSync(path.join(root, "app.py"), "import yaml as y\n\n\ndef load(data):\n    return y.load(data)\n");
     const residue = cli(["verify-fix", result.runId, finding.id]);
     expect(residue.status).toBe(1);
     expect(residue.stdout).toContain("RESIDUE");

@@ -203,11 +203,12 @@ or asks whether one is safe to install, vet it first:
 
 Change code only when the user asks you to fix findings:
 
-1. **Write the patch yourself**; code-audit never edits files. A finding's
+1. **Record your verdict on the original code first** (`audit_verdict`,
+   before you edit), then **write the patch yourself**; code-audit never edits files. A finding's
    `fix` (in `audit_findings`) describes the fix and may carry a
    `suggestion` for the reported line: check that it fits the code.
-2. **Check every change.** Call `audit_verify_fix` with `run_id` and
-   `finding_id` (or `all: true`). It re-runs the engine on the project.
+2. **Check after each edit.** Call `audit_verify_fix` with `run_id` and
+   `finding_id` after every edit (or `all: true`). It re-runs the engine.
 3. **Relay the result as given.** `still_vulnerable`: keep working, or tell
    the user what remains. `not_detected` only means the scanner no longer
    finds it, not that it is fixed: read your change, tell the user what you

@@ -81,6 +81,7 @@ rules:
       - CWE-89
       - OWASP A03:2021
     residue: ['query', 'execute', 'raw_sql', 'prepare', 'sql_query', 'format!']
+    residueSafe: ['\bquery(?:_as)?!?\s*\(\s*\"[^\"\n]{0,500}\"\s*(?:,|\))']
   - id: rs-sql-built-string
     title: Rust SQL text built at run time
     title_zh: Rust 在运行时拼接 SQL 文本

@@ -110,6 +110,7 @@ rules:
       - CWE-242
       - OWASP A03:2021
     residue: ['gets', '_getws', '_getts']
+    residueSafe: ['\bfgets\s*\(', '\bgets_s\s*\(']
   - id: cpp-sprintf
     title: C/C++ sprintf writes command-line or environment data with an unbounded %s
     title_zh: C/C++ sprintf 以无界 %s 写入命令行或环境变量数据

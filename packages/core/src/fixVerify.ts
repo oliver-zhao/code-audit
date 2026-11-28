@@ -65,6 +65,7 @@ import {
   requireAuditRoot,
   ruleSetHash,
   ruleSetOfRun,
+  scanRecordsOf,
   type FixRecord,
   type LoadedRun,
   type ResolveRunOptions,
@@ -173,6 +174,8 @@ export interface VerifyFixOptions extends ResolveRunOptions {
 
 export interface VerifyFixResult {
   runId: string;
+  /** Set when `--all` had nothing to check: what to do instead. */
+  hint?: string;
   runDir: string;
   root: string;
   checks: FixCheck[];
@@ -184,6 +187,8 @@ export interface VerifyFixResult {
   refreshed: string[];
   notices: string[];
 }
+
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
 /** Status of the verdicts `--all` checks. */
 const ALL_STATUSES = new Set(["confirmed", "likely"]);
@@ -462,6 +467,32 @@ function escapeRegExp(value: string): string {
 }
 
 /** A token as a word: not preceded or followed by a letter, digit or `_`. */
+/** Safe forms for every rule: a plain module import (`import yaml`, `import os, sys`), no alias. */
+const DEFAULT_RESIDUE_SAFE: readonly RegExp[] = [/^\s*import\s+[\w.]+(?:\s*,\s*[\w.]+){0,20}\s*(?:#.*)?$/gi];
+
+/**
+ * True when `pattern` (a residue token) occurs on the line outside every
+ * match of the rule's `residueSafe` patterns.
+ */
+function tokenOutsideSafe(line: string, pattern: RegExp, safe: readonly RegExp[]): boolean {
+  const covered: Array<[number, number]> = [];
+  for (const source of safe) {
+    const regex = new RegExp(source.source, source.flags.includes("g") ? source.flags : `${source.flags}g`);
+    for (const match of line.matchAll(regex)) {
+      if (match[0].length === 0) continue;
+      covered.push([match.index, match.index + match[0].length]);
+      if (covered.length > 200) break;
+    }
+  }
+  const global = new RegExp(pattern.source, `${pattern.flags.replace("g", "")}g`);
+  for (const match of line.matchAll(global)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (!covered.some(([from, to]) => start >= from && end <= to)) return true;
+  }
+  return false;
+}
+
 function tokenPattern(token: string): RegExp {
   return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(token)}(?![A-Za-z0-9_])`, "i");
 }
@@ -527,10 +558,13 @@ function residueOf(
     warnings.push(warning);
   };
   const patterns = [...tokens].map((token) => ({ token, pattern: tokenPattern(token) }));
+  const safe = [...DEFAULT_RESIDUE_SAFE, ...group.flatMap((member) => member.compiled.residueSafe ?? [])];
   const parts = [...new Set([...tokens].flatMap(tokenParts))].map((part) => ({ part, pattern: tokenPattern(part) }));
   for (let line = region.from; line <= Math.min(region.to, lines.length); line += 1) {
     const textLine = (lines[line - 1] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
-    for (const { token, pattern } of patterns) if (pattern.test(textLine)) add({ kind: "token", token, line });
+    for (const { token, pattern } of patterns) {
+      if (tokenOutsideSafe(textLine, pattern, safe)) add({ kind: "token", token, line });
+    }
     // Indirection on a changed line near the finding counts on its own.
     if (changed(line) && INDIRECTION.test(textLine)) add({ kind: "indirection", token: CHANGED_LINE, line });
   }
@@ -782,7 +816,10 @@ async function checkBuiltinRule(context: Context, finding: Finding, file: FileSt
   if (gate) return decision("rule-no-longer-applies", gate);
   const links = linksDecision(context);
   if (links) return links;
-  return withResidue(plain, [
+  const rotated = rule.redactEvidence
+    ? { ...plain, detail: `${plain.detail}; a credential that was committed stays in the git history: remove it and rotate it, deleting is not enough` }
+    : plain;
+  return withResidue(rotated, [
     ...residueOf(rule, group, file.text, region ?? unmappedRegion(finding), changedLinesOf(context, finding.file, file.text)),
     ...changedFileIndirection(context, rule, finding.file),
   ]);
@@ -1243,7 +1280,7 @@ function runProblem(context: Context): Decision | undefined {
     return decision("run-files-modified", "run.json has no integrity record, which every run with a line snapshot has; scan again");
   }
   if (integrity && typeof integrity.records === "string") {
-    const records = recordsDigest([...context.run.findings, ...context.run.hotspots]);
+    const records = recordsDigest(scanRecordsOf(context.run));
     let lines: string | undefined;
     try {
       lines = readFileNoFollow(path.join(context.run.runDir, LINE_SNAPSHOT_FILE), MAX_RUN_FILE_BYTES)?.toString("utf8");
@@ -1369,6 +1406,18 @@ export async function verifyFix(
   const targets = options.all
     ? effectiveFindings(run).filter((finding) => ALL_STATUSES.has(finding.status))
     : [findTarget(run, target as string)];
+  let hint: string | undefined;
+  if (options.all && targets.length === 0) {
+    const candidates = effectiveFindings(run)
+      .filter((finding) => finding.kind === "finding" && finding.status !== "false_positive" && finding.status !== "suppressed")
+      .sort((a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0))
+      .slice(0, 5)
+      .map((finding) => finding.id);
+    hint =
+      "nothing to check: --all checks findings with a confirmed or likely verdict; pass finding ids to check others" +
+      (candidates.length > 0 ? ` (for example ${candidates.join(", ")})` : "");
+    notices.push(hint);
+  }
   const problem = runProblem(context);
   const checks: FixCheck[] = [];
   for (const finding of targets) {
@@ -1438,6 +1487,7 @@ export async function verifyFix(
     runId: run.runId,
     runDir: run.runDir,
     root,
+    ...(hint ? { hint } : {}),
     checks,
     summary,
     passed: checks.length > 0 && checks.every((check) => check.passed),

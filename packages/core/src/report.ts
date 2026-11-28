@@ -279,6 +279,7 @@ const EN = {
   remediation: "Remediation",
   references: "References",
   engine: "Engine",
+  findingEngines: "Engines",
   adjustments: "adjusted",
   groupMeta: "{n} locations",
   groupMetaOne: "1 location",
@@ -557,6 +558,7 @@ const ZH: Labels = {
   remediation: "修复建议",
   references: "参考",
   engine: "引擎",
+  findingEngines: "引擎",
   adjustments: "调整原因",
   groupMeta: "{n} 处",
   groupMetaOne: "1 处",
@@ -1099,8 +1101,34 @@ function zeroCategories(): Record<HeadlineCategory, number> {
   return { code: 0, secrets: 0, config: 0, dependencies: 0 };
 }
 
+/** Every engine of a finding: its own and those of the results merged into it. */
+export function findingEngines(finding: Finding): string[] {
+  return [...new Set([finding.provenance.engine, ...(finding.provenance.engines ?? [])])];
+}
+
+/** Tools of imported SARIF files behind a finding (`import:codeql` -> `codeql`). */
+export function importedFrom(finding: Finding): string[] {
+  return findingEngines(finding)
+    .filter((engine) => engine.startsWith("import:"))
+    .map((engine) => engine.slice("import:".length));
+}
+
+/** What imported SARIF files contributed to a run's findings. */
+export interface ImportSummary {
+  /** Results taken from the SARIF files (before the dedupe). */
+  results: number;
+  /** Findings with at least one imported result. */
+  findings: number;
+  /** Of those, code-audit findings an imported result was merged into. */
+  merged: number;
+  /** Of those, findings made of imported results only. */
+  standalone: number;
+}
+
 export interface FindingSummary {
   thresholds: { minConfidence: Confidence; failOn: Severity; newOnly: boolean };
+  /** Present when the run imported SARIF files. */
+  imports?: ImportSummary;
   /** Active findings (not suppressed, not false positive) at confidence >= minConfidence. */
   headline: {
     total: number;
@@ -1648,10 +1676,29 @@ export function summarizeRun(
   findings: readonly Finding[],
   hotspots: readonly Finding[] = [],
 ): FindingSummary {
-  return summarizeFindings(findings, hotspots, {
+  const summary = summarizeFindings(findings, hotspots, {
     ...countOptionsOf(runPolicy(run)),
     controls: repositoryControlsOf(run),
   });
+  const imports = importSummaryOf(run, findings);
+  return imports ? { ...summary, imports } : summary;
+}
+
+/** Import counts of a run, when it imported SARIF files. */
+function importSummaryOf(run: Record<string, unknown>, findings: readonly Finding[]): ImportSummary | undefined {
+  const args = (run.args ?? {}) as { imports?: unknown };
+  const sources = Array.isArray(args.imports) ? (args.imports as Array<{ imported?: unknown }>) : [];
+  let merged = 0;
+  let standalone = 0;
+  for (const finding of findings) {
+    const engines = findingEngines(finding);
+    if (!engines.some((engine) => engine.startsWith("import:"))) continue;
+    if (engines.every((engine) => engine.startsWith("import:"))) standalone += 1;
+    else merged += 1;
+  }
+  if (sources.length === 0 && merged + standalone === 0) return undefined;
+  const results = sources.reduce((sum, source) => sum + (typeof source?.imported === "number" ? source.imported : 0), 0);
+  return { results, findings: merged + standalone, merged, standalone };
 }
 
 /**
@@ -2279,6 +2326,11 @@ export function renderSummaryText(summary: FindingSummary): string[] {
         : ")"),
     `Hotspots: ${summary.hotspots} (not counted above)`,
   );
+  if (summary.imports) {
+    lines.push(
+      `Imported SARIF: ${summary.imports.results} result(s) in ${summary.imports.findings} finding(s): ${summary.imports.merged} merged into code-audit findings, ${summary.imports.standalone} standalone`,
+    );
+  }
   const lowered = summary.confidenceLowered;
   if (lowered.total > 0) {
     lines.push(
@@ -3046,7 +3098,9 @@ export function renderMarkdown(input: ReportContext): string {
             ? [`${l.adjustments}: ${adjustments.map((entry) => escapeMarkdown(entry)).join(", ")}`]
             : []),
           `${l.status}: ${escapeMarkdown(finding.status)}` + independentText(finding.review, l),
-          `${l.engine}: ${escapeMarkdown(finding.provenance.engine)}`,
+          findingEngines(finding).length > 1
+            ? `${l.findingEngines}: ${findingEngines(finding).map((engine) => escapeMarkdown(engine)).join(" + ")}`
+            : `${l.engine}: ${escapeMarkdown(finding.provenance.engine)}`,
         ].join(" · ") + reviewSummary(finding, l),
         "",
       );
@@ -3746,6 +3800,8 @@ export function renderSarif(input: ReportContext): string {
       kind: finding.kind,
       category: finding.category,
       fingerprint: finding.fingerprint,
+      // Every engine that reported it (imported SARIF tools as import:<tool>).
+      engines: findingEngines(finding),
       ...(finding.baselineState
         ? {
             baselineState:

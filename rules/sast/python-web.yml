@@ -29,6 +29,7 @@ rules:
         pattern: '(?<head>\bdebug\s*=\s*|\[\s*[\"\x27]DEBUG[\"\x27]\s*\]\s*=\s*)True\b'
         with: '$<head>False'
     residue: ['debug', 'DEBUG']
+    residueSafe: ['\bdebug\s*=\s*False\b', '\[\s*[\"'']DEBUG[\"'']\s*\]\s*=\s*False\b']
   - id: py-django-debug
     title: Django DEBUG enabled in a settings file
     title_zh: Django settings 文件开启 DEBUG
@@ -52,6 +53,7 @@ rules:
         pattern: '^(?<head>[ \t]*DEBUG[ \t]*=[ \t]*)True\b'
         with: '$<head>False'
     residue: ['DEBUG']
+    residueSafe: ['^\s*DEBUG\s*=\s*(?:False\b|os\.environ|env\()']
   - id: py-allowed-hosts
     title: Django ALLOWED_HOSTS wildcard
     title_zh: Django ALLOWED_HOSTS 通配符
@@ -67,8 +69,8 @@ rules:
     remediation: List the exact allowed host names.
     remediation_zh: 明确列出允许的主机名。
   - id: py-hardcoded-secret
-    title: Hard-coded SECRET_KEY
-    title_zh: 硬编码 SECRET_KEY
+    title: Hard-coded credential
+    title_zh: 硬编码凭据
     severity: high
     confidence: medium
     cwe: CWE-798
@@ -79,10 +81,10 @@ rules:
     notPattern: '["\x27][^"\x27\n]{0,400}(?:dev|test|chang|example|dummy|placeholder|xxx|your|todo|fake|sample|replace|secret|default)[^"\x27\n]{0,400}["\x27]\s*(?:[,)#]|$)'
     redactEvidence: true
     group: py-secret-key
-    message: A literal SECRET_KEY in source lets anyone with the code forge sessions and other signed data.
-    message_zh: 源码中的字面量 SECRET_KEY 使任何拿到代码的人都能伪造会话和其他签名数据。
-    remediation: Load SECRET_KEY from the environment or a secret manager and rotate the committed value.
-    remediation_zh: 从环境变量或密钥管理器加载 SECRET_KEY，并轮换已提交的值。
+    message: A literal credential (a secret key, access key, token or password) assigned in source lets anyone with the code use it, for example to forge sessions or call the service it belongs to.
+    message_zh: 源码中赋值的字面量凭据（密钥、访问密钥、令牌或口令）使任何拿到代码的人都能使用它，例如伪造会话或调用其所属服务。
+    remediation: Load the value from the environment or a secret manager, and rotate the committed value.
+    remediation_zh: 从环境变量或密钥管理器加载该值，并轮换已提交的值。
   - id: py-secret-key-literal
     title: SECRET_KEY set to a short or placeholder literal
     title_zh: SECRET_KEY 被设为短字面量或占位值
@@ -137,6 +139,7 @@ rules:
         pattern: '\b(?<name>(?:SESSION|REMEMBER|CSRF)_COOKIE_(?:SECURE|HTTPONLY)|secure|httponly)(?<eq>(?:[\"\x27]\s*\])?\s*=\s*)False\b'
         with: '$<name>$<eq>True'
     residue: ['SESSION_COOKIE_SECURE', 'SESSION_COOKIE_HTTPONLY', 'CSRF_COOKIE_SECURE', 'REMEMBER_COOKIE_SECURE', 'REMEMBER_COOKIE_HTTPONLY', 'secure', 'httponly']
+    residueSafe: ['\b(?:(?:SESSION|REMEMBER|CSRF)_COOKIE_(?:SECURE|HTTPONLY)|secure|httponly)(?:[\"'']\s*\])?\s*=\s*True\b']
   - id: py-cors-wildcard
     title: CORS wildcard origin with credentials
     title_zh: CORS 通配源携带凭证
