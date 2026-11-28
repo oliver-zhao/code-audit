@@ -5,6 +5,7 @@ import type { CoverageReport, CoverageEngine } from "./coverage.js";
 import {
   ADJUSTMENT_DEV_DEPENDENCY,
   ADJUSTMENT_OPTIONAL_DEPENDENCY,
+  ADJUSTMENT_PATH_CONTEXT_PREFIX,
   ADJUSTMENT_PLACEHOLDER,
   PATH_CONTEXTS,
   assignFindingIds,
@@ -108,7 +109,13 @@ import {
   runGitleaksHistory,
   runOsvScanner,
   runSemgrep,
+  runTrivy,
+  parseTrivyVersion,
+  mergeTrivyIntoBuiltin,
+  terraformResourceAt,
+  filesWithTrivyIgnore,
   selectSastTool,
+  type ExternalLicenseRecord,
   type HistoryCandidate,
   type HistoryScanResult,
   type HistoryTarget,
@@ -117,9 +124,16 @@ import {
 
 import { SarifImportError, importSarifFiles, importedToken } from "./sarifImport.js";
 import { classifyPath } from "./pathContext.js";
-import { analyzeDependencies, loadLicensePolicy, type DependencyAnalysis } from "./dependencies.js";
+import { analyzeDependencies, externalLicenseInputs, loadLicensePolicy, type DependencyAnalysis } from "./dependencies.js";
 import { LICENSE_ENGINE, type LicenseInput } from "./licenses.js";
 import { SBOM_FORMATS, type SbomFormat } from "./sbom.js";
+import {
+  DEFAULT_VEX_MAX_AGE_DAYS,
+  applyVex,
+  loadVexFiles,
+  repositoryVexFiles,
+  type VexSource,
+} from "./vex.js";
 import type { RedactRange } from "./redact.js";
 
 export { defaultRulesDir, TOOL_NAME, TOOL_VERSION };
@@ -133,7 +147,8 @@ export type EngineName =
   | "opengrep"
   | "semgrep"
   | "osv-scanner"
-  | "gitleaks";
+  | "gitleaks"
+  | "trivy";
 
 export const ALL_ENGINES: EngineName[] = [
   "builtin",
@@ -141,6 +156,7 @@ export const ALL_ENGINES: EngineName[] = [
   "semgrep",
   "osv-scanner",
   "gitleaks",
+  "trivy",
 ];
 
 export interface ScanOptions {
@@ -263,6 +279,27 @@ export interface ScanOptions {
    * license policy (`--sbom-include-tests`; implied by `untrusted`).
    */
   sbomIncludeTests?: boolean;
+  /**
+   * VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) named by whoever runs
+   * the scan (`--vex`, repeatable). A relative path is taken from the root.
+   * With `untrusted` only a file outside the audited repository is applied.
+   */
+  vex?: string[];
+  /** Do not read `vex.json` and `.vex/*.json` of the audited repository. */
+  noRepoVex?: boolean;
+  /**
+   * Every `vex` file must be inside the root when the scan reads it (MCP):
+   * it is then read through the path jail, never through a link.
+   */
+  vexInsideRoot?: boolean;
+  /** Statements older than this many days are named in a warning (0: never). */
+  vexMaxAgeDays?: number;
+  /**
+   * Also run Trivy's Terraform misconfiguration scanner (`--trivy-terraform`).
+   * Off by default: it downloads remote modules named in the scanned files.
+   * Refused with `offline` and `untrusted`.
+   */
+  trivyTerraform?: boolean;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -274,7 +311,7 @@ function isInsideRoot(root: string, file: string): boolean {
     real = path.resolve(file);
   }
   const relative = path.relative(root, real);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (!(relative === ".." || relative.startsWith("../") || relative.startsWith("..\\")) && !path.isAbsolute(relative));
 }
 
 /** Real path with the file system's own spelling (case), or the resolved path. */
@@ -296,7 +333,7 @@ function isInsideTree(tree: string, file: string, caseInsensitive: boolean): boo
     return caseInsensitive ? normalized.toLowerCase() : normalized;
   };
   const relative = path.relative(fold(canonicalPath(tree)), fold(canonicalPath(file)));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (!(relative === ".." || relative.startsWith("../") || relative.startsWith("..\\")) && !path.isAbsolute(relative));
 }
 
 /**
@@ -354,10 +391,16 @@ function gitFileBetween(root: string, top: string | undefined): string | undefin
  * the directory it scans, so the audited repository can narrow what that
  * engine reports; the scan says so when one is present.
  */
-const EXTERNAL_CONTROL_FILES: ReadonlyArray<{ engines: EngineName[]; files: string[] }> = [
+const EXTERNAL_CONTROL_FILES: ReadonlyArray<{
+  engines: EngineName[];
+  files: string[];
+  /** The engine is told not to read the files with `--untrusted`. */
+  notReadUntrusted?: boolean;
+}> = [
   { engines: ["gitleaks"], files: [".gitleaks.toml", ".gitleaksignore"] },
   { engines: ["opengrep", "semgrep"], files: [".semgrepignore"] },
   { engines: ["osv-scanner"], files: ["osv-scanner.toml"] },
+  { engines: ["trivy"], files: ["trivy.yaml", ".trivyignore"], notReadUntrusted: true },
 ];
 
 export interface ScanResult {
@@ -374,7 +417,16 @@ export interface ScanResult {
    */
   summary: FindingSummary;
   durationMs: number;
+  /**
+   * License results of external engines (Trivy), one record per package or
+   * license file. In memory only: not written to the run, no policy applied.
+   */
+  externalLicenses: ExternalLicenseRecord[];
 }
+
+/** Added to the remediation of every finding of a rule that matches a credential (`redactEvidence`). */
+export const CODE_SECRET_ROTATE =
+  "Remove the credential from the code and rotate it: deleting it is not enough, because it stays in the git history and in every copy of the code.";
 
 export function makeRunId(date: Date): string {
   const stamp = date
@@ -526,6 +578,47 @@ function redactExternalEvidence(finding: Finding, ruleScan: RuleScanResult): Fin
   return evidence === finding.evidence ? finding : { ...finding, evidence };
 }
 
+/** `0.67.2` from the first line of `trivy --version` (`Version: 0.67.2`). */
+function trivyVersionText(probe: string | undefined): string | undefined {
+  const parsed = parseTrivyVersion(probe);
+  return parsed ? `${parsed.major}.${parsed.minor}.${parsed.patch}` : probe;
+}
+
+/**
+ * True for a file (relative, POSIX) that the scan does not cover: below a
+ * directory the inventory skipped as default-excluded (none with
+ * --untrusted but `.git`), below any `.audit/` or `.git/` directory, inside
+ * the run output, or recognised as code-audit output.
+ */
+function trivyScopeFilter(
+  inv: InventoryResult,
+  root: string,
+  outputDirs: readonly string[],
+): (file: string) => boolean {
+  const excluded = new Set(
+    inv.skipped
+      .filter((entry) => entry.reason === "default-excluded directory")
+      .map((entry) => entry.relPath.replace(/\/+$/, "")),
+  );
+  const outputs = outputDirs
+    .map((dir) => path.relative(root, dir).split(path.sep).join("/"))
+    .filter((rel) => rel !== "" && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel));
+  const toolOutput = new Set(inv.toolOutput.map((file) => file.relPath));
+  return (file) => {
+    if (toolOutput.has(file)) return true;
+    if (outputs.some((dir) => file === dir || file.startsWith(`${dir}/`))) return true;
+    const parts = file.split("/");
+    let prefix = "";
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const part = parts[index] as string;
+      if (part === ".audit" || part === ".git") return true;
+      prefix = prefix ? `${prefix}/${part}` : part;
+      if (excluded.has(prefix)) return true;
+    }
+    return false;
+  };
+}
+
 export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const started = (options.now ?? (() => new Date()))();
   const startedMs = Date.now();
@@ -547,6 +640,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const selected = resolveEngines(options);
   // `--untrusted`: nothing the audited repository contains may lower the result.
   const untrusted = options.untrusted === true;
+  if (options.trivyTerraform === true && (offline || untrusted)) {
+    throw new Error(
+      "--trivy-terraform cannot be combined with --offline, --profile quick or --untrusted: Trivy's Terraform scanner downloads remote modules",
+    );
+  }
   // An ignore file named explicitly (`--ignore-file`) by whoever runs the scan
   // still applies under `--untrusted` when it lies OUTSIDE the audited
   // repository (a CI maintainer's file, e.g. taken from the base commit of a
@@ -561,6 +659,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     options.noBaseline !== true && typeof options.baseline === "string" && options.baseline !== ""
       ? options.baseline
       : undefined;
+  const explicitVex = (options.vex ?? []).filter((file) => typeof file === "string" && file !== "");
+  const operatorFilesGiven =
+    explicitIgnoreFile !== undefined || explicitBaseline !== undefined || explicitVex.length > 0;
   const operatorFileNotes: string[] = [];
   const explicitLicensePolicy =
     typeof options.licensePolicy === "string" && options.licensePolicy !== ""
@@ -568,9 +669,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       : undefined;
   // The repository boundary is needed for every operator file named under
   // `--untrusted` (`--license-policy` too).
-  const boundaryNeeded =
-    untrusted &&
-    (explicitIgnoreFile !== undefined || explicitBaseline !== undefined || explicitLicensePolicy !== undefined);
+  const boundaryNeeded = untrusted && (operatorFilesGiven || explicitLicensePolicy !== undefined);
   const workTree = boundaryNeeded
     ? await gitWorkTreeRoot(validated.root, { pathEnv: options.pathEnv })
     : undefined;
@@ -578,9 +677,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   // any other repository) between the root and its work tree's top level
   // makes the repository boundary unknowable: refuse operator files.
   const gitFileAt = boundaryNeeded ? gitFileBetween(validated.root, workTree) : undefined;
-  if (gitFileAt !== undefined && (explicitIgnoreFile !== undefined || explicitBaseline !== undefined)) {
+  if (gitFileAt !== undefined && operatorFilesGiven) {
     operatorFileNotes.push(
-      `--ignore-file and --baseline are not applied with --untrusted: ${gitFileAt} is a file (a gitfile), not a directory, so the boundary of the audited repository cannot be determined`,
+      `--ignore-file, --baseline and --vex are not applied with --untrusted: ${gitFileAt} is a file (a gitfile), not a directory, so the boundary of the audited repository cannot be determined`,
     );
   }
   // Paths are compared in canonical form (real path with the file system's
@@ -631,6 +730,39 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   if (options.sbom !== undefined && !SBOM_FORMATS.includes(options.sbom)) {
     throw new Error(`unknown SBOM format: ${String(options.sbom)} (supported: ${SBOM_FORMATS.join(", ")})`);
   }
+  // `--vex <file>`: VEX documents named by whoever runs the scan. With
+  // `--untrusted` only a file outside the repository (absolute path) is
+  // read, like --ignore-file; a file inside it belongs to the repository.
+  const vexSources: VexSource[] = [];
+  const refusedVex: string[] = [];
+  for (const file of explicitVex) {
+    if (untrusted && !outsideRepository(file)) {
+      refusedVex.push(file);
+      continue;
+    }
+    const abs = path.isAbsolute(file) ? path.resolve(file) : path.resolve(validated.root, file);
+    assertReadable(abs, "--vex");
+    const inside = isInsideRoot(validated.root, abs);
+    if (options.vexInsideRoot === true && !inside) {
+      throw new Error(`PATH_OUTSIDE_ROOT: VEX file is not inside the audit root: ${file}`);
+    }
+    vexSources.push({
+      abs,
+      display: inside ? path.relative(fs.realpathSync(validated.root), fs.realpathSync(abs)).split(path.sep).join("/") : abs,
+      origin: inside || (workTree !== undefined && isInsideTree(workTree, abs, caseInsensitive)) ? "repository" : "operator",
+    });
+  }
+  // The repository's own VEX files: never with --untrusted.
+  const repositoryVex = options.noRepoVex === true ? [] : repositoryVexFiles(validated.root);
+  if (!untrusted) {
+    for (const rel of repositoryVex) {
+      vexSources.push({ abs: path.join(validated.root, rel), display: rel, origin: "repository" });
+    }
+  }
+  const vexMaxAgeDays =
+    options.vexMaxAgeDays !== undefined && Number.isFinite(options.vexMaxAgeDays) && options.vexMaxAgeDays >= 0
+      ? Math.floor(options.vexMaxAgeDays)
+      : DEFAULT_VEX_MAX_AGE_DAYS;
   const noInlineIgnore = untrusted || options.noInlineIgnore === true;
   const builtinEnabled = selected.has("builtin");
   const pathEnv = options.pathEnv;
@@ -731,7 +863,14 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         };
       }
     }
-    const inv = inventory(validated.root, { ownRunDirs: [runDir], untrusted });
+    // The SARIF files of `--import` are input, not source: never inventoried.
+    const inv = inventory(validated.root, {
+      ownRunDirs: [runDir],
+      untrusted,
+      ...(options.imports && options.imports.length > 0
+        ? { excludeFiles: options.imports.map((file) => path.resolve(file)) }
+        : {}),
+    });
     const ruleScan = builtinEnabled
       ? scanRules(inv.files, ruleSet, { inlineIgnore: !noInlineIgnore })
       : emptyRuleScan();
@@ -778,13 +917,24 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       const fix = suggestFix(hit.rule, hitLine(hit), hit.line);
       return fix ? { fix } : {};
     };
+    // `confidenceByMatch`: the first entry whose pattern matches the evidence.
+    const variantOfHit = (hit: RuleHit): { confidence: Confidence; message?: string } => {
+      const entries = hit.rule.confidenceByMatch ?? [];
+      const compiled = hit.rule.compiled.confidenceByMatch ?? [];
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        const pattern = compiled[index];
+        if (entry && pattern?.test(hit.evidence)) return { confidence: entry.confidence, ...(entry.message ? { message: entry.message } : {}) };
+      }
+      return { confidence: hit.rule.confidence };
+    };
     const findingOfHit = (hit: RuleHit): Finding =>
       createFinding({
         ruleId: hit.rule.id,
         title: hit.rule.title,
         category: categoryFor(hit.rule, hit.file.language),
         severity: hit.rule.severity,
-        confidence: hit.rule.confidence,
+        confidence: variantOfHit(hit).confidence,
         kind: hit.rule.kind,
         cwe: hit.rule.cwe,
         owasp: hit.rule.owasp,
@@ -792,8 +942,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         file: hit.file.relPath,
         startLine: hit.line,
         evidence: hit.evidence,
-        message: hit.rule.message,
-        remediation: hit.rule.remediation,
+        message: variantOfHit(hit).message ?? hit.rule.message,
+        // A credential found by a code rule gets the advice of the secret engines.
+        remediation: hit.rule.redactEvidence ? `${hit.rule.remediation} ${CODE_SECRET_ROTATE}` : hit.rule.remediation,
         references: hit.rule.references ?? [
           hit.rule.cwe,
           ...(hit.rule.owasp ? [hit.rule.owasp] : []),
@@ -871,11 +1022,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const warnings = [...inv.warnings, ...ruleScan.warnings, ...secretScan.warnings];
     for (const warning of outputWarnings) warnings.push(warning);
     // Temporary entries that killed Gitleaks / history runs left behind.
-    if (historyOption || selected.has("gitleaks")) {
+    if (historyOption || selected.has("gitleaks") || selected.has("trivy")) {
       const swept = sweepStaleTempEntries();
       if (swept > 0) {
         warnings.push(
-          `removed ${swept} stale temporary entr${swept === 1 ? "y" : "ies"} of earlier code-audit runs (code-audit-history-* / code-audit-gitleaks-*) from the system temporary directory`,
+          `removed ${swept} stale temporary entr${swept === 1 ? "y" : "ies"} of earlier code-audit runs (code-audit-history-* / code-audit-gitleaks-* / code-audit-trivy-*) from the system temporary directory`,
         );
       }
     }
@@ -889,6 +1040,10 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const externalTools: ExternalToolRecord[] = [];
     const externalSastSecrets: Finding[] = [];
     const externalSca: Finding[] = [];
+    // Trivy misconfigurations: folded into the built-in IaC findings they
+    // duplicate before the cross-engine dedupe.
+    const externalTrivy: Finding[] = [];
+    const externalLicenses: ExternalLicenseRecord[] = [];
     let osvReportedFiles: string[] = [];
 
     if (builtinEnabled) {
@@ -943,6 +1098,14 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         detail: "not selected by --engines",
       });
     }
+    if (!selected.has("trivy")) {
+      engines.push({
+        name: "trivy",
+        enabled: false,
+        status: "disabled",
+        detail: "not selected by --engines",
+      });
+    }
 
     // ---- External engines (Opengrep/Semgrep, OSV-Scanner, Gitleaks) ----
     // The three tools are independent, so they run concurrently. Each returns a
@@ -955,6 +1118,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       tool?: ExternalToolRecord;
       /** Gitleaks: SHA-256 of the secret of each finding (memory only). */
       secretHashes?: Map<Finding, string>;
+      /** Trivy: license records. */
+      licenses?: ExternalLicenseRecord[];
     }
 
     const runSastEngine = async (): Promise<EngineOutcome> => {
@@ -1086,10 +1251,94 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       };
     };
 
+    const runTrivyEngine = async (): Promise<EngineOutcome> => {
+      const info = await findTool("trivy", { pathEnv });
+      if (!info) {
+        return {
+          engine: { name: "trivy", enabled: false, status: "missing", detail: "not found on PATH" },
+          findings: [],
+          warnings: ["external tool not found: trivy (skipped)"],
+          reportedFiles: [],
+        };
+      }
+      const version = trivyVersionText(info.version) ?? "unknown";
+      const tool: ExternalToolRecord = {
+        name: "trivy",
+        path: info.path,
+        ...(info.version ? { version } : {}),
+      };
+      const extraWarnings: string[] = [];
+      const ignored = filesWithTrivyIgnore(inv.files);
+      if (ignored.length > 0) {
+        extraWarnings.push(
+          `${ignored.length} file(s) of the audited repository carry trivy:ignore comments (${ignored.slice(0, 3).join(", ")}${ignored.length > 3 ? ", ..." : ""}): trivy honours them and may report less because of them (the built-in rules do not)`,
+        );
+      }
+      const startedAt = Date.now();
+      const result = await runTrivy({
+        root: validated.root,
+        toolPath: info.path,
+        ...(info.version ? { version } : {}),
+        offline,
+        untrusted,
+        ...(options.trivyTerraform === true ? { terraform: true } : {}),
+      });
+      const durationMs = Date.now() - startedAt;
+      const base = { name: "trivy", enabled: true, durationMs };
+      // Results in files the scan does not cover (default-excluded
+      // directories unless --untrusted, `.audit/`, the run output) are not
+      // findings: the built-in engines do not read those files either.
+      const outside = trivyScopeFilter(inv, validated.root, [runDir, output.outDir]);
+      const inScope = result.findings.filter((finding) => !outside(finding.file));
+      const outOfScope = result.findings.length - inScope.length;
+      const mode = untrusted
+        ? "; --untrusted: repository trivy.yaml/.trivyignore not read, no network"
+        : offline
+          ? "; offline: checks bundle not updated"
+          : "";
+      const scanners =
+        options.trivyTerraform === true
+          ? "; terraform scanner on (--trivy-terraform)"
+          : "; terraform scanner off (built-in Terraform rules)";
+      const licensePart = result.license.ok
+        ? `${result.licenses.length} license records`
+        : `license scan failed (${result.license.outcome.timedOut ? "timed out" : `exit code ${result.license.outcome.exitCode}`})`;
+      const warningsOut = [...extraWarnings, ...result.warnings];
+      if (outOfScope > 0) {
+        warningsOut.push(
+          `${outOfScope} trivy result(s) in files outside the scan's scope (default-excluded directories, .audit/, the run output) were not used`,
+        );
+      }
+      if (result.ok) {
+        return {
+          engine: {
+            ...base,
+            status: result.license.ok ? "ok" : "partial",
+            detail: `${inScope.length} misconfigurations in ${result.configFiles} config files${outOfScope > 0 ? ` (${outOfScope} outside the scan scope not used)` : ""}, ${licensePart}, version ${version} (${durationMs} ms)${mode}${scanners}`,
+          },
+          findings: inScope,
+          warnings: warningsOut,
+          reportedFiles: [],
+          tool,
+          licenses: result.licenses,
+        };
+      }
+      const why = result.outcome.timedOut ? "timed out" : `exit code ${result.outcome.exitCode}`;
+      return {
+        engine: { ...base, status: result.outcome.timedOut ? "timeout" : "failed", detail: `misconfiguration scan: ${why}; ${licensePart}` },
+        findings: [],
+        warnings: warningsOut,
+        reportedFiles: [],
+        tool,
+        licenses: result.licenses,
+      };
+    };
+
     const externalTasks: Array<() => Promise<EngineOutcome>> = [];
     if (selected.has("opengrep") || selected.has("semgrep")) externalTasks.push(runSastEngine);
     if (selected.has("osv-scanner")) externalTasks.push(runOsvEngine);
     if (selected.has("gitleaks")) externalTasks.push(runGitleaksEngine);
+    if (selected.has("trivy")) externalTasks.push(runTrivyEngine);
     // The history scan runs alongside the other external engines.
     const historyStarted = Date.now();
     const historyPromise: Promise<HistoryScanResult> | undefined = historyPlan
@@ -1117,10 +1366,15 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       engines.push(outcome.engine);
       for (const warning of outcome.warnings) warnings.push(warning);
       if (outcome.tool) externalTools.push(outcome.tool);
-      if (outcome.engine.status !== "ok") continue;
+      // Trivy's license run stands on its own: its records count even when
+      // the misconfiguration run failed.
+      if (outcome.engine.name === "trivy") for (const record of outcome.licenses ?? []) externalLicenses.push(record);
+      if (outcome.engine.status !== "ok" && !(outcome.engine.name === "trivy" && outcome.engine.status === "partial")) continue;
       if (outcome.engine.name === "osv-scanner") {
         for (const finding of outcome.findings) externalSca.push(finding);
         osvReportedFiles = outcome.reportedFiles;
+      } else if (outcome.engine.name === "trivy") {
+        for (const finding of outcome.findings) externalTrivy.push(redactExternalEvidence(finding, ruleScan));
       } else {
         for (const finding of outcome.findings) {
           const hash = outcome.secretHashes?.get(finding);
@@ -1311,7 +1565,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         packages,
         ...(licensePolicy.policy ? { policy: licensePolicy.policy } : {}),
         licenseFromInstalled: options.licenseFromInstalled === true,
-        ...(options.licenseInputs ? { licenseInputs: options.licenseInputs } : {}),
+        licenseInputs: [...(options.licenseInputs ?? []), ...externalLicenseInputs(externalLicenses)],
         ...(options.sbom ? { sbom: options.sbom } : {}),
         timestamp: started,
         incomplete: collected.incomplete,
@@ -1375,16 +1629,20 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       testRegions?.get(finding.file)?.some(
         (region) => finding.startLine >= region.from && finding.startLine <= region.to,
       ) === true;
-    const withPathContext = (finding: Finding): Finding => {
+    const withPathContext = (finding: Finding, extra: { ignoreSeverityExemption?: boolean } = {}): Finding => {
+      // Applied once: Trivy findings and the hits they may fold into get it
+      // before the fold. (A merge restores the engines' confidences and
+      // drops the adjustment: it is then applied again.)
+      if (finding.adjustments?.some((reason) => reason.startsWith(ADJUSTMENT_PATH_CONTEXT_PREFIX))) return finding;
       const info = fileInfo.get(finding.file);
       if (!info?.pathContext && inTestRegion(finding)) {
         return applyPathContext(
           finding,
           { ...info, pathContext: "test", pathContextSource: "region" },
-          { includeTests },
+          { includeTests, ...extra },
         );
       }
-      return applyPathContext(finding, info, { includeTests });
+      return applyPathContext(finding, info, { includeTests, ...extra });
     };
     // Dev-only dependencies: an advisory in build or test tooling rarely
     // affects what is shipped. It becomes a low-confidence candidate (out of
@@ -1444,29 +1702,81 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       historyCoverage.findings = historyFindings.length;
       historyCoverage.annotated += historyLineMatches;
     }
+    // Trivy results take no part in the cross-engine dedupe. After every
+    // other merge and after path context (the same lowering as built-in hits;
+    // Trivy's own "critical" does not exempt a result), a result of a check
+    // the map pairs with a built-in rule is recorded on a counted built-in
+    // finding of that rule at the same place, which keeps its identity; every
+    // other result is a finding of its own.
+    const contextFindings = mergedSastSecrets.map((finding) => withPathContext(finding));
+    const contextHotspots = ruleHotspots.map((finding) => withPathContext(finding));
+    const contextTrivy = externalTrivy.map((finding) => withPathContext(finding, { ignoreSeverityExemption: true }));
+    const terraformTexts = new Map<string, string | undefined>();
+    const trivyMerge = mergeTrivyIntoBuiltin(contextFindings, contextHotspots, contextTrivy, {
+      minConfidence,
+      resourceAt: (file, line) => {
+        if (!/\.tf$/i.test(file)) return undefined;
+        if (!terraformTexts.has(file)) {
+          let text: string | undefined;
+          try {
+            const abs = path.join(validated.root, file);
+            if (fs.statSync(abs).size <= MAX_TEXT_FILE_BYTES) text = fs.readFileSync(abs, "utf8");
+          } catch {
+            text = undefined;
+          }
+          terraformTexts.set(file, text);
+        }
+        const text = terraformTexts.get(file);
+        return text === undefined ? undefined : terraformResourceAt(text, line);
+      },
+    });
     const merged = dedupeFindings(
       disambiguateFingerprints([
-        ...mergedSastSecrets,
+        ...trivyMerge.findings,
+        ...trivyMerge.remaining,
         ...historyFindings.map(withPlaceholderPolicy),
         ...mergedSca,
         ...(dependencyAnalysis?.licenses?.findings ?? []),
         ...inlineSuppressedFindings,
       ]),
-    ).map(withPathContext);
+    ).map((finding) => withPathContext(finding));
     const sorted = sortFindings(merged);
     let findings = assignFindingIds(sorted, started.getUTCFullYear());
     let hotspots = assignHotspotIds(
       sortFindings(
         dedupeFindings(
           disambiguateFingerprints([
-            ...ruleHotspots,
+            ...contextHotspots,
             ...lockfileHotspots,
             ...inlineSuppressedHotspots,
           ]),
-        ).map(withPathContext),
+        ).map((finding) => withPathContext(finding)),
       ),
       started.getUTCFullYear(),
     );
+
+    // ---- VEX: statements about dependency advisories ----
+    // Applied before the ignore file; a suppressed finding stays listed.
+    const loadedVex = loadVexFiles(vexSources, { now: started, maxAgeDays: vexMaxAgeDays, root: validated.root });
+    for (const warning of loadedVex.warnings) warnings.push(warning);
+    if (untrusted && options.noRepoVex !== true && repositoryVex.length > 0) {
+      warnings.push(
+        `--untrusted: ${repositoryVex.length} VEX file(s) of the audited repository (${repositoryVex.slice(0, 3).join(", ")}${repositoryVex.length > 3 ? ", ..." : ""}) were not read`,
+      );
+    }
+    for (const file of refusedVex) {
+      warnings.push(
+        `--vex is not applied with --untrusted: ${file} is inside the audited directory or its git work tree, or not an absolute path (name a file outside the repository)`,
+      );
+    }
+    for (const source of vexSources) {
+      if (untrusted && source.origin === "operator") {
+        warnings.push(`--untrusted: applied the VEX file given with --vex: ${source.abs}`);
+      }
+    }
+    const vexResult = applyVex(findings, loadedVex.statements);
+    findings = vexResult.findings;
+    for (const warning of vexResult.warnings) warnings.push(warning);
 
     // ---- Ignore file: mark matching findings and hotspots as suppressed ----
     const ignorePath = resolveIgnoreFile({
@@ -1540,7 +1850,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     if (imported) {
       const folded = mergeImportedInto(findings, importedDeduped);
       const addedImported = dedupeFindings(disambiguateFingerprints([...folded.added, ...importedSuppressed]))
-        .map(withPathContext)
+        .map((finding) => withPathContext(finding))
         .map(applySuppression);
       // A merge works on the confidences the engines reported: the path
       // context is applied to the merged finding again.
@@ -1683,6 +1993,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         isInsideRoot(validated.root, ignorePath),
       // With `--untrusted` only the tool's own `.audit/` directory is left.
       toolOutputFiles: untrusted ? 0 : inv.toolOutput.length + inv.toolOutputUnread,
+      vexFromRepository: loadedVex.files.some((file) => file.origin === "repository" && file.statements > 0),
       excludedSourceFiles: inv.excludedSource,
     };
     if (inv.toolOutputUnread > 0) {
@@ -1695,6 +2006,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       // --untrusted).
       const historyReads =
         historyPlan !== undefined && !untrusted && control.engines.includes("gitleaks");
+      if (untrusted && control.notReadUntrusted) continue;
       if (!control.engines.some((engine) => selected.has(engine)) && !historyReads) continue;
       const present = control.files.filter((name) => fs.existsSync(path.join(validated.root, name)));
       if (present.length > 0) {
@@ -1730,6 +2042,17 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       !includeTests,
     );
     if (historyCoverage) coverage.history = historyCoverage;
+    if (vexSources.length > 0 || refusedVex.length > 0 || (untrusted && repositoryVex.length > 0)) {
+      coverage.vex = {
+        files: loadedVex.files,
+        statements: loadedVex.statements.length,
+        suppressed: vexResult.suppressed,
+        annotated: vexResult.annotated,
+        underInvestigation: vexResult.underInvestigation,
+        maxAgeDays: vexMaxAgeDays,
+        repositoryFilesRead: !untrusted && options.noRepoVex !== true,
+      };
+    }
 
     // The path classification comes from the audited repository. Counts go
     // into the run so every report can show how much it changed.
@@ -1813,6 +2136,16 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ...(options.sbomIncludeTests === true ? { sbomIncludeTests: true } : {}),
         ...(options.sbom ? { sbom: options.sbom } : {}),
         ...(licensePolicy.policy?.source ? { licensePolicy: licensePolicy.policy.source } : {}),
+        // VEX files that were read (explicit and from the repository).
+        ...(vexSources.length > 0
+          ? {
+              vex: vexSources.map((source) => ({ file: source.display, origin: source.origin })),
+            }
+          : {}),
+        ...(options.noRepoVex === true ? { noRepoVex: true } : {}),
+        ...(untrusted && vexSources.some((source) => source.origin === "operator")
+          ? { operatorVex: vexSources.filter((source) => source.origin === "operator").map((source) => source.abs) }
+          : {}),
       },
       startedAt: started.toISOString(),
       finishedAt: finished.toISOString(),
@@ -1891,6 +2224,10 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       ...(explicitIgnoreFile !== undefined ? [explicitIgnoreFile] : []),
       ...(explicitBaseline !== undefined ? [explicitBaseline] : []),
       ...(licensePolicy.file !== undefined ? [licensePolicy.file] : []),
+      // Explicit VEX files outside the root by absolute path; those inside by
+      // their relative path (the repository ones are listed by toolConfigHashes).
+      ...vexSources.filter((source) => source.origin === "operator" || path.isAbsolute(source.display)).map((source) => source.abs),
+      ...vexSources.filter((source) => !path.isAbsolute(source.display)).map((source) => source.display),
     ]);
     run.integrity = {
       records: recordsDigest([...findings, ...hotspots]),
@@ -1959,6 +2296,6 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       });
     }
 
-    return { runId, runDir, findings, hotspots, coverage, warnings, run, summary, durationMs };
+    return { runId, runDir, findings, hotspots, coverage, warnings, run, summary, durationMs, externalLicenses };
   }
 }

@@ -451,3 +451,10 @@ describe("N3/N5: yarn classic", () => {
     expect(result.warnings.some((w) => w.includes("not checked against OSV"))).toBe(true);
   }, 60_000);
 });
+
+describe("integration with F13 VEX", () => {
+  it("a VEX product written from code-audit's lower-cased Go purl matches the mixed-case module", async () => {
+    const { vexPackageKey } = await import("../src/vex.js");
+    expect(vexPackageKey("Go", "github.com/azure/azure-sdk-for-go")).toBe(vexPackageKey("Go", "github.com/Azure/azure-sdk-for-go"));
+  });
+});

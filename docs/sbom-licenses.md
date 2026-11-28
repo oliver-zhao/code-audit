@@ -177,7 +177,8 @@ Every license statement records its source:
 |---|---|---|
 | `lockfile` | `license` of `package-lock.json` entries (other lockfile formats carry no license) | always |
 | `installed` | the `package.json` where the lockfile says the package is installed (`node_modules/<name>`, also nested copies `node_modules/a/node_modules/<name>`; `license` or legacy `licenses`; only when its `version` is the locked one) and `*.dist-info/METADATA` in `<lockfile dir>/.venv` or `venv` (`License-Expression`, `License ::` classifiers, a short `License`) | only with `--license-from-installed` |
-| other engines | statements handed in as `LicenseInput` records (package, version, license, source), e.g. Trivy's license results | when that engine runs |
+| `trivy` | Trivy's license results (`trivy fs --scanners license`, see [engines.md](engines.md)): each package license whose file names an ecosystem (lockfile, manifest, `node_modules`, `site-packages`); OS packages and loose license files are left out. Used only for packages whose lockfile gives no license, for the versions the lockfiles list (every listed version when Trivy names none) | when the `trivy` engine runs in a scan with an SBOM or a policy |
+| other engines | statements handed in as `LicenseInput` records (package, version, license, source) | when that engine runs |
 
 Installed metadata is read through the path jail: nothing outside the audit
 root, no symbolic link that leaves it, at most 20000 files of 1 MiB. The Cargo

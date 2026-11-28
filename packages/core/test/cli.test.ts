@@ -140,6 +140,14 @@ describe("CLI exit codes", () => {
     expect(result.stderr).toContain("Usage:");
     expect(result.stderr).not.toContain("用法");
   });
+
+  it("refuses --trivy-terraform without network or with --untrusted", () => {
+    for (const extra of [["--offline"], ["--untrusted"], ["--profile", "quick"]]) {
+      const result = run(["scan", VULNERABLE, "--trivy-terraform", ...extra]);
+      expect(result.status, extra.join(" ")).toBe(2);
+      expect(result.stderr).toContain("--trivy-terraform cannot be combined");
+    }
+  });
 });
 
 describe("doctor", () => {
@@ -154,6 +162,7 @@ describe("doctor", () => {
       "semgrep",
       "osv-scanner",
       "gitleaks",
+      "trivy",
     ]);
   });
 });

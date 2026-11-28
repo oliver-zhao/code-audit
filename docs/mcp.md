@@ -142,7 +142,7 @@ Starts a scan in the background and returns immediately.
 | `failOn` | `info` \| `low` \| `medium` \| `high` \| `critical` | `high` | Severity threshold recorded in the run (`--fail-on`). |
 | `minConfidence` | `low` \| `medium` \| `high` | `medium` | Confidence threshold of the headline (`--min-confidence`). |
 | `formats` | list of `md`, `json`, `sarif` | all three | Report files to write (`--format`). |
-| `engines` | list of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks` | builtin + installed tools | Engines to run (`--engines`). |
+| `engines` | list of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks`, `trivy` | builtin + installed tools | Engines to run (`--engines`). |
 | `lang` | `en` \| `zh` | `en` | Report language (`--lang`). |
 | `baseline` | string | `<root>/.code-audit-baseline.json` if present | Baseline file; must resolve inside the root (`--baseline`). |
 | `noBaseline` | boolean | false | Use no baseline (`--no-baseline`). |
@@ -152,6 +152,9 @@ Starts a scan in the background and returns immediately.
 | `includeDev` | boolean | false | Dev and optional dependency advisories at full weight (`--include-dev`). |
 | `includePlaceholders` | boolean | false | Placeholder-looking secrets at normal confidence (`--include-placeholders`). |
 | `noIgnoreFile` | boolean | false | Do not apply `.code-audit-ignore` (`--no-ignore-file`). |
+| `vex` | list of strings | none | VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) applied to dependency findings (`--vex`; at most 64). Every path must resolve inside the audit root (`PATH_OUTSIDE_ROOT` otherwise, also when the file has moved outside it by the time the scan reads it), so it counts as a file of the repository: not applied with `untrusted`. See [vex.md](vex.md). |
+| `noRepoVex` | boolean | false | Do not read `vex.json` and `.vex/*.json` of the root (`--no-repo-vex`). |
+| `vexMaxAgeDays` | integer | 365 | Warn about VEX statements older than this many days; 0 never (`--vex-max-age`). |
 | `untrusted` | boolean | false | The repository cannot lower its own result; implies the six switches above and scans default-excluded directories (`--untrusted`). |
 | `profile` | `quick` \| `standard` | `standard` | `quick`: built-in engines only and no OSV.dev lookups; `standard`: every installed engine (`--profile`). |
 | `since` | string | none | Only findings in files changed since this git ref (`--since`). |
@@ -186,7 +189,11 @@ leaves out the dismissal counts and `dismissedWarning`, `reviewed` /
 `summary` as the scan left them, before any verdict, and adds
 `blind: true`). Poll it
 after `audit_start` until `phase` is
-`complete` or `failed`.
+`complete` or `failed`. A run that imported SARIF files also has
+`imports` (and `summary.imports`): `results` taken from the files,
+`findings` with an imported result, of them `merged` (code-audit findings
+an imported result was merged into) and `standalone` (imported results
+only).
 
 While the scan runs: `runId`, `runDir`, `root`, `phase: "running"`,
 `startedAt`, `updatedAt`, `progress` and zero counts. When it failed:
@@ -313,7 +320,17 @@ to the hit line, `suggestion` (the first replacement, wrapped like repository
 content, and `more_replacements`); it is a suggestion for the patch you
 write, never applied by the server. After [`audit_verify_fix`](#audit_verify_fix)
 an item has `fix_verification` (`result`, `reason`, `checked_at`; not in
-blind mode). An item with a
+blind mode). An item that more than one engine reported, or that came from
+an imported SARIF file, has `engines` (every engine, for example
+`["builtin-rules", "import:codeql"]` for a code-audit finding a CodeQL
+result was merged into) and `imported_from` (the imported tools, for
+example `["codeql"]`).
+A suppressed item has `suppression`: `source` (`ignore-file`,
+`inline`, `sarif`, `vex`), `origin` (`repository` for an inline comment or a
+VEX file of the audited repository, `operator` for a `--vex` file outside it,
+`imported` for a SARIF suppression, `unknown` for the ignore file) and
+`justification` (the stated reason, redacted, cut at 300 characters and
+wrapped like repository content). An item with a
 verdict also has `independently_reviewed` (boolean), when it is true
 `independent_status` (the agreeing independent reviewer's own status, which
 can be weaker than the decision: `likely` for a `confirmed` finding) and, for `proof_gap`,

@@ -62,7 +62,7 @@ const USAGE = `code-audit ${TOOL_VERSION}
 Usage:
   code-audit scan <path> [--profile quick|standard] [--format md,json,sarif]
                         [--out <dir>] [--offline] [--no-external]
-                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks]
+                        [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks,trivy]
                         [--fail-on info|low|medium|high|critical]
                         [--min-confidence low|medium|high] [--lang en|zh]
                         [--rules <dir>] [--ignore-file <path>] [--no-ignore-file]
@@ -72,7 +72,8 @@ Usage:
                         [--since <git-ref> [--diff-lines]] [--ci] [--latest-link]
                         [--allow-sensitive-root]
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
-                        [--import <sarif-file>]...
+                        [--import <sarif-file>]... [--trivy-terraform]
+                        [--vex <file>]... [--no-repo-vex] [--vex-max-age <days>]
                         [--sbom cyclonedx|spdx[=<file>]] [--license-policy <file>]
                         [--license-from-installed] [--fail-on-license]
                         [--sbom-include-tests]
@@ -204,6 +205,18 @@ Scan options:
   --sbom-include-tests   keep lockfiles in test, example and docs paths in the
                          SBOM and the license check (left out by default;
                          always kept with --untrusted)
+  --vex <file>           apply an OpenVEX v0.2.0 or CycloneDX VEX document to the
+                         dependency findings (repeatable; at most 64 files of
+                         8 MiB): not_affected suppresses the finding (listed,
+                         not counted), fixed in the installed version too;
+                         see docs/vex.md. vex.json and .vex/*.json of the
+                         target are read as well (never with --untrusted)
+  --no-repo-vex          do not read vex.json and .vex/*.json of the target
+  --vex-max-age <days>   warn about VEX statements older than this (default 365;
+                         0 turns the warning off); they are still applied
+  --trivy-terraform      also run Trivy's Terraform scanner (off by default: it
+                         downloads remote modules named in the scanned files);
+                         refused with --offline, --profile quick and --untrusted
   --profile <name>       standard (default): every installed engine, OSV.dev lookups;
                          quick: built-in engines only, no network (same as
                          --no-external --offline; --engines still applies)
@@ -240,9 +253,10 @@ Auditing a repository you do not trust:
                --include-tests --include-dev --include-placeholders, scans
                default-excluded directories (build, dist, vendor, ...; not .git)
                and the tool's own adapter files and earlier reports.
-               An --ignore-file or --baseline given as an absolute path
-               OUTSIDE the target still applies (a file kept by the CI
-               maintainer, e.g. taken from the base commit of a PR).
+               An --ignore-file, --baseline or --vex given as an absolute
+               path OUTSIDE the target still applies (a file kept by the CI
+               maintainer, e.g. taken from the base commit of a PR); the
+               target's own vex.json and .vex/ are not read.
 
 Exit codes:
   0  completed and no finding reached the thresholds
@@ -276,6 +290,11 @@ const TOOL_META: ToolMeta[] = [
     name: "gitleaks",
     url: "https://github.com/gitleaks/gitleaks",
     install: "install gitleaks with your package manager or from the release page",
+  },
+  {
+    name: "trivy",
+    url: "https://trivy.dev",
+    install: "optional (misconfigurations and licenses): install trivy with your package manager or from the release page",
   },
 ];
 
@@ -321,6 +340,10 @@ interface ScanArgs {
   licenseFromInstalled: boolean;
   failOnLicense: boolean;
   sbomIncludeTests: boolean;
+  vex: string[];
+  noRepoVex: boolean;
+  vexMaxAgeDays?: number;
+  trivyTerraform: boolean;
 }
 
 /** `cyclonedx`, `spdx`, `cyclonedx=<file>` or `spdx=<file>`. */
@@ -364,12 +387,16 @@ function parseScanArgs(args: string[]): ScanArgs {
   let allowSensitive = false;
   let history: boolean | string | undefined;
   let strictEvidence = false;
+  let trivyTerraform = false;
   const imports: string[] = [];
   let sbom: { format: SbomFormat; file?: string } | undefined;
   let licensePolicy: string | undefined;
   let licenseFromInstalled = false;
   let failOnLicense = false;
   let sbomIncludeTests = false;
+  const vex: string[] = [];
+  let noRepoVex = false;
+  let vexMaxAgeDays: number | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
@@ -486,6 +513,8 @@ function parseScanArgs(args: string[]): ScanArgs {
       history = arg.slice("--history=".length);
     } else if (arg === "--strict-evidence") {
       strictEvidence = true;
+    } else if (arg === "--trivy-terraform") {
+      trivyTerraform = true;
     } else if (arg === "--import") {
       imports.push(takeValue(args, index + 1, arg));
       index += 1;
@@ -503,6 +532,17 @@ function parseScanArgs(args: string[]): ScanArgs {
       failOnLicense = true;
     } else if (arg === "--sbom-include-tests") {
       sbomIncludeTests = true;
+    } else if (arg === "--vex") {
+      // Relative to the working directory, like every path typed at a shell.
+      vex.push(path.resolve(takeValue(args, index + 1, arg)));
+      index += 1;
+    } else if (arg === "--no-repo-vex") {
+      noRepoVex = true;
+    } else if (arg === "--vex-max-age") {
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      if (!/^\d{1,5}$/.test(value)) throw new CliError("--vex-max-age takes a number of days (0-99999)");
+      vexMaxAgeDays = Number(value);
     } else if (arg.startsWith("-")) {
       throw new CliError(`unknown argument: ${arg}`);
     } else if (!root) {
@@ -513,6 +553,11 @@ function parseScanArgs(args: string[]): ScanArgs {
   }
 
   if (!root) throw new CliError("scan requires a target path");
+  if (trivyTerraform && (offline || untrusted || profile === "quick")) {
+    throw new CliError(
+      "--trivy-terraform cannot be combined with --offline, --profile quick or --untrusted: Trivy's Terraform scanner downloads remote modules",
+    );
+  }
   if (diffLines && since === undefined) {
     throw new CliError("--diff-lines requires --since <git-ref>");
   }
@@ -550,6 +595,10 @@ function parseScanArgs(args: string[]): ScanArgs {
     licenseFromInstalled,
     failOnLicense,
     sbomIncludeTests,
+    vex,
+    noRepoVex,
+    ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
+    trivyTerraform,
   };
 }
 
@@ -562,6 +611,12 @@ function operatorFileLines(run: Record<string, unknown>): string[] {
   }
   if (typeof args.operatorBaseline === "string") {
     lines.push(`WARNING: --untrusted, but the baseline given with --baseline was applied: ${args.operatorBaseline}`);
+  }
+  const operatorVex = (args as { operatorVex?: unknown }).operatorVex;
+  if (Array.isArray(operatorVex)) {
+    for (const file of operatorVex) {
+      if (typeof file === "string") lines.push(`WARNING: --untrusted, but the VEX file given with --vex was applied: ${file}`);
+    }
   }
   return lines;
 }
@@ -601,6 +656,10 @@ async function runScan(args: string[]): Promise<number> {
     ...(parsed.licenseFromInstalled ? { licenseFromInstalled: true } : {}),
     ...(parsed.failOnLicense ? { failOnLicense: true } : {}),
     ...(parsed.sbomIncludeTests ? { sbomIncludeTests: true } : {}),
+    ...(parsed.vex.length > 0 ? { vex: parsed.vex } : {}),
+    ...(parsed.noRepoVex ? { noRepoVex: true } : {}),
+    ...(parsed.vexMaxAgeDays !== undefined ? { vexMaxAgeDays: parsed.vexMaxAgeDays } : {}),
+    ...(parsed.trivyTerraform ? { trivyTerraform: true } : {}),
   });
   // `--sbom <format>=<file>`: a copy of the run's SBOM at the path named.
   if (parsed.sbom?.file) {
@@ -1223,10 +1282,14 @@ async function runDoctor(args: string[]): Promise<number> {
   const gitleaksAvailable = externalTools.some(
     (tool) => tool.name === "gitleaks" && tool.found,
   );
+  const trivyAvailable = externalTools.some(
+    (tool) => tool.name === "trivy" && tool.found,
+  );
   const tier1 = [
     ...(sastAvailable ? ["opengrep/semgrep"] : []),
     ...(osvAvailable ? ["osv-scanner"] : []),
     ...(gitleaksAvailable ? ["gitleaks"] : []),
+    ...(trivyAvailable ? ["trivy"] : []),
   ];
   const tier = {
     active: tier1.length > 0 ? "Tier 0 + Tier 1" : "Tier 0 only",

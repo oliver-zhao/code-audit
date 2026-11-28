@@ -207,6 +207,7 @@ rules:
     references:
       - https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
     residue: ['refs/pull', 'head_ref', 'pull_request', 'workflow_run', 'checkout']
+    residueSafe: ['\bactions/checkout@[0-9a-f]{40}\b', '\bpull_request\s*:']
   - id: gha-checkout-persist-credentials
     title: Checkout keeps the token on disk in a privileged workflow
     title_zh: 特权工作流中 checkout 将令牌保留在磁盘上
@@ -229,6 +230,7 @@ rules:
       description: 'Add persist-credentials: false to the with: block of actions/checkout unless a later step pushes with the token.'
       description_zh: '在 actions/checkout 的 with: 中加入 persist-credentials: false，除非后续步骤需要用该令牌推送。'
     residue: ['actions/checkout', 'persist-credentials']
+    residueSafe: ['\bpersist-credentials[\"'']?\s*[:=]\s*[\"'']?(?:false|no|off|0)\b', '\bactions/checkout@[0-9a-f]{40}\b']
   - id: gha-unpinned-action
     title: GitHub Actions uses a third-party action without a commit SHA
     title_zh: GitHub Actions 使用未固定到提交 SHA 的第三方 action
@@ -254,6 +256,7 @@ rules:
       description: 'Pin the action to the full 40-character commit SHA of the release you reviewed (keep the version in a comment).'
       description_zh: '把 action 固定到已审查版本的完整 40 位提交 SHA（版本号写在注释中）。'
     residue: ['uses']
+    residueSafe: ['\buses\s*:\s*[\w.-]{1,100}/[\w./-]{1,200}@[0-9a-f]{40}\b', '\buses\s*:\s*(?:actions|github)/']
   - id: gha-permissions-write-all
     title: GitHub Actions grants write-all permissions
     title_zh: GitHub Actions 授予 write-all 权限
@@ -275,6 +278,7 @@ rules:
         pattern: '^(?<head>\s*permissions\s*:\s*[\"\x27]?)write-all\b'
         with: '$<head>read-all'
     residue: ['write-all', 'write']
+    residueSafe: ['\bpermissions\s*:\s*[\"'']?(?:read-all|\{\})', '\b[\w-]{1,40}\s*:\s*read\b']
   - id: gha-missing-permissions
     title: Privileged GitHub Actions workflow does not restrict token permissions
     title_zh: 特权 GitHub Actions 工作流未限制令牌权限
@@ -345,6 +349,7 @@ rules:
         pattern: '\b(?<head>ACTIONS_ALLOW_UNSECURE_COMMANDS[\"\x27]?\s*[:=]\s*[\"\x27]?)true\b'
         with: '$<head>false'
     residue: ['ACTIONS_ALLOW_UNSECURE_COMMANDS']
+    residueSafe: ['\bACTIONS_ALLOW_UNSECURE_COMMANDS[\"'']?\s*[:=]\s*[\"'']?(?:false|no|off|0)\b']
   - id: gha-set-env-command
     title: GitHub Actions uses the deprecated set-env or add-path command
     title_zh: GitHub Actions 使用了已弃用的 set-env 或 add-path 命令

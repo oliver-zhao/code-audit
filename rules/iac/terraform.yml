@@ -84,6 +84,7 @@ rules:
         pattern: '(?<head>\bacl\s*=\s*)\"(?:public-read|public-read-write|authenticated-read)\"'
         with: '$<head>"private"'
     residue: ['public-read', 'public-read-write', 'authenticated-read', 'acl']
+    residueSafe: ['\bacl\s*=\s*\"(?:private|bucket-owner-full-control|bucket-owner-read|log-delivery-write)\"']
   - id: tf-s3-public-access-block-disabled
     title: Terraform S3 public access block is switched off
     title_zh: Terraform 关闭了 S3 公共访问阻止
@@ -106,6 +107,7 @@ rules:
         pattern: '(?<head>\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)\s*=\s*\"?)false\b'
         with: '$<head>true'
     residue: ['block_public_acls', 'block_public_policy', 'ignore_public_acls', 'restrict_public_buckets']
+    residueSafe: ['\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)[\"'']?\s*[:=]\s*[\"'']?true\b']
   - id: tf-rds-publicly-accessible
     title: Terraform database is publicly accessible
     title_zh: Terraform 数据库可公开访问
@@ -128,6 +130,7 @@ rules:
         pattern: '(?<head>\bpublicly_accessible\s*=\s*\"?)true\b'
         with: '$<head>false'
     residue: ['publicly_accessible']
+    residueSafe: ['\bpublicly_accessible[\"'']?\s*[:=]\s*[\"'']?false\b']
   - id: tf-unencrypted-storage
     title: Terraform storage not encrypted
     title_zh: Terraform 存储未加密
@@ -153,6 +156,7 @@ rules:
         pattern: '(?<head>\b(?:encrypted|storage_encrypted|at_rest_encryption_enabled|enable_encryption)\s*=\s*\"?)false\b'
         with: '$<head>true'
     residue: ['encrypted', 'storage_encrypted', 'at_rest_encryption_enabled', 'enable_encryption', 'encryption_disabled']
+    residueSafe: ['\b(?:encrypted|storage_encrypted|at_rest_encryption_enabled|enable_encryption)[\"'']?\s*[:=]\s*[\"'']?true\b', '\bencryption_disabled[\"'']?\s*[:=]\s*[\"'']?false\b']
   - id: tf-transit-encryption-disabled
     title: Terraform disables encryption in transit
     title_zh: Terraform 关闭了传输加密
@@ -262,6 +266,7 @@ rules:
         pattern: '(?<head>\benable_key_rotation\s*=\s*\"?)false\b'
         with: '$<head>true'
     residue: ['enable_key_rotation']
+    residueSafe: ['\benable_key_rotation[\"'']?\s*[:=]\s*[\"'']?true\b']
   - id: tf-kms-rotation-not-enabled
     title: Terraform KMS key without rotation
     title_zh: Terraform KMS 密钥未开启轮换
@@ -348,6 +353,7 @@ rules:
         pattern: '(?<head>\bviewer_protocol_policy\s*=\s*)\"allow-all\"'
         with: '$<head>"redirect-to-https"'
     residue: ['allow-all', 'viewer_protocol_policy']
+    residueSafe: ['\bviewer_protocol_policy\s*=\s*\"(?:redirect-to-https|https-only)\"']
   - id: tf-cloudfront-outdated-tls
     title: Terraform CloudFront allows an outdated TLS version
     title_zh: Terraform CloudFront 允许过时的 TLS 版本
@@ -385,6 +391,7 @@ rules:
         pattern: '(?<head>\bhttp_tokens\s*=\s*)\"optional\"'
         with: '$<head>"required"'
     residue: ['http_tokens', 'optional']
+    residueSafe: ['\bhttp_tokens\s*=\s*\"required\"']
   - id: tf-hardcoded-credentials
     title: Terraform has hard-coded credentials
     title_zh: Terraform 中硬编码了凭据
@@ -482,6 +489,7 @@ rules:
         pattern: '(?<head>\b(?:allow_blob_public_access|allow_nested_items_to_be_public)\s*=\s*\"?)true\b'
         with: '$<head>false'
     residue: ['allow_blob_public_access', 'allow_nested_items_to_be_public', 'container_access_type']
+    residueSafe: ['\b(?:allow_blob_public_access|allow_nested_items_to_be_public)[\"'']?\s*[:=]\s*[\"'']?false\b', '\bcontainer_access_type\s*=\s*\"private\"']
   - id: tf-azure-public-network-access
     title: Terraform Azure resource enables public network access
     title_zh: Terraform Azure 资源开启了公网访问
@@ -520,6 +528,7 @@ rules:
         pattern: '(?<head>\b\w{0,40}tls_version\w{0,20}\s*=\s*\")(?<pre>TLS_?)?1(?<sep>[._])[01]\"'
         with: '$<head>$<pre>1$<sep>2"'
     residue: ['TLS1_0', 'TLS1_1', 'TLS_1_0', 'TLS_1_1', '1.0', '1.1']
+    residueSafe: ['\b\w{0,40}tls_version\w{0,20}\s*=\s*\"(?:TLS_?)?1[._][23]\"']
   - id: tf-azure-https-only-disabled
     title: Terraform Azure resource allows plain HTTP
     title_zh: Terraform Azure 资源允许明文 HTTP
@@ -542,6 +551,7 @@ rules:
         pattern: '(?<head>\b(?:https_only|enable_https_traffic_only|https_traffic_only_enabled)\s*=\s*\"?)false\b'
         with: '$<head>true'
     residue: ['https_only', 'enable_https_traffic_only', 'https_traffic_only_enabled']
+    residueSafe: ['\b(?:https_only|enable_https_traffic_only|https_traffic_only_enabled)[\"'']?\s*[:=]\s*[\"'']?true\b']
   - id: tf-azure-network-default-allow
     title: Terraform Azure network rules allow by default
     title_zh: Terraform Azure 网络规则默认允许

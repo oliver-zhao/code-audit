@@ -552,6 +552,7 @@ export async function runVerifyFixCommand(args: string[]): Promise<number> {
         `${check.findingId} ${check.result} (${check.reason})${check.residue?.length ? " RESIDUE" : ""} ${check.ruleId} ${check.file}:${check.startLine}\n  ${check.detail}\n`,
       );
     }
+    if (result.hint) process.stdout.write(`${result.hint}\n`);
     process.stdout.write(
       `Checked ${result.checks.length}: ${result.summary.not_detected} not detected (${result.summary.residue} with residue), ${result.summary.still_vulnerable} still vulnerable, ${result.summary.inconclusive} inconclusive; recorded in verdicts.json: ${result.recorded}\n` +
         "not_detected means the scanner no longer finds it; it is not proof of a fix. Read the change and say what it changed.\n",

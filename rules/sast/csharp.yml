@@ -79,6 +79,7 @@ rules:
       - CWE-89
       - OWASP A03:2021
     residue: ['FromSqlRaw', 'ExecuteSqlRaw', 'SqlCommand', 'CommandText', 'ExecuteReader', 'ExecuteNonQuery', 'SqlDataAdapter']
+    residueSafe: ['\bFromSqlInterpolated\s*\(', '\bParameters\.(?:Add|AddWithValue)\s*\(']
   - id: cs-sql-string-built
     title: C# SQL statement string built with a value in value position
     title_zh: C# SQL 语句字符串在取值位置拼入了值
@@ -160,6 +161,7 @@ rules:
       - CWE-78
       - OWASP A03:2021
     residue: ['Process.Start', 'ProcessStartInfo', 'Arguments', 'cmd.exe', '/bin/sh']
+    residueSafe: ['\bArgumentList\.Add\s*\(']
   - id: cs-command-injection
     title: C# process started with a command line built at runtime
     title_zh: C# 以运行时拼装的命令行启动进程
@@ -400,6 +402,7 @@ rules:
         pattern: '\b(?<head>ProhibitDtd\s*=\s*)false\b'
         with: '$<head>true'
     residue: ['ProhibitDtd', 'DtdProcessing.Parse']
+    residueSafe: ['\bProhibitDtd\s*=\s*true\b', '\bDtdProcessing\s*=\s*DtdProcessing\.(?:Prohibit|Ignore)\b']
   - id: cs-xmltextreader
     title: C# XmlTextReader created directly
     title_zh: C# 直接创建 XmlTextReader
@@ -598,6 +601,7 @@ rules:
         pattern: '\b(?<type>SecurityProtocolType|SslProtocols)\.(?:Ssl2|Ssl3|Tls|Tls11)\b'
         with: '$<type>.Tls12'
     residue: ['Ssl2', 'Ssl3', 'Tls', 'Tls11']
+    residueSafe: ['\b(?:SslProtocols|SecurityProtocolType)\.(?:Tls12|Tls13|None|SystemDefault)\b']
   - id: cs-tls-revocation-check-disabled
     title: C# certificate revocation check disabled
     title_zh: C# 关闭了证书吊销检查
@@ -620,6 +624,7 @@ rules:
         pattern: '\b(?<head>CheckCertificateRevocationList\s*=\s*)false\b'
         with: '$<head>true'
     residue: ['CheckCertificateRevocationList', 'NoCheck']
+    residueSafe: ['\bCheckCertificateRevocationList\s*=\s*true\b', '\bRevocationMode\s*=\s*X509RevocationMode\.Online\b']
 
   # ---- Authentication: JWT and OpenID Connect ----
   - id: cs-jwt-unsigned-tokens
@@ -638,6 +643,7 @@ rules:
     remediation: Keep RequireSignedTokens = true and let the handler validate signatures against the issuer keys.
     remediation_zh: 保持 RequireSignedTokens = true，由处理器根据颁发者密钥校验签名。
     residue: ['RequireSignedTokens', 'SignatureValidator']
+    residueSafe: ['\bRequireSignedTokens\s*=\s*true\b']
   - id: cs-jwt-lifetime-disabled
     title: C# JWT validation ignores token expiry
     title_zh: C# JWT 校验忽略令牌过期
@@ -660,6 +666,7 @@ rules:
         pattern: '\b(?<head>(?:ValidateLifetime|RequireExpirationTime)\s*=\s*)false\b'
         with: '$<head>true'
     residue: ['ValidateLifetime', 'RequireExpirationTime']
+    residueSafe: ['\b(?:ValidateLifetime|RequireExpirationTime)\s*=\s*true\b']
   - id: cs-jwt-claims-validation-disabled
     title: C# JWT validation skips issuer, audience or signing-key checks
     title_zh: C# JWT 校验跳过颁发者、受众或签名密钥检查
@@ -698,6 +705,7 @@ rules:
         pattern: '\b(?<head>RequireHttpsMetadata\s*=\s*)false\b'
         with: '$<head>true'
     residue: ['RequireHttpsMetadata']
+    residueSafe: ['\bRequireHttpsMetadata\s*=\s*true\b']
   - id: cs-jwt-hardcoded-key
     title: C# JWT signing key is a literal
     title_zh: C# JWT 签名密钥是字面量
@@ -756,6 +764,7 @@ rules:
         pattern: '\b(?<head>(?:HttpOnly|Secure)\s*=(?!=)\s*)false\b'
         with: '$<head>true'
     residue: ['HttpOnly', 'Secure', 'CookieSecurePolicy.None']
+    residueSafe: ['\b(?:HttpOnly|Secure)\s*=\s*true\b', '\bCookieSecurePolicy\.Always\b']
   - id: cs-cookie-samesite-none
     title: C# cookie with SameSite=None
     title_zh: C# Cookie 设置 SameSite=None

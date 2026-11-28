@@ -23,7 +23,50 @@ import { SafeFsError, readFileNoFollow } from "./safeFs.js";
 import { inventory } from "./inventory.js";
 import { classifyPath } from "./pathContext.js";
 import { validateAuditRoot } from "./pathJail.js";
-import { collectDependencies, type DependencyScope, type ScaPackage } from "./sca.js";
+import { collectDependencies, normalizePackageName, type DependencyScope, type ScaPackage } from "./sca.js";
+import type { ExternalLicenseRecord } from "./external/trivy.js";
+
+function packageIdentity(pkg: { ecosystem: string; name: string; version: string }): string {
+  return `${pkg.ecosystem}\u0000${normalizePackageName(pkg.name, pkg.ecosystem)}\u0000${pkg.version}`;
+}
+
+/** Ecosystem of a dependency file that another engine named. */
+function ecosystemOfFile(file: string): string | undefined {
+  const lower = file.toLowerCase();
+  const base = path.posix.basename(lower);
+  if (lower.includes("node_modules/") || ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "package.json"].includes(base)) return "npm";
+  if (lower.includes(".dist-info/") || lower.includes("site-packages/") || ["poetry.lock", "uv.lock", "pdm.lock", "pipfile.lock", "pyproject.toml"].includes(base) || /^requirements.*\.txt$/.test(base) || /^pylock(\..+)?\.toml$/.test(base)) return "PyPI";
+  if (base === "go.mod" || base === "go.sum") return "Go";
+  if (base === "cargo.lock" || base === "cargo.toml") return "crates.io";
+  if (base === "pom.xml" || base.endsWith(".jar")) return "Maven";
+  if (base === "packages.lock.json" || base === "packages.config" || /\.(?:cs|fs|vb)proj$/.test(base)) return "NuGet";
+  return undefined;
+}
+
+/**
+ * Trivy's license results as license statements (source `trivy`): one per
+ * package and license string. Loose license files, OS packages and packages
+ * whose file does not name an ecosystem are left out.
+ */
+export function externalLicenseInputs(records: readonly ExternalLicenseRecord[]): LicenseInput[] {
+  const inputs: LicenseInput[] = [];
+  for (const record of records) {
+    if (record.kind !== "package" || !record.package || !record.file) continue;
+    const ecosystem = ecosystemOfFile(record.file);
+    if (!ecosystem) continue;
+    for (const license of record.licenses.slice(0, 8)) {
+      inputs.push({
+        ecosystem,
+        name: record.package,
+        ...(record.version ? { version: record.version } : {}),
+        license,
+        source: record.engine,
+        file: record.file,
+      });
+    }
+  }
+  return inputs;
+}
 import {
   SBOM_RUN_FILE,
   buildSbomModel,
@@ -262,7 +305,27 @@ export function analyzeDependencies(options: DependencyAnalysisOptions): Depende
     for (const input of installed.inputs) index.add(input);
     for (const warning of installed.warnings) warnings.push(warning);
   }
-  for (const input of options.licenseInputs ?? []) index.add(input);
+  // Other engines' statements (Trivy) fill in packages whose lockfile gives
+  // no license: each is applied to the listed versions of its package
+  // (every version when the engine names none), with its own source.
+  const lockfileLicensed = new Set(
+    packages.filter((pkg) => typeof pkg.license === "string" && pkg.license).map((pkg) => packageIdentity(pkg)),
+  );
+  const byName = new Map<string, ScaPackage[]>();
+  for (const pkg of packages) {
+    const key = `${pkg.ecosystem}\u0000${normalizePackageName(pkg.name, pkg.ecosystem)}`;
+    const list = byName.get(key) ?? [];
+    list.push(pkg);
+    byName.set(key, list);
+  }
+  for (const input of options.licenseInputs ?? []) {
+    const candidates = byName.get(`${input.ecosystem}\u0000${normalizePackageName(input.name, input.ecosystem)}`) ?? [];
+    for (const pkg of candidates) {
+      if (input.version !== undefined && pkg.version !== input.version) continue;
+      if (lockfileLicensed.has(packageIdentity(pkg))) continue;
+      index.add({ ...input, ecosystem: pkg.ecosystem, name: pkg.name, version: pkg.version });
+    }
+  }
   const model = buildSbomModel(path.basename(options.root), packages, index);
   model.incomplete = incomplete;
   model.excluded = [...excluded.entries()].map(([file, context]) => ({ file, context }));

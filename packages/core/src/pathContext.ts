@@ -229,6 +229,7 @@ export function pathContextExemption(
   finding: Pick<Finding, "ruleId" | "category" | "file" | "provenance"> &
     Partial<Pick<Finding, "severity" | "confidence">>,
   file: PathContextFile | undefined,
+  options: { ignoreSeverity?: boolean } = {},
 ): string | undefined {
   const rules = (finding.provenance as { rules?: unknown }).rules;
   const ruleIds = [
@@ -237,7 +238,7 @@ export function pathContextExemption(
   ];
   if (ruleIds.some((ruleId) => isProviderCredentialRule(ruleId))) return "provider-credential";
   if (ruleIds.some((ruleId) => isFormatCredentialRule(ruleId))) return "format-credential";
-  if (finding.severity === "critical" && finding.confidence === "high") {
+  if (!options.ignoreSeverity && finding.severity === "critical" && finding.confidence === "high") {
     return "critical-high-confidence";
   }
   if (isCiFile(finding.file)) return "ci-file";
@@ -252,6 +253,11 @@ export function pathContextExemption(
 export interface PathContextOptions {
   /** `--include-tests`: record the context but do not lower any confidence. */
   includeTests?: boolean;
+  /**
+   * Do not exempt critical, high-confidence findings: for an external engine
+   * whose severities are its own (Trivy), not those of a reviewed rule.
+   */
+  ignoreSeverityExemption?: boolean;
 }
 
 /**
@@ -273,7 +279,9 @@ export function applyPathContext<T extends Finding>(
   if (options.includeTests) return tagged;
   // A header comment is free for whoever wrote the file: record, do not lower.
   if (file?.pathContextSource === "header") return tagged;
-  if (pathContextExemption(finding, file) !== undefined) return tagged;
+  if (pathContextExemption(finding, file, { ignoreSeverity: options.ignoreSeverityExemption === true }) !== undefined) {
+    return tagged;
+  }
   return lowerConfidence(
     tagged,
     `${ADJUSTMENT_PATH_CONTEXT_PREFIX}${context}`,
