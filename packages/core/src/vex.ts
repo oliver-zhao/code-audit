@@ -1273,19 +1273,33 @@ interface Member {
   names: string[];
 }
 
-function membersOf(finding: Finding): Member[] {
+/**
+ * The advisory records of a finding; `truncated` when the list or an alias
+ * list was cut at a cap (by the SCA engine, recorded on the finding, or
+ * here), so coverage of the whole group cannot be checked.
+ */
+function membersOf(finding: Finding): { members: Member[]; truncated: boolean } {
   const upper = (value: string): string => value.toUpperCase();
   const raw = finding.advisoryMembers;
+  let truncated = finding.advisoryMembersTruncated === true;
   if (Array.isArray(raw) && raw.length > 0) {
-    return raw.slice(0, 64).map((member) => ({
-      id: upper(member.id),
-      names: [...new Set([member.id, ...member.aliases.slice(0, 64)].map(upper))],
-    }));
+    if (raw.length > 64) truncated = true;
+    const members = raw.slice(0, 64).map((member) => {
+      if (member.aliases.length > 64) truncated = true;
+      return {
+        id: upper(member.id),
+        names: [...new Set([member.id, ...member.aliases.slice(0, 64)].map(upper))],
+      };
+    });
+    return { members, truncated };
   }
   // An older record without its group: the advisory and every alias as one
   // record, so every CVE among them must be covered.
   const id = finding.advisoryId ?? "";
-  return id ? [{ id: upper(id), names: [...new Set([id, ...(finding.aliases ?? [])].map(upper))] }] : [];
+  return {
+    members: id ? [{ id: upper(id), names: [...new Set([id, ...(finding.aliases ?? [])].map(upper))] }] : [],
+    truncated,
+  };
 }
 
 export interface VexApplyResult {
@@ -1389,7 +1403,7 @@ export function applyVex(findings: readonly Finding[], statements: readonly VexS
   const reportedConflicts = new Set<string>();
   const result = findings.map((finding): Finding => {
     if (finding.category !== "sca" || !finding.package || finding.status === "suppressed") return finding;
-    const members = membersOf(finding);
+    const { members, truncated } = membersOf(finding);
     if (members.length === 0) return finding;
     const label = `${finding.package}@${finding.installedVersion ?? "?"} ${finding.advisoryId ?? finding.ruleId}`;
     const decisions = new Map<string, Decision>();
@@ -1449,6 +1463,23 @@ export function applyVex(findings: readonly Finding[], statements: readonly VexS
     }
     const used = [...new Set(covered.map((name) => (decisions.get(name) as Decision).statement))];
     const first = (used[0] ?? (decisions.values().next().value as Decision).statement) as VexStatement;
+    if (truncated) {
+      // Records or aliases beyond the caps are unknown here: never suppress.
+      if (partialWarnings < 50) {
+        warnings.push(
+          `VEX: the advisory group of ${label} is too large to verify coverage (records or aliases were truncated); the finding stays active`,
+        );
+      }
+      partialWarnings += 1;
+      return {
+        ...finding,
+        vex: {
+          ...annotationOf(first, first.status, false),
+          coveredIds: covered,
+          ...(uncovered.length > 0 ? { uncoveredIds: uncovered.slice(0, 32) } : {}),
+        },
+      };
+    }
     if (uncovered.length === 0) {
       suppressed += 1;
       return {

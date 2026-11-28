@@ -529,15 +529,26 @@ function mergeScaPair(existing: Finding, finding: Finding): Finding {
   // The advisory records of both (each with its own OSV aliases), so a VEX
   // statement has to cover every one of them.
   const members = new Map<string, { id: string; aliases: string[] }>();
+  let truncated = existing.advisoryMembersTruncated === true || finding.advisoryMembersTruncated === true;
   for (const source of [existing, finding]) {
     const list = source.advisoryMembers ?? (source.advisoryId ? [{ id: source.advisoryId, aliases: source.aliases ?? [] }] : []);
     for (const member of list) {
       const known = members.get(member.id);
-      if (known) known.aliases = [...new Set([...known.aliases, ...member.aliases])].slice(0, 64);
-      else if (members.size < 64) members.set(member.id, { id: member.id, aliases: [...member.aliases] });
+      if (known) {
+        const union = [...new Set([...known.aliases, ...member.aliases])];
+        if (union.length > 64) truncated = true;
+        known.aliases = union.slice(0, 64);
+      } else if (members.size < 64) {
+        if (member.aliases.length > 64) truncated = true;
+        members.set(member.id, { id: member.id, aliases: member.aliases.slice(0, 64) });
+      } else {
+        truncated = true;
+      }
     }
   }
   if (members.size > 0) merged.advisoryMembers = [...members.values()];
+  if (truncated) merged.advisoryMembersTruncated = true;
+  else delete merged.advisoryMembersTruncated;
   if (fixedVersion !== undefined) {
     merged.fixedVersion = fixedVersion;
     if (base.fixedVersion === undefined) {

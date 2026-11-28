@@ -246,6 +246,8 @@ export const FindingSchema = z
     aliases: z.array(z.string()).optional(),
     /** SCA: the advisory records grouped into this finding, each with its own OSV aliases. */
     advisoryMembers: z.array(z.object({ id: z.string(), aliases: z.array(z.string()) })).optional(),
+    /** SCA: `advisoryMembers` (or an alias list in it) was cut at a cap; VEX never suppresses such a finding. */
+    advisoryMembersTruncated: z.boolean().optional(),
     dependencyPath: z.string().optional(),
     reachable: z.enum(["yes", "no", "unknown"]).optional(),
     dependencyScope: z.enum(["runtime", "optional", "dev", "unknown"]).optional(),

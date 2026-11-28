@@ -18,6 +18,8 @@ import {
   versContains,
   type VexStatement,
 } from "../src/vex.js";
+import { buildScaFinding, summarizeAdvisoryGroup, type AdvisoryEntry } from "../src/sca.js";
+import { mergeScaFindings } from "../src/external/merge.js";
 import { cleanup, makeTempDir, writeFile } from "./helpers.js";
 import { git } from "./historyRepo.js";
 
@@ -764,5 +766,63 @@ describe("review fixes", () => {
     await expect(
       scanProject({ root, out: path.join(temp, "out-inside-root"), engines: ["builtin"], formats: ["json"], offline: true, vex: [outside], vexInsideRoot: true }),
     ).rejects.toThrow(/PATH_OUTSIDE_ROOT/);
+  });
+});
+
+describe("N1: truncated advisory groups are never suppressed", () => {
+  const cve = (n: number) => `CVE-2021-${String(10000 + n)}`;
+  const findingOf = (entries: AdvisoryEntry[]) => {
+    const pkg = { name: "lodash", version: "4.17.20", ecosystem: "npm" };
+    return buildScaFinding({
+      advisory: summarizeAdvisoryGroup(entries, pkg),
+      name: "lodash",
+      version: "4.17.20",
+      ecosystem: "npm",
+      file: "package-lock.json",
+      line: 1,
+      dependencyPath: "npm direct dependency",
+      provenance: { engine: "osv" },
+    });
+  };
+  const statementsFor = (ids: string[]) =>
+    parseVexDocument(
+      openvex(ids.map((id) => ({ vulnerability: { name: id }, products: [{ "@id": "pkg:npm/lodash@4.17.20" }], status: "not_affected", justification: "component_not_present" }))),
+      { file: "vex.json", origin: "repository" },
+    ).statements;
+
+  it("one record with 40 CVE aliases, 32 of them covered: active, with a warning", () => {
+    const aliases = Array.from({ length: 40 }, (_, i) => cve(i));
+    const finding = findingOf([{ id: "GHSA-big1-big1-big1", detail: { id: "GHSA-big1-big1-big1", aliases } }]);
+    expect(finding.advisoryMembersTruncated).toBe(true);
+    const result = applyVex([finding], statementsFor(aliases.slice(0, 32)));
+    expect(result.findings[0]?.status).not.toBe("suppressed");
+    expect(result.suppressed).toBe(0);
+    expect(result.warnings.join()).toMatch(/too large to verify coverage/);
+  });
+
+  it("34 records, 32 of them covered: active, with a warning", () => {
+    const entries = Array.from({ length: 34 }, (_, i) => ({
+      id: `GHSA-r${String(i).padStart(3, "0")}-xxxx-xxxx`,
+      detail: { id: `GHSA-r${String(i).padStart(3, "0")}-xxxx-xxxx`, aliases: [cve(i), "CVE-2021-99999"] },
+    }));
+    // Every record shares CVE-2021-99999, so they form one group.
+    const finding = findingOf(entries);
+    expect(finding.advisoryMembers).toHaveLength(32);
+    expect(finding.advisoryMembersTruncated).toBe(true);
+    const result = applyVex([finding], statementsFor([...Array.from({ length: 32 }, (_, i) => cve(i)), "CVE-2021-99999"]));
+    expect(result.findings[0]?.status).not.toBe("suppressed");
+    expect(result.warnings.join()).toMatch(/too large to verify coverage/);
+  });
+
+  it("a full group within the caps is still suppressed, and merging keeps the flag", () => {
+    const entries = Array.from({ length: 3 }, (_, i) => ({ id: `GHSA-s${i}00-xxxx-xxxx`, detail: { id: `GHSA-s${i}00-xxxx-xxxx`, aliases: [cve(i), "CVE-2021-99999"] } }));
+    const finding = findingOf(entries);
+    expect(finding.advisoryMembersTruncated).toBeUndefined();
+    const ids = [cve(0), cve(1), cve(2), "CVE-2021-99999"];
+    expect(applyVex([finding], statementsFor(ids)).findings[0]?.status).toBe("suppressed");
+    const merged = mergeScaFindings([finding], [{ ...finding, provenance: { engine: "osv-scanner" }, advisoryMembersTruncated: true }]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.advisoryMembersTruncated).toBe(true);
+    expect(applyVex(merged, statementsFor(ids)).findings[0]?.status).not.toBe("suppressed");
   });
 });

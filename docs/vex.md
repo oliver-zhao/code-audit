@@ -87,7 +87,11 @@ its aliases and every CVE id among its aliases is named too. The finding is
 suppressed only when every record is covered by a suppressing statement;
 otherwise it stays active, `vex.coveredIds` / `vex.uncoveredIds` say what was
 and was not covered, and the run warns `VEX covers CVE-A but not CVE-B`. The
-suppression reason names the covered ids.
+suppression reason names the covered ids. A finding keeps at most 32
+records of 32 aliases each (64 after merging with OSV-Scanner); when a list
+was cut, the finding records `advisoryMembersTruncated: true` and is never
+suppressed by VEX: it stays active with the warning that the advisory group
+is too large to verify coverage.
 
 **Several statements.** Statements of `--vex` files outside the repository
 (operator) and statements of the repository are decided separately. Within
