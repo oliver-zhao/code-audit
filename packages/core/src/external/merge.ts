@@ -76,18 +76,7 @@ function importedOnly(finding: Finding): boolean {
   return enginesOf(finding).every((engine) => engine.startsWith("import:"));
 }
 
-/**
- * Merge `other` into `target`, which keeps its identity (rule id,
- * fingerprint, location, evidence, status) whatever the severities: the
- * result has the higher severity and confidence of the two and lists both
- * engines (and rules). Used where an explicit map says that two rules report
- * the same weakness (Trivy checks and built-in IaC rules).
- */
-export function absorbInto(target: Finding, other: Finding): Finding {
-  return mergePairUnadjusted(restoreConfidence(target), restoreConfidence(other), "first");
-}
-
-function mergePairUnadjusted(a: Finding, b: Finding, keep?: "first"): Finding {
+function mergePairUnadjusted(a: Finding, b: Finding): Finding {
   const bySeverity = higherSeverity(a, b);
   // A finding of a code-audit engine keeps its identity (rule, fingerprint,
   // evidence, status) when an imported result is merged into it, so that
@@ -97,9 +86,7 @@ function mergePairUnadjusted(a: Finding, b: Finding, keep?: "first"): Finding {
   const importedA = importedOnly(a);
   const importedB = importedOnly(b);
   const primary =
-    keep === "first"
-      ? a
-      : importedA !== importedB
+    importedA !== importedB
       ? importedA
         ? b
         : a
