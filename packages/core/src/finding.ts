@@ -49,7 +49,8 @@ export type FindingKind = z.infer<typeof FindingKindSchema>;
 
 /** How a finding came to be suppressed. */
 export const SuppressionSchema = z.object({
-  source: z.enum(["ignore-file", "inline"]),
+  // `sarif`: the tool that wrote an imported SARIF file marked the result as suppressed.
+  source: z.enum(["ignore-file", "inline", "sarif"]),
   entry: z.number().int().nonnegative().optional(),
   reason: z.string(),
   /** Ignore-file expiry date (YYYY-MM-DD), when the entry has one. */

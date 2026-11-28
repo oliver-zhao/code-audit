@@ -46,6 +46,7 @@ import {
 import {
   loadRules,
   scanRules,
+  redactionsForFile,
   type LoadedRule,
   type RuleHit,
   type RuleScanResult,
@@ -99,6 +100,9 @@ import {
   type HistoryTarget,
   type ToolInfo,
 } from "./external/index.js";
+
+import { importSarifFiles, importedToken } from "./sarifImport.js";
+import type { RedactRange } from "./redact.js";
 
 export { defaultRulesDir, TOOL_NAME, TOOL_VERSION };
 export type { RepositoryControls };
@@ -208,6 +212,14 @@ export interface ScanOptions {
    * instruction-file rules to every Markdown file of a package).
    */
   transformRules?: (ruleSet: RuleSet) => RuleSet;
+  /**
+   * SARIF 2.1.0 files written by other scanners whose results are imported
+   * into the run (`scan --import`, `code-audit import`). They are read and
+   * checked before anything is written; see `sarifImport.ts`.
+   */
+  imports?: string[];
+  /** Engine name for every imported file instead of the SARIF tool name. */
+  importToolName?: string;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -569,6 +581,18 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const pathEnv = options.pathEnv;
   // `--history[=<range>]`, validated before anything is written.
   const historyOption = parseHistoryOption(options.history);
+  // `--import <sarif>`: every file is read, checked and mapped before the run
+  // directory is created, so a broken file fails the scan with its code. A
+  // suppression recorded in the file lowers the result: not honoured with
+  // `--untrusted`.
+  const imported =
+    options.imports && options.imports.length > 0
+      ? importSarifFiles(options.imports, {
+          root: validated.root,
+          ...(options.importToolName ? { toolName: options.importToolName } : {}),
+          ignoreSuppressions: untrusted,
+        })
+      : undefined;
 
   const runId = options.runId ?? makeRunId(started);
   // The run directory is created below the audit root (or below an `--out`
@@ -1017,6 +1041,53 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       }
     }
 
+    // ---- Imported SARIF results (`--import`) ----
+    // Active results join the cross-engine dedupe (a code-audit finding keeps
+    // its identity when one is merged into it); results the producing tool
+    // suppressed are kept apart, like inline-suppressed candidates, so that a
+    // suppression in an imported file can never suppress another engine's
+    // finding.
+    const importedActive: Finding[] = [];
+    const importedSuppressed: Finding[] = [];
+    if (imported) {
+      for (const warning of imported.warnings) warnings.push(warning);
+      for (const source of imported.sources) {
+        const dropped = Object.values(source.dropped).reduce((sum, count) => sum + (count ?? 0), 0);
+        for (const engine of source.engines) {
+          engines.push({
+            name: engine,
+            enabled: true,
+            status: dropped > 0 ? "partial" : "ok",
+            detail: `imported ${source.imported} of ${source.results} result(s) from ${importedToken(path.basename(source.file), 120)}${
+              dropped > 0 ? ` (${dropped} dropped)` : ""
+            }${source.suppressed > 0 ? `; ${source.suppressed} suppressed by the producing tool` : ""}`,
+          });
+        }
+      }
+      // Without the builtin engine no rule ran over the files: the
+      // `redactEvidence` rules are run here on the files the import names,
+      // so the evidence is masked as in any other run.
+      let redactions = ruleScan;
+      if (!builtinEnabled) {
+        const files = new Set(imported.findings.map((finding) => finding.file));
+        const map = new Map<string, Map<number, RedactRange[]>>();
+        for (const entry of inv.files) {
+          if (!files.has(entry.relPath) || !entry.scannable) continue;
+          try {
+            map.set(entry.relPath, redactionsForFile(entry, ruleSet));
+          } catch {
+            // A file the rules cannot read keeps the shared line redaction.
+          }
+        }
+        redactions = { ...ruleScan, redactions: map };
+      }
+      for (const finding of imported.findings) {
+        const redacted = redactExternalEvidence(finding, redactions);
+        if (redacted.status === "suppressed") importedSuppressed.push(redacted);
+        else importedActive.push(redacted);
+      }
+    }
+
     // ---- Git history (`--history`) ----
     // A secret the current scan reported again gets the history on that
     // finding; every other one is a finding of its own. They never take part
@@ -1183,6 +1254,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       ...ruleFindings,
       ...secretScan.findings.map(withPlaceholderPolicy),
       ...externalSastSecrets.map(withPlaceholderPolicy),
+      ...importedActive,
     ]);
     // Second pass of the history: a value that is still in the file, on a
     // line where the current scan reports a secret (any engine, for example
@@ -1221,6 +1293,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ...historyFindings.map(withPlaceholderPolicy),
         ...mergedSca,
         ...inlineSuppressedFindings,
+        ...importedSuppressed,
       ]),
     ).map(withPathContext);
     const sorted = sortFindings(merged);
@@ -1529,7 +1602,23 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         failOnExisting: options.failOnExisting === true,
         baselineUsed,
         lang,
-        engines: [...selected],
+        engines: [...selected, ...(imported?.engines ?? [])],
+        // The ignore file that was applied (read again by `import --into`).
+        ignoreFileApplied: ignorePath ?? null,
+        ...(imported
+          ? {
+              imports: imported.sources.map((source) => ({
+                file: path.resolve(source.file),
+                sha256: source.sha256,
+                bytes: source.bytes,
+                engines: source.engines,
+                results: source.results,
+                imported: source.imported,
+                suppressed: source.suppressed,
+                dropped: source.dropped,
+              })),
+            }
+          : {}),
         inlineIgnore: !noInlineIgnore,
         noInlineIgnore,
         includeTests,

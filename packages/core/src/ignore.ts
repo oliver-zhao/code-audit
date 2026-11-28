@@ -21,7 +21,8 @@ const IgnoreEntrySchema = z
       .optional(),
     rule: z
       .string()
-      .regex(/^[a-z0-9][a-z0-9-]*$/, "rule must be a rule id")
+      // A built-in rule id, or `import:<tool>:<rule>` of an imported SARIF result.
+      .regex(/^(?:import:[a-z0-9][a-z0-9-]*:)?[a-z0-9][a-z0-9-]*$/, "rule must be a rule id")
       .optional(),
     paths: z.array(z.string().min(1)).min(1).optional(),
     advisory: z.string().min(1).optional(),

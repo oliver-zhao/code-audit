@@ -8,6 +8,7 @@ import {
   computeFingerprint,
   createFinding,
   dedupeFindings,
+  disambiguateFingerprints,
   SEVERITIES,
   severityAtLeast,
   sortFindings,
@@ -22,7 +23,7 @@ import {
   type InventoryFile,
 } from "./inventory.js";
 import { defaultRulesDir, LATEST_OUTPUT_FILES, TOOL_VERSION } from "./meta.js";
-import { countPathContexts } from "./pathContext.js";
+import { applyPathContext, countPathContexts } from "./pathContext.js";
 import {
   PathJailError,
   allowSensitiveRoot,
@@ -39,6 +40,7 @@ import {
   renderFindingsJson,
   renderMarkdown,
   renderSarif,
+  singleLineText,
   runPolicy,
   summarizeRun,
   summaryCountFields,
@@ -75,6 +77,7 @@ import {
 import {
   AgentFindingsSchema,
   CoverageSchema,
+  ImportedFindingsSchema,
   FindingsEnvelopeSchema,
   MAX_RUN_FILE_BYTES,
   MAX_TRACE_STEPS,
@@ -101,6 +104,16 @@ import {
   readFileNoFollow,
   writeFileAtomicNoFollow,
 } from "./safeFs.js";
+import { compareBaseline, readBaseline } from "./baseline.js";
+import { IGNORE_FILE_NAME, loadIgnoreFile, matchIgnoreEntry } from "./ignore.js";
+import { crossEngineDedupe, mergeImportedInto } from "./external/merge.js";
+import {
+  defaultImportLineRedactor,
+  importSarifFiles,
+  importedToken,
+  type ImportLineRedactor,
+  type SarifImportSource,
+} from "./sarifImport.js";
 
 export class RunStoreError extends Error {
   readonly code: string;
@@ -1229,7 +1242,15 @@ export function loadRun(
   const baseHotspots = envelope?.hotspots ?? [];
   const added = readAgentFindings(runDir);
   const addedFingerprints = new Set(added.map((finding) => finding.fingerprint));
-  const findings = dedupeFindings([...baseFindings, ...added]);
+  // `import --into`: the new findings, and the existing ones an imported
+  // result was merged into (they replace the stored record).
+  const importedDoc = readRunFile(runDir, "imported-findings.json", ImportedFindingsSchema);
+  const mergedByFingerprint = new Map(
+    (importedDoc?.merged ?? []).map((finding) => [finding.fingerprint, finding] as const),
+  );
+  const findings = dedupeFindings([...baseFindings, ...added, ...(importedDoc?.findings ?? [])]).map(
+    (finding) => mergedByFingerprint.get(finding.fingerprint) ?? finding,
+  );
   const hotspots = baseHotspots.filter(
     (hotspot) => !addedFingerprints.has(hotspot.fingerprint),
   );
@@ -3380,6 +3401,305 @@ export function runStatus(ref: string, options: ResolveRunOptions = {}) {
     ...(runRecord.baseline ? { baseline: runRecord.baseline } : {}),
     ...(runRecord.scope ? { scope: runRecord.scope } : {}),
     warnings: [...(Array.isArray(run.run.warnings) ? run.run.warnings : []), ...(run.verdictWarnings ?? [])],
+    notices: run.notices,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// `code-audit import --into <run>`: SARIF results of other scanners added to a
+// stored run.
+
+export interface ImportIntoRunOptions extends ResolveRunOptions {
+  /** Engine name for every imported file instead of the SARIF tool name. */
+  toolName?: string;
+}
+
+export interface ImportIntoRunResult {
+  runId: string;
+  runDir: string;
+  /** New findings (with their run ids). */
+  added: Finding[];
+  /** Existing findings an imported result was merged into. */
+  merged: number;
+  /** Imported results the run already had (a repeated import). */
+  alreadyPresent: number;
+  sources: SarifImportSource[];
+  engines: string[];
+  warnings: string[];
+  refreshed: string[];
+  notices: string[];
+}
+
+/** The ignore file a stored run applied, when it can be told from run.json. */
+function appliedIgnoreFile(run: LoadedRun, root: string): string | undefined {
+  const args = (run.run.args ?? {}) as Record<string, unknown>;
+  if ("ignoreFileApplied" in args) {
+    return typeof args.ignoreFileApplied === "string" ? args.ignoreFileApplied : undefined;
+  }
+  // Runs written before 0.5.0: the operator's file under --untrusted, or the
+  // repository's own file when the run says it applied one.
+  if (typeof args.operatorIgnoreFile === "string") return args.operatorIgnoreFile;
+  const controls = run.run.repositoryControls as { ignoreFileFromRepository?: unknown } | undefined;
+  if (args.untrusted !== true && controls?.ignoreFileFromRepository === true) {
+    const candidate = path.join(root, IGNORE_FILE_NAME);
+    return fs.existsSync(candidate) ? candidate : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Import SARIF files into a stored run. The results go through the same
+ * steps as `scan --import`: evidence read from the audit root and redacted
+ * (with the rule set's `redactEvidence` rules), path context, the run's
+ * ignore file and baseline. An imported result that matches an existing
+ * finding (same file, overlapping lines, same CWE) is merged into it, which
+ * keeps its id, fingerprint and verdicts and lists `import:<tool>` among its
+ * engines; a result the run already has (same fingerprint) is not added
+ * again. findings.json, the counts in run.json, coverage.json and the
+ * reports of the run are rendered again.
+ */
+export function importIntoRun(
+  ref: string,
+  files: readonly string[],
+  options: ImportIntoRunOptions = {},
+): ImportIntoRunResult {
+  const located = loadRun(ref, options);
+  return withRunLock(located.runDir, () => importIntoLoadedRun(loadRun(ref, options), files, options));
+}
+
+function importIntoLoadedRun(
+  run: LoadedRun,
+  files: readonly string[],
+  options: ImportIntoRunOptions,
+): ImportIntoRunResult {
+  const root = requireAuditRoot(run);
+  const args = (run.run.args ?? {}) as Record<string, unknown>;
+  const untrusted = args.untrusted === true;
+  const includeTests = untrusted || args.includeTests === true;
+  const inv = loadInventoryForRun(root);
+  const entries = new Map(inv.files.map((entry) => [entry.relPath, entry] as const));
+  const redactor = sourceRedactor(run);
+  const perFile = new WeakMap<string[], ReturnType<SourceRedactor["forFile"]>>();
+  const redactLine: ImportLineRedactor = (relPath, lines, index, lineOptions) => {
+    const entry = entries.get(relPath);
+    if (!entry) return defaultImportLineRedactor(relPath, lines, index, lineOptions);
+    let redact = perFile.get(lines);
+    if (!redact) {
+      redact = redactor.forFile(entry, lines);
+      perFile.set(lines, redact);
+    }
+    return redact(index, {
+      evidence: true,
+      maskAllStrings: lineOptions.maskAllStrings,
+      ...(lineOptions.column !== undefined ? { column: lineOptions.column } : {}),
+    });
+  };
+  const result = importSarifFiles(files, {
+    root,
+    ...(options.toolName ? { toolName: options.toolName } : {}),
+    ignoreSuppressions: untrusted,
+    redactLine,
+  });
+
+  // Path context, as the scan applies it.
+  const withContext = (finding: Finding): Finding => {
+    const entry = entries.get(finding.file);
+    return applyPathContext(
+      finding,
+      entry
+        ? {
+            pathContext: entry.pathContext,
+            pathContextSource: entry.pathContextSource,
+            kind: entry.kind,
+            language: entry.language,
+          }
+        : undefined,
+      { includeTests },
+    );
+  };
+  // The run's ignore file.
+  const ignorePath = appliedIgnoreFile(run, root);
+  const ignoreEntries = ignorePath ? (loadIgnoreFile(ignorePath)?.entries ?? []) : [];
+  const today = new Date().toISOString().slice(0, 10);
+  const withIgnore = (finding: Finding): Finding => {
+    if (finding.suppression || ignoreEntries.length === 0) return finding;
+    const match = matchIgnoreEntry(
+      ignoreEntries,
+      { fingerprint: finding.fingerprint, ruleId: finding.ruleId, file: finding.file },
+      today,
+    );
+    if (!match) return finding;
+    const entry = ignoreEntries[match.entry];
+    return {
+      ...finding,
+      status: "suppressed",
+      suppression: {
+        source: "ignore-file",
+        entry: match.entry,
+        reason: match.reason,
+        ...(entry?.expires ? { expires: entry.expires } : {}),
+      },
+    };
+  };
+
+  // The imported results among themselves first (two tools reporting the
+  // same weakness on the same lines become one finding), as in a scan.
+  const candidates = dedupeFindings(disambiguateFingerprints(result.findings));
+  const deduped = [
+    ...crossEngineDedupe(candidates.filter((finding) => finding.status !== "suppressed")),
+    ...candidates.filter((finding) => finding.status === "suppressed"),
+  ];
+  const known = new Set([...run.findings, ...run.hotspots].map((finding) => finding.fingerprint));
+  let alreadyPresent = 0;
+  const fresh: Finding[] = [];
+  for (const finding of deduped) {
+    if (known.has(finding.fingerprint)) alreadyPresent += 1;
+    else fresh.push(finding);
+  }
+  const enginesOfFinding = (finding: Finding): string[] => [
+    finding.provenance.engine,
+    ...(finding.provenance.engines ?? []),
+  ];
+  const active = fresh.filter((finding) => finding.status !== "suppressed");
+  const suppressedBySarif = fresh.filter((finding) => finding.status === "suppressed");
+  // Into existing findings: a result whose engines the existing finding
+  // already lists (a repeated import) is counted as already present.
+  const before = new Map(run.findings.map((finding) => [finding.fingerprint, finding] as const));
+  const folded = mergeImportedInto(run.findings, active);
+  let merged = 0;
+  folded.mergedInto.forEach((target, index) => {
+    if (target === undefined) return;
+    const previous = before.get(target);
+    const engines = enginesOfFinding(active[index] as Finding);
+    if (previous && engines.every((engine) => enginesOfFinding(previous).includes(engine))) alreadyPresent += 1;
+    else merged += 1;
+  });
+  // Only records that changed are stored (a repeated import changes none).
+  const mergedRecords: Finding[] = [];
+  for (const [fingerprint, finding] of folded.merged) {
+    const previous = before.get(fingerprint);
+    const sameEngines =
+      previous !== undefined &&
+      enginesOfFinding(finding).every((engine) => enginesOfFinding(previous).includes(engine));
+    if (sameEngines && previous.severity === finding.severity && previous.confidence === finding.confidence) continue;
+    mergedRecords.push(withContext(finding));
+  }
+  const year = new Date().getUTCFullYear();
+  const added: Finding[] = [];
+  // Ids continue after the highest existing one (computed once: an import
+  // can add tens of thousands of findings).
+  let nextNumber = Number(/(\d+)$/.exec(nextFindingId(run.findings, year))?.[1] ?? "1");
+  for (const finding of [...folded.added, ...suppressedBySarif]) {
+    const record = withIgnore(withContext(finding));
+    added.push({ ...record, id: `AUD-${year}-${String(nextNumber).padStart(4, "0")}` });
+    nextNumber += 1;
+  }
+  // Baseline of the run, when it had one.
+  const baselineInfo = run.run.baseline as { path?: unknown; new?: unknown; existing?: unknown } | undefined;
+  let addedNew = 0;
+  let addedExisting = 0;
+  if (typeof baselineInfo?.path === "string" && fs.existsSync(baselineInfo.path)) {
+    const comparison = compareBaseline(readBaseline(baselineInfo.path), added);
+    for (let index = 0; index < added.length; index += 1) {
+      const finding = added[index] as Finding;
+      const state = comparison.states.get(finding.fingerprint);
+      if (!state) continue;
+      added[index] = { ...finding, baselineState: state };
+      if (state === "new") addedNew += 1;
+      else addedExisting += 1;
+    }
+  }
+
+  // Everything that is written, rendered first.
+  const previous = readRunFile(run.runDir, "imported-findings.json", ImportedFindingsSchema);
+  const mergedAll = new Map((previous?.merged ?? []).map((finding) => [finding.fingerprint, finding] as const));
+  for (const finding of mergedRecords) mergedAll.set(finding.fingerprint, finding);
+  const importedDoc = {
+    schemaVersion: 1,
+    runId: run.runId,
+    findings: dedupeFindings([...(previous?.findings ?? []), ...added]),
+    merged: [...mergedAll.values()],
+  };
+  const mergedByFingerprint = new Map(mergedRecords.map((record) => [record.fingerprint, record] as const));
+  const replaced = run.findings.map((finding) => mergedByFingerprint.get(finding.fingerprint) ?? finding);
+  const allFindings = sortFindings(dedupeFindings([...replaced, ...added]));
+  const runEngines = Array.isArray(args.engines) ? (args.engines as unknown[]).filter((item) => typeof item === "string") : [];
+  const importedAt = new Date().toISOString();
+  const record: Record<string, unknown> = {
+    ...run.run,
+    args: {
+      ...args,
+      engines: [...new Set([...runEngines, ...result.engines])],
+      imports: [
+        ...(Array.isArray(args.imports) ? args.imports : []),
+        ...result.sources.map((source) => ({
+          file: path.resolve(source.file),
+          sha256: source.sha256,
+          bytes: source.bytes,
+          engines: source.engines,
+          results: source.results,
+          imported: source.imported,
+          suppressed: source.suppressed,
+          dropped: source.dropped,
+          into: true,
+          importedAt,
+        })),
+      ],
+    },
+    warnings: [
+      ...(Array.isArray(run.run.warnings) ? run.run.warnings : []),
+      ...result.warnings.map((warning) => singleLineText(warning, 500)),
+    ],
+    ...(baselineInfo && typeof baselineInfo === "object"
+      ? {
+          baseline: {
+            ...baselineInfo,
+            new: (typeof baselineInfo.new === "number" ? baselineInfo.new : 0) + addedNew,
+            existing: (typeof baselineInfo.existing === "number" ? baselineInfo.existing : 0) + addedExisting,
+          },
+        }
+      : {}),
+  };
+  const coverageEngines = Array.isArray(run.coverage.engines) ? run.coverage.engines : [];
+  const coverage: Record<string, unknown> = {
+    ...run.coverage,
+    engines: [
+      ...coverageEngines,
+      ...result.sources.flatMap((source) => {
+        const dropped = Object.values(source.dropped).reduce((sum, count) => sum + (count ?? 0), 0);
+        return source.engines.map((engine) => ({
+          name: engine,
+          enabled: true,
+          status: dropped > 0 ? "partial" : "ok",
+          detail: `imported ${source.imported} of ${source.results} result(s) from ${importedToken(path.basename(source.file), 120)} into the stored run${
+            dropped > 0 ? ` (${dropped} dropped)` : ""
+          }`,
+        }));
+      }),
+    ],
+    warnings: [
+      ...(Array.isArray(run.coverage.warnings) ? run.coverage.warnings : []),
+      ...result.warnings.map((warning) => singleLineText(warning, 500)),
+    ],
+  };
+  const updated: LoadedRun = { ...run, run: record, coverage, findings: allFindings };
+  const artifacts = renderDerived(updated);
+  writeJson(run.runDir, "imported-findings.json", importedDoc);
+  const hasCoverage = existsNoFollow(path.join(run.runDir, "coverage.json"));
+  const refreshed = [
+    ...(hasCoverage ? [writeJson(run.runDir, "coverage.json", coverage)] : []),
+    ...writeDerived(updated, artifacts),
+  ];
+  return {
+    runId: run.runId,
+    runDir: run.runDir,
+    added,
+    merged,
+    alreadyPresent,
+    sources: result.sources,
+    engines: result.engines,
+    warnings: result.warnings,
+    refreshed,
     notices: run.notices,
   };
 }

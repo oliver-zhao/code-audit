@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "checkov",
+          "version": "0.0.1",
+          "rules": [
+            {
+              "id": "CKV_AWS_20",
+              "name": "S3 bucket is not publicly readable",
+              "shortDescription": {
+                "text": "S3 bucket ACL allows public read"
+              },
+              "helpUri": "https://example.com/policies/ckv-aws-20"
+            },
+            {
+              "id": "CKV_AWS_21",
+              "name": "S3 bucket has versioning enabled",
+              "shortDescription": {
+                "text": "S3 bucket versioning is disabled"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "CKV_AWS_20",
+          "level": "error",
+          "baselineState": "new",
+          "message": {
+            "text": "S3 bucket ACL allows public read."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/main.tf"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CKV_AWS_21",
+          "level": "warning",
+          "baselineState": "unchanged",
+          "message": {
+            "text": "Versioning is disabled."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/main.tf"
+                },
+                "region": {
+                  "startLine": 10
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CKV_AWS_21",
+          "level": "warning",
+          "baselineState": "absent",
+          "message": {
+            "text": "A result of the previous scan that is gone."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/old.tf"
+                },
+                "region": {
+                  "startLine": 3
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": {
+        "driver": {
+          "name": "checkov",
+          "version": "0.0.1",
+          "rules": [
+            {
+              "id": "CKV_DOCKER_8",
+              "name": "Last USER is not root"
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "CKV_DOCKER_8",
+          "level": "error",
+          "message": {
+            "text": "The last USER instruction is root."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Dockerfile"
+                },
+                "region": {
+                  "startLine": 5
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

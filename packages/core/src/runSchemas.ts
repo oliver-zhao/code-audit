@@ -186,6 +186,19 @@ export const FindingsEnvelopeSchema = z
   })
   .loose();
 
+/**
+ * imported-findings.json: what `code-audit import --into` added to a stored
+ * run. `findings` are the new findings; `merged` the existing findings that
+ * an imported result was merged into, as they are after the merge (same
+ * fingerprint, more engines).
+ */
+export const ImportedFindingsSchema = z
+  .object({
+    findings: z.array(FindingSchema).default([]),
+    merged: z.array(FindingSchema).default([]),
+  })
+  .loose();
+
 export const AgentFindingsSchema = z
   .object({
     findings: z.array(FindingSchema).default([]),

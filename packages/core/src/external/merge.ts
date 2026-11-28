@@ -63,9 +63,26 @@ function mergePair(first: Finding, second: Finding): Finding {
   return bothPlaceholder ? lowerConfidence(merged, ADJUSTMENT_PLACEHOLDER, "low") : merged;
 }
 
+/** A finding read from an imported SARIF file (and not merged with any other engine). */
+function importedOnly(finding: Finding): boolean {
+  return enginesOf(finding).every((engine) => engine.startsWith("import:"));
+}
+
 function mergePairUnadjusted(a: Finding, b: Finding): Finding {
   const bySeverity = higherSeverity(a, b);
-  const primary = higherConfidence(bySeverity, bySeverity === a ? b : a);
+  // A finding of a code-audit engine keeps its identity (rule, fingerprint,
+  // evidence, status) when an imported result is merged into it, so that
+  // importing a SARIF file never changes a finding that baselines, ignore
+  // entries and verdicts already refer to. Severity and confidence are still
+  // the higher of the two.
+  const importedA = importedOnly(a);
+  const importedB = importedOnly(b);
+  const primary =
+    importedA !== importedB
+      ? importedA
+        ? b
+        : a
+      : higherConfidence(bySeverity, bySeverity === a ? b : a);
   const engines = mergeEngines(a, b);
   const rules = [...new Set([...rulesOf(a), ...rulesOf(b)])];
   // Git history of the secret (`scan --history`), whichever engine's
@@ -239,6 +256,55 @@ export function crossEngineDedupe(findings: Finding[]): Finding[] {
     }
   }
   return kept;
+}
+
+/**
+ * Fold imported findings into the findings of a stored run (`code-audit
+ * import --into`). Each imported finding that `crossEngineDedupe` would merge
+ * into an existing active finding (same file, overlapping lines, same CWE,
+ * another engine) is merged into it; the existing finding keeps its identity
+ * (see `mergePairUnadjusted`). The others are returned in `added`. Existing
+ * findings are never merged with each other here, and a suppressed or
+ * dismissed existing finding takes nothing in.
+ */
+export function mergeImportedInto(
+  existing: readonly Finding[],
+  imported: readonly Finding[],
+): {
+  findings: Finding[];
+  added: Finding[];
+  merged: Map<string, Finding>;
+  /** For each imported finding: the fingerprint of the existing finding it was merged into. */
+  mergedInto: Array<string | undefined>;
+} {
+  const findings = [...existing];
+  const groups = new Map<string, number[]>();
+  findings.forEach((finding, index) => {
+    if (!finding.cwe || finding.kind === "hotspot") return;
+    if (finding.status === "suppressed" || finding.status === "false_positive") return;
+    const key = `${finding.file}\u0000${finding.cwe.toUpperCase()}`;
+    const list = groups.get(key);
+    if (list) list.push(index);
+    else groups.set(key, [index]);
+  });
+  const added: Finding[] = [];
+  const merged = new Map<string, Finding>();
+  const mergedInto: Array<string | undefined> = [];
+  for (const finding of imported) {
+    const key = finding.cwe ? `${finding.file}\u0000${finding.cwe.toUpperCase()}` : undefined;
+    const candidates = key === undefined || finding.status === "suppressed" ? undefined : groups.get(key);
+    const target = candidates?.find((index) => mergeable(findings[index] as Finding, finding));
+    if (target === undefined) {
+      added.push(finding);
+      mergedInto.push(undefined);
+      continue;
+    }
+    const result = mergePair(findings[target] as Finding, finding);
+    findings[target] = result;
+    merged.set(result.fingerprint, result);
+    mergedInto.push(result.fingerprint);
+  }
+  return { findings, added, merged, mergedInto };
 }
 
 function scaIdentity(finding: Finding): { scope: string; ids: string[] } {

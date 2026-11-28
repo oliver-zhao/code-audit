@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Trivy",
+          "version": "0.0.0-test",
+          "rules": [
+            {
+              "id": "DS002",
+              "name": "RootUser",
+              "shortDescription": {
+                "text": "Image runs as root"
+              },
+              "help": {
+                "text": "Add a USER instruction with a non-root user."
+              },
+              "properties": {
+                "security-severity": "7.5",
+                "tags": [
+                  "misconfiguration",
+                  "dockerfile",
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "DS001",
+              "name": "LatestTag",
+              "shortDescription": {
+                "text": "Base image uses the latest tag"
+              },
+              "properties": {
+                "security-severity": "2.0",
+                "tags": [
+                  "misconfiguration",
+                  "dockerfile",
+                  "LOW"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "originalUriBaseIds": {
+        "ROOTPATH": {
+          "uri": "./"
+        }
+      },
+      "results": [
+        {
+          "ruleId": "DS002",
+          "ruleIndex": 0,
+          "level": "error",
+          "message": {
+            "text": "Last USER command in Dockerfile should not be root."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Dockerfile",
+                  "uriBaseId": "ROOTPATH"
+                },
+                "region": {
+                  "startLine": 5
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "DS001",
+          "ruleIndex": 1,
+          "level": "note",
+          "message": {
+            "text": "Specify a tag in the FROM statement."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Dockerfile",
+                  "uriBaseId": "ROOTPATH"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "DS002",
+          "ruleIndex": 0,
+          "level": "error",
+          "message": {
+            "text": "A location outside the project."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "../../etc/passwd",
+                  "uriBaseId": "ROOTPATH"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
