@@ -68,6 +68,7 @@ Usage:
                         [--allow-sensitive-root]
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
                         [--import <sarif-file>]...
+                        [--vex <file>]... [--no-repo-vex] [--vex-max-age <days>]
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
                         [--tool-name <name>] [--max-sarif-mib <n>] [--json]
                         without --into: [--out <dir>] [--format md,json,sarif]
@@ -177,6 +178,15 @@ Scan options:
   --import <sarif-file>  also import the results of another scanner's SARIF 2.1.0
                          file (repeatable; at most 20 files, 64 MiB each and
                          50000 results); see docs/sarif-import.md
+  --vex <file>           apply an OpenVEX v0.2.0 or CycloneDX VEX document to the
+                         dependency findings (repeatable; at most 64 files of
+                         8 MiB): not_affected suppresses the finding (listed,
+                         not counted), fixed in the installed version too;
+                         see docs/vex.md. vex.json and .vex/*.json of the
+                         target are read as well (never with --untrusted)
+  --no-repo-vex          do not read vex.json and .vex/*.json of the target
+  --vex-max-age <days>   warn about VEX statements older than this (default 365;
+                         0 turns the warning off); they are still applied
   --profile <name>       standard (default): every installed engine, OSV.dev lookups;
                          quick: built-in engines only, no network (same as
                          --no-external --offline; --engines still applies)
@@ -213,9 +223,10 @@ Auditing a repository you do not trust:
                --include-tests --include-dev --include-placeholders, scans
                default-excluded directories (build, dist, vendor, ...; not .git)
                and the tool's own adapter files and earlier reports.
-               An --ignore-file or --baseline given as an absolute path
-               OUTSIDE the target still applies (a file kept by the CI
-               maintainer, e.g. taken from the base commit of a PR).
+               An --ignore-file, --baseline or --vex given as an absolute
+               path OUTSIDE the target still applies (a file kept by the CI
+               maintainer, e.g. taken from the base commit of a PR); the
+               target's own vex.json and .vex/ are not read.
 
 Exit codes:
   0  completed and no finding reached the thresholds
@@ -289,6 +300,9 @@ interface ScanArgs {
   history?: boolean | string;
   strictEvidence: boolean;
   imports: string[];
+  vex: string[];
+  noRepoVex: boolean;
+  vexMaxAgeDays?: number;
 }
 
 function parseScanArgs(args: string[]): ScanArgs {
@@ -320,6 +334,9 @@ function parseScanArgs(args: string[]): ScanArgs {
   let history: boolean | string | undefined;
   let strictEvidence = false;
   const imports: string[] = [];
+  const vex: string[] = [];
+  let noRepoVex = false;
+  let vexMaxAgeDays: number | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
@@ -439,6 +456,17 @@ function parseScanArgs(args: string[]): ScanArgs {
     } else if (arg === "--import") {
       imports.push(takeValue(args, index + 1, arg));
       index += 1;
+    } else if (arg === "--vex") {
+      // Relative to the working directory, like every path typed at a shell.
+      vex.push(path.resolve(takeValue(args, index + 1, arg)));
+      index += 1;
+    } else if (arg === "--no-repo-vex") {
+      noRepoVex = true;
+    } else if (arg === "--vex-max-age") {
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      if (!/^\d{1,5}$/.test(value)) throw new CliError("--vex-max-age takes a number of days (0-99999)");
+      vexMaxAgeDays = Number(value);
     } else if (arg.startsWith("-")) {
       throw new CliError(`unknown argument: ${arg}`);
     } else if (!root) {
@@ -481,6 +509,9 @@ function parseScanArgs(args: string[]): ScanArgs {
     ...(history !== undefined ? { history } : {}),
     strictEvidence,
     imports,
+    vex,
+    noRepoVex,
+    ...(vexMaxAgeDays !== undefined ? { vexMaxAgeDays } : {}),
   };
 }
 
@@ -493,6 +524,12 @@ function operatorFileLines(run: Record<string, unknown>): string[] {
   }
   if (typeof args.operatorBaseline === "string") {
     lines.push(`WARNING: --untrusted, but the baseline given with --baseline was applied: ${args.operatorBaseline}`);
+  }
+  const operatorVex = (args as { operatorVex?: unknown }).operatorVex;
+  if (Array.isArray(operatorVex)) {
+    for (const file of operatorVex) {
+      if (typeof file === "string") lines.push(`WARNING: --untrusted, but the VEX file given with --vex was applied: ${file}`);
+    }
   }
   return lines;
 }
@@ -527,6 +564,9 @@ async function runScan(args: string[]): Promise<number> {
     untrusted: parsed.untrusted,
     ...(parsed.history !== undefined ? { history: parsed.history } : {}),
     ...(parsed.imports.length > 0 ? { imports: parsed.imports } : {}),
+    ...(parsed.vex.length > 0 ? { vex: parsed.vex } : {}),
+    ...(parsed.noRepoVex ? { noRepoVex: true } : {}),
+    ...(parsed.vexMaxAgeDays !== undefined ? { vexMaxAgeDays: parsed.vexMaxAgeDays } : {}),
   });
   // Every later verdict of this run needs structured evidence.
   if (parsed.strictEvidence) initRunVerdicts(result.runDir, result.runId, { strictEvidence: true });

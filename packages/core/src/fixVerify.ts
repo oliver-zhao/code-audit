@@ -1270,7 +1270,14 @@ function runProblem(context: Context): Decision | undefined {
     );
   }
   const recorded = run.toolConfig as Record<string, string | null> | undefined;
-  const extra = recorded ? Object.keys(recorded).filter((name) => path.isAbsolute(name)) : [];
+  // Absolute operator files, and relative ones the scan recorded beyond the
+  // fixed list (VEX files: `.vex/*.json`, an explicit --vex inside the root),
+  // so that one removed since is noticed.
+  const extra = recorded
+    ? Object.keys(recorded).filter(
+        (name) => path.isAbsolute(name) || !name.split(/[\\/]/).includes(".."),
+      )
+    : [];
   const current = toolConfigHashes(context.root, extra);
   for (const [name, hash] of Object.entries(current)) {
     const before = recorded ? (recorded[name] ?? null) : null;

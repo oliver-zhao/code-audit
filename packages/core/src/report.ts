@@ -225,9 +225,10 @@ const EN = {
   loweredOut:
     "{n} of them dropped below the threshold: not counted above, listed under low-confidence candidates",
   loweredNoneOut: "none dropped below the threshold, so all of them are still counted above",
-  excludedLine: "Excluded from all numbers above: {suppressed} suppressed (ignore file {file}, inline comments {inline}) · {fp} marked false positive",
+  excludedLine: "Excluded from all numbers above: {suppressed} suppressed (ignore file {file}, inline comments {inline}{extra}) · {fp} marked false positive",
   excludedLineImported:
-    "Excluded from all numbers above: {suppressed} suppressed (ignore file {file}, inline comments {inline}, by the tool of an imported SARIF file {imported}) · {fp} marked false positive",
+    "Excluded from all numbers above: {suppressed} suppressed (ignore file {file}, inline comments {inline}, by the tool of an imported SARIF file {imported}{extra}) · {fp} marked false positive",
+  excludedVexPart: ", VEX statements {n}",
   // Reductions the audited repository controls; see `reductionWarnings`.
   warningWord: "WARNING",
   warnDemoted:
@@ -243,6 +244,8 @@ const EN = {
     "ignore file from the audited repository suppressed {n} finding(s) ({m} at severity ≥ {failOn}). Use `--no-ignore-file` to report them.",
   warnInline:
     "inline `code-audit:ignore` comments in the audited repository suppressed {n} finding(s) ({m} at severity ≥ {failOn}). Use `--no-inline-ignore` to report them.",
+  warnVex:
+    "VEX documents from the audited repository suppressed {n} dependency finding(s) ({m} at severity ≥ {failOn}). Use `--no-repo-vex` (or `--untrusted`) to report them.",
   warnToolOutput:
     "{n} file(s) in the audited repository look like code-audit output (outside `.audit/`): they were scanned for secrets only, not matched against rules. `--untrusted` scans them in full.",
   warnExcluded:
@@ -327,9 +330,11 @@ const EN = {
   ruleLanguage: "Language",
   count: "Count",
   suppressedNote:
-    "These findings were suppressed by .code-audit-ignore or an inline code-audit:ignore comment. They remain in findings.json but are excluded from statistics and the exit code.",
+    "These findings were suppressed by .code-audit-ignore, an inline code-audit:ignore comment or a VEX statement (not_affected, or fixed in the installed version). They remain in findings.json but are excluded from statistics and the exit code.",
   source: "Source",
   sourceInline: "inline comment",
+  sourceVex: "VEX",
+  vexNote: "VEX",
   reason: "Reason",
   noReason: "no reason given",
   expires: "Expires",
@@ -504,9 +509,10 @@ const ZH: Labels = {
   loweredOut: "其中 {n} 条降到阈值以下：未计入上表，列在低置信度候选中",
   loweredNoneOut: "没有发现因此降到阈值以下，全部仍计入上表",
   excludedLine:
-    "以上数字均不包含：{suppressed} 条被抑制（忽略文件 {file}，行内注释 {inline}） · {fp} 条标记为误报",
+    "以上数字均不包含：{suppressed} 条被抑制（忽略文件 {file}，行内注释 {inline}{extra}） · {fp} 条标记为误报",
   excludedLineImported:
-    "以上数字均不包含：{suppressed} 条被抑制（忽略文件 {file}，行内注释 {inline}，导入的 SARIF 文件中由原工具抑制 {imported}） · {fp} 条标记为误报",
+    "以上数字均不包含：{suppressed} 条被抑制（忽略文件 {file}，行内注释 {inline}，导入的 SARIF 文件中由原工具抑制 {imported}{extra}） · {fp} 条标记为误报",
+  excludedVexPart: "，VEX 声明 {n}",
   warningWord: "警告",
   warnDemoted:
     "{n} 条严重性 ≥ {failOn} 的发现因置信度被扫描调低到 {minConfidence} 以下而不计入退出码：{reasons}。使用 `--untrusted` 可关闭以上全部调整。",
@@ -521,6 +527,8 @@ const ZH: Labels = {
     "来自被审计仓库的忽略文件抑制了 {n} 条发现（其中 {m} 条严重性 ≥ {failOn}）。使用 `--no-ignore-file` 可报告它们。",
   warnInline:
     "被审计仓库中的行内 `code-audit:ignore` 注释抑制了 {n} 条发现（其中 {m} 条严重性 ≥ {failOn}）。使用 `--no-inline-ignore` 可报告它们。",
+  warnVex:
+    "来自被审计仓库的 VEX 文档抑制了 {n} 条依赖发现（其中 {m} 条严重性 ≥ {failOn}）。使用 `--no-repo-vex`（或 `--untrusted`）可报告它们。",
   warnToolOutput:
     "被审计仓库中有 {n} 个文件看起来是 code-audit 的输出（位于 `.audit/` 之外）：仅做了密钥检测，未做规则匹配。使用 `--untrusted` 可完整扫描。",
   warnExcluded:
@@ -605,9 +613,11 @@ const ZH: Labels = {
   ruleLanguage: "语言",
   count: "数量",
   suppressedNote:
-    "以下发现被 .code-audit-ignore 或行内 code-audit:ignore 抑制，仍保留在 findings.json 中，但不计入统计与退出码。",
+    "以下发现被 .code-audit-ignore、行内 code-audit:ignore 或 VEX 声明（not_affected，或声明已安装版本为 fixed）抑制，仍保留在 findings.json 中，但不计入统计与退出码。",
   source: "来源",
   sourceInline: "行内注释",
+  sourceVex: "VEX",
+  vexNote: "VEX",
   reason: "原因",
   noReason: "未给出原因",
   expires: "过期",
@@ -938,6 +948,8 @@ export interface RepositoryControls {
   toolOutputFiles: number;
   /** Source files in default-excluded directories, which were not read. */
   excludedSourceFiles: { total: number; truncated: boolean; byDirectory: Record<string, number> };
+  /** A VEX file of the audited repository was read (optional: older runs). */
+  vexFromRepository?: boolean;
 }
 
 /** `run.repositoryControls` of a run record, with defaults for older runs. */
@@ -955,6 +967,7 @@ export function repositoryControlsOf(run: Record<string, unknown>): RepositoryCo
     baselineFromRepository: raw.baselineFromRepository === true,
     ignoreFileFromRepository: raw.ignoreFileFromRepository === true,
     toolOutputFiles: count(raw.toolOutputFiles),
+    ...(raw.vexFromRepository === true ? { vexFromRepository: true } : {}),
     excludedSourceFiles: {
       total: count(excluded.total),
       truncated: excluded.truncated === true,
@@ -1137,7 +1150,7 @@ export interface FindingSummary {
    * `imported`: suppressed by the tool that wrote an imported SARIF file;
    * present only when there are any.
    */
-  suppressed: { total: number; ignoreFile: number; inline: number; imported?: number };
+  suppressed: { total: number; ignoreFile: number; inline: number; imported?: number; vex?: number };
   falsePositives: number;
   /** Active findings whose confidence the scan lowered, by reason. */
   confidenceLowered: {
@@ -1176,6 +1189,12 @@ export interface FindingSummary {
     baseline: { fromRepository: boolean; existing: number; atFailOn: number };
     ignoreFile: { fromRepository: boolean; suppressed: number; atFailOn: number };
     inline: { suppressed: number; atFailOn: number };
+    /**
+     * Dependency findings suppressed by VEX statements; `fromRepository`
+     * counts those whose statement came from a VEX file of the audited
+     * repository (only these are a cover WARNING).
+     */
+    vex?: { suppressed: number; fromRepository: number; atFailOn: number };
     /**
      * Findings a reviewer marked false positive in this run. Not something
      * the repository controls directly, but a reviewing agent reads the
@@ -1501,9 +1520,14 @@ export function summarizeFindings(
     ? active.filter((finding) => finding.baselineState === "existing")
     : [];
   const byIgnoreFile = suppressedAll.filter(
-    (finding) => finding.suppression?.source !== "inline" && finding.suppression?.source !== "sarif",
+    (finding) =>
+      finding.suppression?.source !== "inline" &&
+      finding.suppression?.source !== "sarif" &&
+      finding.suppression?.source !== "vex",
   );
   const bySarif = suppressedAll.filter((finding) => finding.suppression?.source === "sarif").length;
+  const byVex = suppressedAll.filter((finding) => finding.suppression?.source === "vex");
+  const byRepositoryVex = byVex.filter((finding) => finding.vex?.origin !== "operator");
   const byInline = suppressedAll.filter((finding) => finding.suppression?.source === "inline");
 
   return {
@@ -1532,9 +1556,10 @@ export function summarizeFindings(
     hotspots: hotspots.filter(isActionable).length,
     suppressed: {
       total: suppressedAll.length,
-      ignoreFile: suppressedAll.length - inline - bySarif,
+      ignoreFile: suppressedAll.length - inline - bySarif - byVex.length,
       inline,
       ...(bySarif > 0 ? { imported: bySarif } : {}),
+      ...(byVex.length > 0 ? { vex: byVex.length } : {}),
     },
     falsePositives: all.filter((finding) => finding.status === "false_positive")
       .length,
@@ -1555,6 +1580,15 @@ export function summarizeFindings(
         atFailOn: byIgnoreFile.filter(atFailOn).length,
       },
       inline: { suppressed: byInline.length, atFailOn: byInline.filter(atFailOn).length },
+      ...(byVex.length > 0
+        ? {
+            vex: {
+              suppressed: byVex.length,
+              fromRepository: byRepositoryVex.length,
+              atFailOn: byRepositoryVex.filter(atFailOn).length,
+            },
+          }
+        : {}),
       dismissed: dismissedSummary(all, atFailOn),
       toolOutputFiles: controls.toolOutputFiles ?? 0,
       excludedSourceFiles: controls.excludedSourceFiles ?? {
@@ -2058,6 +2092,9 @@ export function reductionWarnings(summary: FindingSummary, lang: ReportLang = "e
       fmt(l.warnInline, { n: reductions.inline.suppressed, m: reductions.inline.atFailOn, failOn }),
     );
   }
+  if (reductions.vex && reductions.vex.fromRepository > 0) {
+    lines.push(fmt(l.warnVex, { n: reductions.vex.fromRepository, m: reductions.vex.atFailOn, failOn }));
+  }
   if (reductions.toolOutputFiles > 0) {
     lines.push(fmt(l.warnToolOutput, { n: reductions.toolOutputFiles }));
   }
@@ -2223,6 +2260,7 @@ export function renderHeadlineMarkdown(
         file: summary.suppressed.ignoreFile,
         inline: summary.suppressed.inline,
         imported: summary.suppressed.imported ?? 0,
+        extra: summary.suppressed.vex ? fmt(l.excludedVexPart, { n: summary.suppressed.vex }) : "",
         fp: summary.falsePositives,
       })}`,
     );
@@ -2294,7 +2332,7 @@ export function renderSummaryText(summary: FindingSummary): string[] {
     lines.push(
       `Suppressed: ${summary.suppressed.total} (ignore file ${summary.suppressed.ignoreFile}, inline comments ${summary.suppressed.inline}${
         summary.suppressed.imported ? `, imported SARIF ${summary.suppressed.imported}` : ""
-      }); listed in the report`,
+      }${summary.suppressed.vex ? `, VEX statements ${summary.suppressed.vex}` : ""}); listed in the report`,
     );
   }
   if (summary.falsePositives > 0) {
@@ -3152,13 +3190,28 @@ export function renderMarkdown(input: ReportContext): string {
             : ` (${l.status}: ${[...statusCounts.entries()]
                 .map(([name, count]) => `${name} ${count}`)
                 .join(", ")})`;
+        // VEX statements that did not suppress (affected, under_investigation,
+        // fixed in another version): noted per row.
+        const vexCounts = new Map<string, number>();
+        for (const advisory of pkg.advisories) {
+          if (advisory.vex && !advisory.vex.suppressed) {
+            vexCounts.set(advisory.vex.status, (vexCounts.get(advisory.vex.status) ?? 0) + 1);
+          }
+        }
+        const vexNote =
+          vexCounts.size === 0
+            ? ""
+            : ` (${l.vexNote}: ${[...vexCounts.entries()]
+                .sort((a, b) => a[0].localeCompare(b[0]))
+                .map(([name, count]) => `${name} ${count}`)
+                .join(", ")})`;
         lines.push(
           tableRow([
             escapeMarkdown(pkg.package),
             escapeMarkdown(pkg.installed),
             scopeLabel[pkg.scope],
             relationLabel[pkg.relation],
-            `${pkg.advisories.length}${lowNote}${statusNote}`,
+            `${pkg.advisories.length}${lowNote}${statusNote}${vexNote}`,
             pkg.maxSeverity,
             escapeMarkdown(pkg.recommendedUpgrade),
             ids + (moreIds > 0 ? ` ${fmt(l.moreLocations, { n: moreIds })}` : ""),
@@ -3328,7 +3381,9 @@ export function renderMarkdown(input: ReportContext): string {
           // "inline" is a comment in the audited repository itself.
           finding.suppression?.source === "inline"
             ? l.sourceInline
-            : escapeMarkdown(finding.suppression?.source ?? "—"),
+            : finding.suppression?.source === "vex"
+              ? `${l.sourceVex}${finding.vex?.origin === "repository" ? ` (${escapeMarkdown(finding.vex.file, PATH_TEXT_MAX)})` : ""}`
+              : escapeMarkdown(finding.suppression?.source ?? "—"),
           escapeMarkdown(finding.suppression?.reason || l.noReason, 300),
           escapeMarkdown(finding.suppression?.expires ?? "—"),
         ]),

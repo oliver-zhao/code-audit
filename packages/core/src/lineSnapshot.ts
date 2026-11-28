@@ -8,6 +8,7 @@
  * A hash is the first 12 hex digits of SHA-256(salt + line), with a random
  * salt per run, so equal lines of two runs do not have equal hashes.
  */
+import { repositoryVexFiles } from "./vex.js";
 import crypto from "node:crypto";
 import { z } from "zod";
 import path from "node:path";
@@ -262,6 +263,7 @@ export const TOOL_CONFIG_FILES = [
   "osv-scanner.toml",
   ".code-audit-ignore",
   ".code-audit-baseline.json",
+  "vex.json",
 ] as const;
 
 /**
@@ -271,7 +273,10 @@ export const TOOL_CONFIG_FILES = [
  */
 export function toolConfigHashes(root: string, extra: readonly string[] = []): Record<string, string | null> {
   const result: Record<string, string | null> = {};
-  for (const name of [...TOOL_CONFIG_FILES, ...extra]) {
+  // `.vex/*.json` of the repository: a VEX file added or removed after the
+  // scan changes which dependency findings are suppressed.
+  const vexFiles = repositoryVexFiles(root).filter((name) => name !== "vex.json");
+  for (const name of [...TOOL_CONFIG_FILES, ...vexFiles, ...extra]) {
     const abs = path.isAbsolute(name) ? name : path.join(root, name);
     try {
       const buffer = readFileNoFollow(abs, 64 * 1024 * 1024);

@@ -1,0 +1,42 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79",
+  "version": 1,
+  "metadata": { "timestamp": "2026-10-15T08:30:00Z" },
+  "components": [
+    { "type": "library", "bom-ref": "semver-5", "name": "semver", "version": "5.7.1", "purl": "pkg:npm/semver@5.7.1" },
+    {
+      "type": "application",
+      "bom-ref": "app",
+      "name": "demo-app",
+      "components": [
+        { "type": "library", "bom-ref": "nested-qs", "name": "qs", "purl": "pkg:npm/qs@6.5.2" }
+      ]
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "id": "CVE-2022-25883",
+      "source": { "name": "NVD", "url": "https://nvd.nist.gov/vuln/detail/CVE-2022-25883" },
+      "references": [{ "id": "GHSA-c2qf-rxjj-qqgw", "source": { "name": "GitHub" } }],
+      "analysis": {
+        "state": "not_affected",
+        "justification": "code_not_reachable",
+        "detail": "semver ranges are only parsed from our own lockfile, never from user input.",
+        "lastUpdated": "2026-10-15T08:30:00Z"
+      },
+      "affects": [{ "ref": "semver-5", "versions": [{ "range": "vers:npm/>=5.0.0|<5.7.2" }] }]
+    },
+    {
+      "id": "CVE-2022-24999",
+      "analysis": { "state": "exploitable", "response": ["update"] },
+      "affects": [{ "ref": "urn:cdx:3e671687-395b-41f5-a30f-a58921a69b79/1#nested-qs" }]
+    },
+    {
+      "id": "CVE-2099-0001",
+      "analysis": { "state": "false_positive" },
+      "affects": [{ "ref": "semver-5" }]
+    }
+  ]
+}
