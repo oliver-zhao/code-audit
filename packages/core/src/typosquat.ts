@@ -702,7 +702,11 @@ const NPM_LOCAL_VERSION =
   /^\s*(?:file:|link:|workspace:|portal:|\.{0,2}\/|git\+|git:|github:|gitlab:|bitbucket:|gist:|https?:|jsr:)|^\s*[^@\s:/]+\/[^\s]+$/;
 
 /** Direct dependencies declared by a package.json (registry names only). */
-export function packageJsonDependencies(content: string, file: string): TyposquatDependency[] {
+export function packageJsonDependencies(
+  content: string,
+  file: string,
+  truncated?: { value: boolean },
+): TyposquatDependency[] {
   let document: unknown;
   try {
     document = JSON.parse(content);
@@ -716,8 +720,11 @@ export function packageJsonDependencies(content: string, file: string): Typosqua
     const deps = (document as Record<string, unknown>)[section];
     if (!deps || typeof deps !== "object" || Array.isArray(deps)) continue;
     for (const [declared, version] of Object.entries(deps as Record<string, unknown>)) {
-      if (out.length >= MAX_DEPENDENCIES_PER_MANIFEST) return out;
       if (typeof version !== "string" || NPM_LOCAL_VERSION.test(version)) continue;
+      if (out.length >= MAX_DEPENDENCIES_PER_MANIFEST) {
+        if (truncated) truncated.value = true;
+        return out;
+      }
       // `"alias": "npm:real-name@^1"` installs real-name.
       const alias = /^\s*npm:((?:@[^/@\s]+\/)?[^@\s]+)/.exec(version)?.[1];
       const name = alias ?? declared;
@@ -737,9 +744,10 @@ function manifestDependencies(root: string, inventory: InventoryResult, warnings
     const read = readJailedFile(root, manifest.relPath);
     if ("error" in read) continue;
     if (base === "package.json") {
-      const npmDeps = packageJsonDependencies(read.content, manifest.relPath);
-      if (npmDeps.length >= MAX_DEPENDENCIES_PER_MANIFEST) {
-        warnings.push(`${manifest.relPath}: ${MAX_DEPENDENCIES_PER_MANIFEST} dependencies or more; any beyond that were not compared with popular names`);
+      const truncated = { value: false };
+      const npmDeps = packageJsonDependencies(read.content, manifest.relPath, truncated);
+      if (truncated.value) {
+        warnings.push(`${manifest.relPath}: more than ${MAX_DEPENDENCIES_PER_MANIFEST} dependencies; the rest were not compared with popular names`);
       }
       for (const dep of npmDeps) out.push(dep);
       continue;
