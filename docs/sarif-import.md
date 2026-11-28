@@ -44,14 +44,36 @@ into a finished run.
 | Results per import (all files) | 50,000 | the rest are dropped with a warning |
 | Nesting depth of arrays and objects | 64 | `SARIF_TOO_DEEP` (checked before parsing) |
 | Message, help text | 2,000 characters | cut, with `…` |
+| Message template expansion (`{0}` arguments) | output stops at 8,000 characters before it is cut to 2,000; each argument at most 500 characters; at most 200 placeholders | the rest of the template is not expanded |
+| SARIF runs per import (all files) | 1,000 | later runs are dropped (`too-many-tools`), import partial |
+| Distinct tools per import | 20 | runs of further tools are dropped (`too-many-tools`), import partial |
+| Time to map the results | 60 s | the rest are dropped (`time-limit`), import partial |
+| Estimated JSON size of the imported findings | 40 MiB | `SARIF_RUN_TOO_LARGE`: the import is refused, nothing is written |
+| findings.json of the run after the import | 64 MiB (half the run store's read limit) | `SARIF_RUN_TOO_LARGE`: refused, nothing is written |
 | Audited file read for evidence | 8 MiB | the finding is kept with `[evidence not read: ...]` |
+| Evidence cache | 64 MiB of file text, least recently used out; each audited file is read once per SARIF run, and a file over 1 MiB is kept as text with line offsets (only the lines around the evidence line are built) | — |
 
 Other errors: `SARIF_NOT_FOUND`, `SARIF_UNREADABLE`, `SARIF_NOT_UTF8` (the
-file must be UTF-8; UTF-16 is refused), `SARIF_INVALID_JSON`, `SARIF_INVALID`
-(no `runs` array, or a `version` other than 2.1.x). Every file is checked
-before anything is written; the CLI exits with code 2 and prints the code.
-A result that cannot be used is dropped and counted; the counts by reason are
-a warning of the run and are recorded in `run.json` (`args.imports[]`).
+file must be UTF-8; UTF-16 is refused), `SARIF_INVALID_JSON` (with the
+position only: the text around the error is never quoted), `SARIF_INVALID`
+(no `runs` array, or a `version` other than 2.1.N), `SARIF_OUTSIDE_ROOT` (over
+MCP: the file is checked again, inside the root, when it is read). Every file
+is checked before anything is written; the CLI exits with code 2 and prints
+the code. A result that cannot be used is dropped and counted under a fixed
+reason (`no-location`, `not-a-file-uri`, `outside-root`, `not-a-file`,
+`bad-path`, `excluded-path`, `bad-region`, `line-past-end`, `not-applicable`,
+`absent`, `malformed`, `error`, `too-many-tools`, `over-limit`,
+`time-limit`); nothing about a single result (a path too long to resolve, a
+link loop, no permission) can abort the import or the scan. The counts are a
+warning of the run - reasons and numbers only, never text of the SARIF file -
+and are recorded in `run.json` (`args.imports[]`).
+
+`code-audit import --into` writes every changed run file to a temporary name
+first, checks each one (size, and that the run store reads it back), and
+only then renames them into place: a refused or failed import leaves the run
+as it was. Adding findings (`add-finding`, `audit_add_finding`) and importing
+take the same run lock as verdicts, so two writers never give out the same
+finding id.
 
 ## Mapping
 
@@ -67,7 +89,7 @@ a warning of the run and are recorded in `run.json` (`args.imports[]`).
 | `file`, `startLine`, `endLine` | The first `physicalLocation` (see Locations). |
 | `evidence` | The start line of the audited file itself, redacted like scan evidence. A `snippet` in the SARIF file is never used. |
 | `message` | `message.text` (or `markdown`, or the rule's `messageStrings` entry, `{0}` arguments filled in), else the rule's short description; see Untrusted text. |
-| `remediation` | The rule's `help.text` (or `fullDescription`), else a generic sentence. |
+| `remediation` | The rule's `help.text` (or `fullDescription`) when it has at most 300 characters; a longer one is cut to 300 in each finding and recorded in full once per rule in `run.json` (`args.imports[].rules`). Else a generic sentence. |
 | `references` | The rule's `helpUri` when it is a plain `https://` URL, and the CWE. |
 | `status`, `suppression` | A result with an accepted suppression (no status, or `accepted`; not `underReview` or `rejected`) is imported as `suppressed` with `suppression.source: "sarif"` and the justification as the reason. With `--untrusted` (`untrusted` over MCP) it is imported as active, with `provenance.sarifSuppressed: true`. |
 | `provenance.sarifBaselineState` | `new`, `unchanged` or `updated` from `baselineState`. A result with `baselineState: "absent"` (no longer present in the producing tool's own comparison) is dropped and counted. |
@@ -103,11 +125,29 @@ The most specific statement wins:
   and be a regular file. Anything else - `../../etc/passwd`, `file:///etc/...`,
   a link that leaves the root, `https://` and other schemes, a missing file,
   a directory - drops the result.
+- A start line that is present but not a positive integer (`0`, `2.5`, `"3"`,
+  `1e400`) drops the result (`bad-region`); a missing region means line 1.
+- Evidence is never read from `.git/`, `.audit/` or, unless the audit is
+  untrusted, the directories a scan skips (`node_modules`, `vendor`, `dist`,
+  `build`, ...): such results are dropped (`excluded-path`).
 - A start line past the end of the file drops the result (the SARIF file is
   stale); an end line past the end is cut to the last line.
 - A result without a file location is dropped and counted.
 
 ## Dedupe and identity
+
+One rule for `scan --import` and `import --into`: an imported result merges
+into a code-audit finding on the same lines and CWE, the code-audit finding
+keeps its identity and its status, and its ignore-file suppression or
+baseline state therefore covers the merged finding, with its imported
+provenance. In a scan that is because the ignore file and the baseline are
+applied after the dedupe; `--into` merges into ignore-file-suppressed
+findings for the same reason. Findings that a scan keeps out of the dedupe
+take nothing in, in both paths: findings suppressed by inline comments or by
+an imported SARIF file, hotspots, and (in a stored run) findings a reviewer
+dismissed. An imported result does not undo the placeholder demotion of a
+built-in secret finding it merges into. A merged finding lists at most 100
+rule ids in `provenance.rules`.
 
 - In a scan, active imported findings take part in the cross-engine dedupe
   (`crossEngineDedupe`): a result on overlapping lines of the same file with

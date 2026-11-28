@@ -648,7 +648,8 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     diffLines: args.diffLines === true,
     latestLink: args.latestLink === true,
     ...(history !== undefined ? { history } : {}),
-    ...(imports.length > 0 ? { imports } : {}),
+    // Read again inside the root when the scan opens them (no swap to a link).
+    ...(imports.length > 0 ? { imports, importsInsideRoot: true } : {}),
   })
     .then((result) => {
       trackedRuns.set(runId, {

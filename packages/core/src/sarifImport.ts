@@ -32,10 +32,18 @@ import {
   type Severity,
 } from "./finding.js";
 import { detectLanguage } from "./language.js";
-import { PathJailError, resolveInside, toPosixRelative, validateAuditRoot } from "./pathJail.js";
+import {
+  PathJailError,
+  isInsideCanonical,
+  resolveInside,
+  toPosixRelative,
+  validateAuditRoot,
+} from "./pathJail.js";
+import { DEFAULT_EXCLUDED_DIRS } from "./inventory.js";
 import {
   LINE_MASK_ALL,
   LINE_MASK_STRINGS,
+  PRIVATE_KEY_MAX_LINES,
   isCredentialFinding,
   redactEvidence,
   redactText,
@@ -61,6 +69,18 @@ export interface SarifImportLimits {
   maxSourceBytes: number;
   /** SARIF files in one import. */
   maxFiles: number;
+  /** SARIF runs read from all files of one import together. */
+  maxRuns: number;
+  /** Distinct tools (engines `import:<tool>`) in one import. */
+  maxTools: number;
+  /** Rules whose help text is recorded, per file. */
+  maxRules: number;
+  /** Bytes of audited-file text the evidence cache holds at most. */
+  maxCacheBytes: number;
+  /** Estimated JSON bytes of all imported findings; more refuses the import. */
+  maxImportBytes: number;
+  /** Time the mapping of results may take; then the import stops, partial. */
+  timeBudgetMs: number;
 }
 
 export const SARIF_IMPORT_LIMITS: Readonly<SarifImportLimits> = {
@@ -70,6 +90,12 @@ export const SARIF_IMPORT_LIMITS: Readonly<SarifImportLimits> = {
   maxDepth: 64,
   maxSourceBytes: 8 * 1024 * 1024,
   maxFiles: 20,
+  maxRuns: 1_000,
+  maxTools: 20,
+  maxRules: 5_000,
+  maxCacheBytes: 64 * 1024 * 1024,
+  maxImportBytes: 40 * 1024 * 1024,
+  timeBudgetMs: 60_000,
 };
 
 export type SarifImportErrorCode =
@@ -80,7 +106,9 @@ export type SarifImportErrorCode =
   | "SARIF_TOO_DEEP"
   | "SARIF_INVALID_JSON"
   | "SARIF_INVALID"
-  | "SARIF_TOO_MANY_FILES";
+  | "SARIF_TOO_MANY_FILES"
+  | "SARIF_OUTSIDE_ROOT"
+  | "SARIF_RUN_TOO_LARGE";
 
 export class SarifImportError extends Error {
   constructor(
@@ -220,13 +248,18 @@ export function jsonNestingDepth(text: string, limit = Number.POSITIVE_INFINITY)
 export function readSarifDocument(
   file: string,
   limits: Pick<SarifImportLimits, "maxFileBytes" | "maxDepth"> = SARIF_IMPORT_LIMITS,
+  insideRoot?: string,
 ): { log: z.infer<typeof LogSchema>; sha256: string; bytes: number } {
-  const shown = singleLineText(file, 300);
+  const shown = importedToken(file, 300);
   let real: string;
   try {
     real = fs.realpathSync(path.resolve(file));
   } catch {
     throw new SarifImportError(`SARIF file not found: ${shown}`, "SARIF_NOT_FOUND");
+  }
+  // MCP: the file must still be inside the audit root at the moment it is read.
+  if (insideRoot !== undefined && !isInsideCanonical(insideRoot, real)) {
+    throw new SarifImportError(`SARIF file ${shown} is outside the audit root`, "SARIF_OUTSIDE_ROOT");
   }
   let buffer: Buffer | undefined;
   try {
@@ -239,10 +272,8 @@ export function readSarifDocument(
         "SARIF_TOO_LARGE",
       );
     }
-    throw new SarifImportError(
-      `SARIF file ${shown} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
-      "SARIF_UNREADABLE",
-    );
+    const code = error instanceof SafeFsError ? error.code : (error as NodeJS.ErrnoException).code;
+    throw new SarifImportError(`SARIF file ${shown} cannot be read (${importedToken(String(code ?? "error"), 40)})`, "SARIF_UNREADABLE");
   }
   if (!buffer) throw new SarifImportError(`SARIF file not found: ${shown}`, "SARIF_NOT_FOUND");
   const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
@@ -271,8 +302,11 @@ export function readSarifDocument(
   try {
     document = JSON.parse(text);
   } catch (error) {
+    // Only the position: the engine's message quotes the text around the
+    // error, which can be any file of the audited repository.
+    const position = /position (\d+)/.exec(error instanceof Error ? error.message : "")?.[1];
     throw new SarifImportError(
-      `SARIF file ${shown} is not valid JSON: ${singleLineText(error instanceof Error ? error.message : String(error), 200)}`,
+      `SARIF file ${shown} is not valid JSON${position !== undefined ? ` (at position ${position})` : ""}`,
       "SARIF_INVALID_JSON",
     );
   }
@@ -284,9 +318,9 @@ export function readSarifDocument(
     );
   }
   const version = parsed.data.version;
-  if (version !== undefined && !/^2\.1\./.test(version)) {
+  if (version !== undefined && !/^2\.1\.\d{1,4}$/.test(version)) {
     throw new SarifImportError(
-      `SARIF file ${shown} has version ${singleLineText(version, 20)}; only SARIF 2.1.x is read`,
+      `SARIF file ${shown} has version ${importedToken(version, 20)}; only SARIF 2.1.x is read`,
       "SARIF_INVALID",
     );
   }
@@ -482,11 +516,12 @@ export function importedCwe(
 const CONFIG_TOOLS = new Set(["checkov", "trivy", "kics", "tfsec", "terrascan", "hadolint", "kube-linter", "kubescape"]);
 
 function importedCategory(tool: string, ruleId: string, rule: ReportingDescriptor | undefined, result: SarifResult): FindingCategory {
+  // Each array is cut before anything else touches it: a file can hold a
+  // million tags on one rule.
   const tags = [
-    ...(Array.isArray(result.properties?.tags) ? result.properties.tags : []),
-    ...(Array.isArray(rule?.properties?.tags) ? rule.properties.tags : []),
+    ...(Array.isArray(result.properties?.tags) ? result.properties.tags.slice(0, 200) : []),
+    ...(Array.isArray(rule?.properties?.tags) ? rule.properties.tags.slice(0, 200) : []),
   ]
-    .slice(0, 200)
     .filter((tag): tag is string => typeof tag === "string")
     .map((tag) => tag.toLowerCase());
   if (tags.some((tag) => tag === "secret" || tag === "secrets") || /(?:^|-)secrets?(?:-|$)/.test(ruleId)) {
@@ -501,23 +536,50 @@ function importedCategory(tool: string, ruleId: string, rule: ReportingDescripto
   return "sast";
 }
 
-/** The `{0}` placeholders of a SARIF message string, filled in. */
-function fillArguments(template: string, args: unknown[] | undefined): string {
-  return template.replace(/\{(\d{1,2})\}/g, (match, index: string) => {
-    const value = args?.[Number(index)];
-    return typeof value === "string" || typeof value === "number" ? String(value) : match;
-  });
+/** Longest argument substituted into a message template. */
+const MAX_ARGUMENT_CHARS = 500;
+/** Placeholders of one template that are expanded at most. */
+const MAX_PLACEHOLDERS = 200;
+
+/**
+ * The `{0}` placeholders of a SARIF message string, filled in, with a budget:
+ * the output stops growing once it reaches `budget` characters, each argument
+ * is cut to 500 characters, and at most 200 placeholders are expanded. A
+ * template stored once in a rule and reused by every result (with long
+ * arguments) can therefore not amplify into a huge string.
+ */
+export function fillArguments(template: string, args: unknown[] | undefined, budget: number): string {
+  const pattern = /\{(\d{1,2})\}/g;
+  let output = "";
+  let cursor = 0;
+  let placeholders = 0;
+  let match: RegExpExecArray | null;
+  while (output.length < budget && (match = pattern.exec(template)) !== null) {
+    output += template.slice(cursor, Math.min(match.index, cursor + budget - output.length));
+    cursor = match.index + match[0].length;
+    if (output.length >= budget) break;
+    placeholders += 1;
+    if (placeholders > MAX_PLACEHOLDERS) {
+      cursor = match.index;
+      break;
+    }
+    const value = args?.[Number(match[1])];
+    const text = typeof value === "string" || typeof value === "number" ? String(value) : match[0];
+    output += text.slice(0, Math.min(MAX_ARGUMENT_CHARS, budget - output.length));
+  }
+  if (output.length < budget) output += template.slice(cursor, cursor + budget - output.length);
+  return output.slice(0, budget);
 }
 
-function messageOf(result: SarifResult, rule: ReportingDescriptor | undefined): string {
+function messageOf(result: SarifResult, rule: ReportingDescriptor | undefined, budget: number): string {
   const message = result.message;
-  if (message?.text) return fillArguments(message.text, message.arguments);
-  if (message?.markdown) return fillArguments(message.markdown, message.arguments);
+  if (message?.text) return fillArguments(message.text, message.arguments, budget);
+  if (message?.markdown) return fillArguments(message.markdown, message.arguments, budget);
   if (message?.id && rule?.messageStrings) {
     const entry = rule.messageStrings[message.id] as { text?: unknown } | undefined;
-    if (entry && typeof entry.text === "string") return fillArguments(entry.text, message.arguments);
+    if (entry && typeof entry.text === "string") return fillArguments(entry.text, message.arguments, budget);
   }
-  return rule?.shortDescription?.text ?? rule?.name ?? "";
+  return (rule?.shortDescription?.text ?? rule?.name ?? "").slice(0, budget);
 }
 
 function safeHelpUri(value: string | undefined): string | undefined {
@@ -585,22 +647,34 @@ type DropReason =
   | "not-a-file-uri"
   | "outside-root"
   | "not-a-file"
+  | "bad-path"
+  | "excluded-path"
+  | "bad-region"
   | "line-past-end"
   | "not-applicable"
   | "absent"
   | "malformed"
-  | "over-limit";
+  | "error"
+  | "too-many-tools"
+  | "over-limit"
+  | "time-limit";
 
 const DROP_TEXT: Record<DropReason, string> = {
   "no-location": "without a file location",
   "not-a-file-uri": "with a location that is not a local file",
   "outside-root": "outside the audit root",
   "not-a-file": "naming a file that does not exist in the audit root",
+  "bad-path": "with a path that cannot be resolved (too long, a link loop, no permission)",
+  "excluded-path": "in a directory the scan does not read (.git, .audit, node_modules, build output, ...)",
+  "bad-region": "with an invalid start line",
   "line-past-end": "on a line past the end of the file",
   "not-applicable": "of kind pass or notApplicable",
   absent: "with baselineState absent (no longer present)",
   malformed: "that are not SARIF result objects",
+  error: "that could not be mapped",
+  "too-many-tools": "of runs beyond the run or tool limit",
   "over-limit": "beyond the result limit",
+  "time-limit": "not read before the time limit of the import",
 };
 
 interface LocatedResult {
@@ -611,21 +685,38 @@ interface LocatedResult {
   startColumn?: number;
 }
 
-/** The real path of `absolute` inside the root, when it is a regular file there. */
-function checkPath(root: string, absolute: string): { resolved: string; relPath: string } | DropReason {
+/** Directories never read for evidence; the default-excluded ones too unless the audit is untrusted. */
+function excludedDirectories(untrusted: boolean): Set<string> {
+  const names = untrusted ? [".git", ".audit"] : [...DEFAULT_EXCLUDED_DIRS];
+  return new Set(names.map((name) => name.toLowerCase()));
+}
+
+/**
+ * The real path of `absolute` inside the root, when it is a regular file
+ * there that the scan would read. Every error (a path too long, a link
+ * loop, no permission) is a fixed reason: no error text, which could quote
+ * the file, leaves this function.
+ */
+function checkPath(
+  root: string,
+  absolute: string,
+  excluded: Set<string>,
+): { resolved: string; relPath: string } | DropReason {
   let resolved: string;
   try {
     resolved = resolveInside(root, absolute);
   } catch (error) {
-    if (error instanceof PathJailError) return "outside-root";
-    throw error;
+    return error instanceof PathJailError ? "outside-root" : "bad-path";
   }
   const relPath = toPosixRelative(root, resolved);
   if (relPath === "") return "not-a-file";
+  const directories = relPath.split("/").slice(0, -1);
+  if (directories.some((name) => excluded.has(name.toLowerCase()))) return "excluded-path";
   try {
     if (!fs.statSync(resolved).isFile()) return "not-a-file";
-  } catch {
-    return "not-a-file";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "not-a-file" : "bad-path";
   }
   return { resolved, relPath };
 }
@@ -633,11 +724,14 @@ function checkPath(root: string, absolute: string): { resolved: string; relPath:
 /** Absolute path -> where it resolved inside the root (or why not), per import. */
 type PathCache = Map<string, { resolved: string; relPath: string } | DropReason>;
 
+const NUL = String.fromCharCode(0);
+
 function locate(
   result: SarifResult,
   run: SarifRun,
   root: string,
   cache: PathCache,
+  excluded: Set<string>,
 ): LocatedResult | { drop: DropReason; detail?: string } {
   const first = (result.locations ?? []).find(
     (location) =>
@@ -661,7 +755,7 @@ function locate(
     return { drop: "not-a-file-uri", detail: uri };
   } else {
     const decoded = decodeUriPath(uri);
-    if (decoded.includes("\u0000")) return { drop: "not-a-file-uri", detail: uri };
+    if (decoded.includes(NUL)) return { drop: "not-a-file-uri", detail: uri };
     if (path.isAbsolute(decoded)) absolute = decoded;
     else {
       const base = baseDirectory(
@@ -673,9 +767,10 @@ function locate(
       absolute = path.resolve(base, decoded);
     }
   }
+  if (absolute.includes(NUL)) return { drop: "not-a-file-uri", detail: uri };
   let target = cache.get(absolute);
   if (target === undefined) {
-    target = checkPath(root, absolute);
+    target = checkPath(root, absolute, excluded);
     if (cache.size >= 10_000) cache.clear();
     cache.set(absolute, target);
   }
@@ -688,6 +783,11 @@ function locate(
   };
   const line = (value: unknown): number | undefined =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+  // No start line: the result is about the file (line 1). A start line that
+  // is there but not a positive integer is not guessed at.
+  if (region.startLine !== undefined && line(region.startLine) === undefined) {
+    return { drop: "bad-region", detail: uri };
+  }
   const startLine = line(region.startLine) ?? 1;
   const end = line(region.endLine);
   const endLine = end !== undefined && end >= startLine ? end : startLine;
@@ -702,17 +802,21 @@ function locate(
  * Redaction of one line of an audited file for the evidence of an imported
  * finding. The default masks what the shared line redaction masks; the run
  * store passes one that also applies the `redactEvidence` rules.
+ *
+ * `lines` is the whole file, or, for a large file, a window of lines that
+ * ends with the evidence line and starts `lineOffset` lines into the file
+ * (long enough for the multi-line private-key state of `sensitiveLines`).
  */
 export type ImportLineRedactor = (
   relPath: string,
   lines: string[],
   index: number,
-  options: { maskAllStrings: boolean; column?: number },
+  options: { maskAllStrings: boolean; column?: number; lineOffset?: number },
 ) => string;
 
 export const defaultImportLineRedactor: ImportLineRedactor = (() => {
   const flagsCache = new WeakMap<string[], Uint8Array>();
-  return (relPath: string, lines: string[], index: number, options: { maskAllStrings: boolean; column?: number }): string => {
+  return (relPath, lines, index, options): string => {
     let flags = flagsCache.get(lines);
     if (!flags) {
       flags = sensitiveLines(lines);
@@ -727,29 +831,117 @@ export const defaultImportLineRedactor: ImportLineRedactor = (() => {
   };
 })();
 
-type SourceLines = { lines: string[] } | { problem: "too-large" | "binary" | "unreadable" };
+/** A file up to this size is kept as an array of lines; a larger one as text with line offsets. */
+const SPLIT_FILE_BYTES = 1024 * 1024;
+/** Lines before the evidence line given to the redactor of a large file. */
+const WINDOW_LINES = PRIVATE_KEY_MAX_LINES + 2;
 
-class SourceCache {
-  private readonly cache = new Map<string, SourceLines>();
-  constructor(private readonly maxBytes: number) {}
+type SourceEntry =
+  | { kind: "lines"; lines: string[]; count: number; bytes: number }
+  | { kind: "text"; text: string; starts: Uint32Array; lineCount: number; count: number; bytes: number }
+  | { kind: "problem"; problem: "too-large" | "binary" | "unreadable"; bytes: number };
 
-  get(absolute: string): SourceLines {
-    const cached = this.cache.get(absolute);
-    if (cached) return cached;
-    let entry: SourceLines;
-    try {
-      const buffer = readFileNoFollow(absolute, this.maxBytes);
-      if (!buffer) entry = { problem: "unreadable" };
-      else if (buffer.subarray(0, 8192).includes(0)) entry = { problem: "binary" };
-      else entry = { lines: splitLines(buffer.toString("utf8")) };
-    } catch (error) {
-      entry = { problem: error instanceof SafeFsError && error.code === "TOO_LARGE" ? "too-large" : "unreadable" };
+/** Start offsets of the lines of `text`, split as `splitLines` splits. */
+function lineStarts(text: string): Uint32Array {
+  let starts = new Uint32Array(1024);
+  let count = 1;
+  starts[0] = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code !== 10 && code !== 13) continue;
+    if (code === 13 && text.charCodeAt(index + 1) === 10) index += 1;
+    if (count === starts.length) {
+      const grown = new Uint32Array(starts.length * 2);
+      grown.set(starts);
+      starts = grown;
     }
-    // A bounded cache: results are usually grouped by file.
-    if (this.cache.size >= 64) this.cache.clear();
+    starts[count] = index + 1;
+    count += 1;
+  }
+  return starts.subarray(0, count);
+}
+
+function lineAt(text: string, starts: Uint32Array, index: number): string {
+  const start = starts[index] ?? text.length;
+  let end = index + 1 < starts.length ? (starts[index + 1] as number) : text.length;
+  if (end > start && text.charCodeAt(end - 1) === 10) end -= 1;
+  if (end > start && text.charCodeAt(end - 1) === 13) end -= 1;
+  return text.slice(start, end);
+}
+
+/** The lines of a file without the empty "line" after a final line break. */
+function countWithoutFinalBreak(total: number, last: string): number {
+  return total - (last === "" ? 1 : 0);
+}
+
+/**
+ * Lines of audited files for evidence. Bounded by the bytes it holds (not by
+ * the number of files), least recently used first out; a large file is kept
+ * as text plus line offsets and only a window of lines is ever built.
+ */
+class SourceCache {
+  private readonly cache = new Map<string, SourceEntry>();
+  private total = 0;
+  constructor(
+    private readonly maxFileBytes: number,
+    private readonly maxCacheBytes: number,
+  ) {}
+
+  private load(absolute: string): SourceEntry {
+    try {
+      const buffer = readFileNoFollow(absolute, this.maxFileBytes);
+      if (!buffer) return { kind: "problem", problem: "unreadable", bytes: 64 };
+      if (buffer.subarray(0, 8192).includes(0)) return { kind: "problem", problem: "binary", bytes: 64 };
+      const text = buffer.toString("utf8");
+      if (buffer.length <= SPLIT_FILE_BYTES) {
+        const lines = splitLines(text);
+        return {
+          kind: "lines",
+          lines,
+          count: countWithoutFinalBreak(lines.length, lines[lines.length - 1] ?? ""),
+          bytes: text.length * 2 + lines.length * 48,
+        };
+      }
+      const starts = lineStarts(text);
+      const last = lineAt(text, starts, starts.length - 1);
+      return {
+        kind: "text",
+        text,
+        starts,
+        lineCount: starts.length,
+        count: countWithoutFinalBreak(starts.length, last),
+        bytes: text.length * 2 + starts.byteLength,
+      };
+    } catch (error) {
+      return {
+        kind: "problem",
+        problem: error instanceof SafeFsError && error.code === "TOO_LARGE" ? "too-large" : "unreadable",
+        bytes: 64,
+      };
+    }
+  }
+
+  get(absolute: string): SourceEntry {
+    const cached = this.cache.get(absolute);
+    if (cached) {
+      this.cache.delete(absolute);
+      this.cache.set(absolute, cached);
+      return cached;
+    }
+    const entry = this.load(absolute);
     this.cache.set(absolute, entry);
+    this.total += entry.bytes;
+    for (const [key, value] of this.cache) {
+      if (this.total <= this.maxCacheBytes || key === absolute) break;
+      this.cache.delete(key);
+      this.total -= value.bytes;
+    }
+    if (this.total > this.peak) this.peak = this.total;
     return entry;
   }
+
+  /** Most bytes held at any time. */
+  peak = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -761,13 +953,24 @@ export interface SarifImportOptions {
   /** Name used for every run of the files instead of `tool.driver.name`. */
   toolName?: string;
   /**
-   * Import results the producing tool marked as suppressed as active
-   * findings (`--untrusted`): a suppression in the file is not honoured.
+   * An untrusted audit: results the producing tool marked as suppressed are
+   * imported as active findings, and evidence is read from the directories a
+   * trusted scan skips (`node_modules`, `build`, ...; never `.git`, `.audit`).
    */
   ignoreSuppressions?: boolean;
   /** Redaction of evidence lines; see `ImportLineRedactor`. */
   redactLine?: ImportLineRedactor;
+  /** Every SARIF file must be inside the root when it is read (MCP). */
+  filesInsideRoot?: boolean;
   limits?: Partial<SarifImportLimits>;
+  /** Clock for the time limit (testing). */
+  now?: () => number;
+}
+
+/** Help text of one rule, recorded once per import (`args.imports[].rules`). */
+export interface ImportedRuleHelp {
+  help?: string;
+  helpUri?: string;
 }
 
 export interface SarifImportSource {
@@ -785,6 +988,8 @@ export interface SarifImportSource {
   suppressed: number;
   /** Results dropped, by reason. */
   dropped: Partial<Record<DropReason, number>>;
+  /** Full help text by rule id (`import:<tool>:<rule>`), once per rule. */
+  rules: Record<string, ImportedRuleHelp>;
 }
 
 export interface SarifImportResult {
@@ -793,7 +998,31 @@ export interface SarifImportResult {
   sources: SarifImportSource[];
   /** Every engine name of the import, in order of appearance. */
   engines: string[];
+  /** True when a limit (results, runs, tools, time) cut the import short. */
+  partial: boolean;
+  /** Estimated bytes of the imported findings as JSON. */
+  findingBytes: number;
+  /** Most bytes of audited-file text the evidence cache held. */
+  evidenceCachePeakBytes: number;
 }
+
+/** A located result waiting for its evidence. */
+interface Prepared {
+  result: SarifResult;
+  rule: ReportingDescriptor | undefined;
+  originalRule: string | undefined;
+  located: LocatedResult;
+  ruleIdPart: string;
+  ruleId: string;
+  cwe: string | undefined;
+  category: FindingCategory;
+  credential: boolean;
+  evidence: string;
+  dropped?: DropReason;
+}
+
+/** Remediation text kept in each finding; a longer help text is recorded once per rule. */
+const REMEDIATION_IN_FINDING = 300;
 
 function suppressionOf(result: SarifResult, maxChars: number): { reason: string } | undefined {
   const entries = (result.suppressions ?? []).filter(
@@ -839,8 +1068,10 @@ function ruleLookup(run: SarifRun): {
 
 /**
  * Import the results of one or more SARIF files as findings. Throws
- * `SarifImportError` when a file cannot be read or is not a SARIF 2.1 log;
- * individual results that cannot be used are dropped and counted.
+ * `SarifImportError` when a file cannot be read or is not a SARIF 2.1 log,
+ * or when the findings would be larger than `maxImportBytes`; individual
+ * results that cannot be used are dropped and counted, and nothing about a
+ * single result can abort the import.
  */
 export function importSarifFiles(files: readonly string[], options: SarifImportOptions): SarifImportResult {
   const limits: SarifImportLimits = { ...SARIF_IMPORT_LIMITS, ...(options.limits ?? {}) };
@@ -850,17 +1081,28 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
       "SARIF_TOO_MANY_FILES",
     );
   }
+  const now = options.now ?? Date.now;
+  const started = now();
   const root = validateAuditRoot(options.root, { allowSensitive: true }).root;
   // Every file is read and checked before any result is mapped.
-  const documents = files.map((file) => ({ file, ...readSarifDocument(file, limits) }));
+  const documents = files.map((file) => ({
+    file,
+    ...readSarifDocument(file, limits, options.filesInsideRoot === true ? root : undefined),
+  }));
   const redactLine = options.redactLine ?? defaultImportLineRedactor;
-  const sourceCache = new SourceCache(limits.maxSourceBytes);
+  const sourceCache = new SourceCache(limits.maxSourceBytes, limits.maxCacheBytes);
   const pathCache: PathCache = new Map();
+  const excluded = excludedDirectories(options.ignoreSuppressions === true);
   const findings: Finding[] = [];
   const warnings: string[] = [];
   const sources: SarifImportSource[] = [];
-  const allEngines: string[] = [];
+  const allEngines = new Set<string>();
+  const categoryCache = new WeakMap<ReportingDescriptor, FindingCategory>();
   let taken = 0;
+  let runsSeen = 0;
+  let findingBytes = 0;
+  let partial = false;
+  let timedOut = false;
 
   for (const document of documents) {
     const source: SarifImportSource = {
@@ -872,82 +1114,202 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
       imported: 0,
       suppressed: 0,
       dropped: {},
+      rules: {},
     };
-    const examples: string[] = [];
+    const sourceEngines = new Set<string>();
+    let ruleHelpCount = 0;
     const evidenceProblems = new Map<string, string>();
-    const drop = (reason: DropReason, detail?: string): void => {
-      source.dropped[reason] = (source.dropped[reason] ?? 0) + 1;
-      if (detail !== undefined && examples.length < 3) examples.push(importedToken(detail, 80));
+    // Warnings name reasons and counts only: no text of the SARIF file (a
+    // location can be any sentence) reaches them.
+    const drop = (reason: DropReason, _detail?: string, count = 1): void => {
+      source.dropped[reason] = (source.dropped[reason] ?? 0) + count;
     };
     for (const rawRun of document.log.runs) {
+      const runResults = (rawRun as { results?: unknown } | null)?.results;
+      const resultCount = Array.isArray(runResults) ? runResults.length : 0;
+      runsSeen += 1;
+      if (timedOut) {
+        source.results += resultCount;
+        drop("time-limit", undefined, resultCount);
+        continue;
+      }
       const parsedRun = RunSchema.safeParse(rawRun);
       if (!parsedRun.success) continue;
       const run = parsedRun.data;
       const toolLabel = options.toolName ?? run.tool?.driver?.name;
       const tool = importIdPart(toolLabel, 40, "sarif");
       const engine = `${IMPORT_ENGINE_PREFIX}${tool}`;
-      if (!source.engines.includes(engine)) source.engines.push(engine);
-      if (!allEngines.includes(engine)) allEngines.push(engine);
+      if (runsSeen > limits.maxRuns || (!allEngines.has(engine) && allEngines.size >= limits.maxTools)) {
+        source.results += resultCount;
+        drop("too-many-tools", undefined, resultCount);
+        partial = true;
+        continue;
+      }
+      if (!sourceEngines.has(engine)) {
+        sourceEngines.add(engine);
+        source.engines.push(engine);
+      }
+      allEngines.add(engine);
       const driver = run.tool?.driver;
       const versionText = importedToken(driver?.semanticVersion ?? driver?.version, 40);
       const rules = ruleLookup(run);
-      for (const raw of run.results ?? []) {
+      const results = run.results ?? [];
+      // Three passes: locate every result; read the evidence file by file
+      // (each audited file is read once per run, however the results are
+      // ordered); build the findings in the order of the file.
+      const pending: Prepared[] = [];
+      for (let position = 0; position < results.length; position += 1) {
         source.results += 1;
-        if (taken >= limits.maxResults) {
+        if (taken + pending.length >= limits.maxResults) {
           drop("over-limit");
+          partial = true;
           continue;
         }
+        if (position % 64 === 0 && now() - started > limits.timeBudgetMs) {
+          timedOut = true;
+          partial = true;
+          const rest = results.length - position;
+          source.results += rest - 1;
+          drop("time-limit", undefined, rest);
+          break;
+        }
+        try {
+          const outcome = prepare(results[position]);
+          if ("reason" in outcome) drop(outcome.reason, outcome.detail);
+          else pending.push(outcome);
+        } catch {
+          drop("error");
+        }
+      }
+      const byFile = new Map<string, Prepared[]>();
+      for (const item of pending) {
+        const list = byFile.get(item.located.absolute);
+        if (list) list.push(item);
+        else byFile.set(item.located.absolute, [item]);
+      }
+      for (const [absolute, items] of byFile) {
+        const lines = sourceCache.get(absolute);
+        for (const item of items) {
+          try {
+            readEvidence(item, lines);
+          } catch {
+            item.dropped = "error";
+          }
+        }
+      }
+      for (const item of pending) {
+        if (item.dropped !== undefined) {
+          drop(item.dropped);
+          continue;
+        }
+        try {
+          finish(item);
+        } catch (error) {
+          // The run budget refuses the whole import; anything else is about
+          // this result only.
+          if (error instanceof SarifImportError) throw error;
+          drop("error");
+        }
+      }
+
+      /** Parse and locate one result. */
+      function prepare(raw: unknown): Prepared | { reason: DropReason; detail?: string } {
         const parsed = ResultSchema.safeParse(raw);
-        if (!parsed.success) {
-          drop("malformed");
-          continue;
-        }
+        if (!parsed.success) return { reason: "malformed" };
         const result = parsed.data;
-        if (result.kind === "pass" || result.kind === "notApplicable") {
-          drop("not-applicable");
-          continue;
-        }
-        if (result.baselineState === "absent") {
-          drop("absent");
-          continue;
-        }
+        if (result.kind === "pass" || result.kind === "notApplicable") return { reason: "not-applicable" };
+        if (result.baselineState === "absent") return { reason: "absent" };
         const rule =
           rules.byIndex(result.ruleIndex ?? result.rule?.index) ?? rules.byId(result.ruleId ?? result.rule?.id);
         const originalRule = result.ruleId ?? result.rule?.id ?? rule?.id;
-        const located = locate(result, run, root, pathCache);
-        if ("drop" in located) {
-          drop(located.drop, located.detail);
-          continue;
-        }
+        const located = locate(result, run, root, pathCache, excluded);
+        if ("drop" in located) return { reason: located.drop, ...(located.detail !== undefined ? { detail: located.detail } : {}) };
         const ruleIdPart = importIdPart(originalRule, 100, "unknown");
         const ruleId = `${engine}:${ruleIdPart}`;
         const cwe = importedCwe(result, rule);
-        const category = importedCategory(tool, ruleIdPart, rule, result);
-        const { severity, cvss } = importedSeverity(result, rule);
-        const credential = isCredentialFinding({ cwe, ruleId, category });
-        const lines = sourceCache.get(located.absolute);
-        let evidence: string;
-        if ("lines" in lines) {
-          // A final line break does not start another line.
-          const count = lines.lines.length - (lines.lines[lines.lines.length - 1] === "" ? 1 : 0);
-          if (located.startLine > count) {
-            drop("line-past-end", `${located.relPath}:${located.startLine}`);
-            continue;
-          }
-          const endLine = Math.min(located.endLine, count);
-          located.endLine = endLine;
-          evidence = redactLine(located.relPath, lines.lines, located.startLine - 1, {
-            maskAllStrings: credential,
-            ...(located.startColumn !== undefined ? { column: located.startColumn - 1 } : {}),
-          });
+        // The category of a rule's results is decided by the rule's tags and
+        // the result's own; the rule part is cached.
+        let category: FindingCategory;
+        const hasResultTags = Array.isArray(result.properties?.tags) && result.properties.tags.length > 0;
+        if (rule && !hasResultTags) {
+          const cached = categoryCache.get(rule);
+          category = cached ?? importedCategory(tool, ruleIdPart, rule, result);
+          if (cached === undefined) categoryCache.set(rule, category);
         } else {
+          category = importedCategory(tool, ruleIdPart, rule, result);
+        }
+        return {
+          result,
+          rule,
+          originalRule,
+          located,
+          ruleIdPart,
+          ruleId,
+          cwe,
+          category,
+          credential: isCredentialFinding({ cwe, ruleId, category }),
+          evidence: "",
+        };
+      }
+
+      /** The evidence of one located result, from the lines of its file. */
+      function readEvidence(item: Prepared, lines: SourceEntry): void {
+        const located = item.located;
+        let evidence: string;
+        if (lines.kind === "problem") {
           evidence = `[evidence not read: ${lines.problem === "too-large" ? "file larger than the import limit" : lines.problem === "binary" ? "binary file" : "file unreadable"}]`;
           if (!evidenceProblems.has(located.relPath)) evidenceProblems.set(located.relPath, lines.problem);
+        } else {
+          if (located.startLine > lines.count) {
+            item.dropped = "line-past-end";
+            return;
+          }
+          located.endLine = Math.min(located.endLine, lines.count);
+          const column = located.startColumn !== undefined ? { column: located.startColumn - 1 } : {};
+          if (lines.kind === "lines") {
+            evidence = redactLine(located.relPath, lines.lines, located.startLine - 1, {
+              maskAllStrings: item.credential,
+              ...column,
+            });
+          } else {
+            const from = Math.max(0, located.startLine - 1 - WINDOW_LINES);
+            const window: string[] = [];
+            for (let index = from; index < located.startLine; index += 1) window.push(lineAt(lines.text, lines.starts, index));
+            evidence = redactLine(located.relPath, window, located.startLine - 1 - from, {
+              maskAllStrings: item.credential,
+              lineOffset: from,
+              ...column,
+            });
+          }
         }
-        if (evidence.trim() === "") evidence = `[empty line ${located.startLine}]`;
-        const message = importedText(messageOf(result, rule), limits.maxMessageChars) || ruleId;
-        const help = importedText(rule?.help?.text ?? rule?.fullDescription?.text, limits.maxMessageChars);
+        item.evidence = evidence.trim() === "" ? `[empty line ${located.startLine}]` : evidence;
+      }
+
+      /** The finding of one result with its evidence. */
+      function finish(item: Prepared): void {
+        const { result, rule, originalRule, located, ruleIdPart, ruleId, cwe, category, evidence } = item;
+        const { severity, cvss } = importedSeverity(result, rule);
+        const message =
+          importedText(messageOf(result, rule, limits.maxMessageChars * 4), limits.maxMessageChars) || ruleId;
         const helpUri = safeHelpUri(rule?.helpUri);
+        // The full help text once per rule; each finding keeps a short form.
+        let help = "";
+        if (rule?.help?.text !== undefined || rule?.fullDescription?.text !== undefined) {
+          const recorded = source.rules[ruleId];
+          if (recorded) help = recorded.help ?? "";
+          else {
+            help = importedText(rule?.help?.text ?? rule?.fullDescription?.text, limits.maxMessageChars);
+            if (ruleHelpCount < limits.maxRules) {
+              source.rules[ruleId] = { ...(help ? { help } : {}), ...(helpUri ? { helpUri } : {}) };
+              ruleHelpCount += 1;
+            }
+          }
+        }
+        const remediation = help
+          ? help.length <= REMEDIATION_IN_FINDING
+            ? help
+            : `${help.slice(0, REMEDIATION_IN_FINDING)}… (the full help text of ${ruleId} is recorded once in run.json, args.imports[].rules)`
+          : `Review the result reported by ${tool} and apply the fix its rule describes; code-audit did not verify it.`;
         const references = [...(helpUri ? [helpUri] : []), ...(cwe ? [cwe] : [])];
         const suppression = suppressionOf(result, limits.maxMessageChars);
         const honoured = suppression !== undefined && options.ignoreSuppressions !== true;
@@ -971,9 +1333,7 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
           endLine: located.endLine,
           evidence,
           message,
-          remediation:
-            help ||
-            `Review the result reported by ${tool} and apply the fix its rule describes; code-audit did not verify it.`,
+          remediation,
           ...(references.length > 0 ? { references } : {}),
           ...(honoured ? { status: "suppressed" as const } : {}),
           provenance: {
@@ -990,6 +1350,15 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
           ...(honoured ? { suppression: { source: "sarif" as const, reason: suppression.reason } } : {}),
           provenance: { ...finding.provenance, ...extra },
         };
+        // The run budget: the findings of an import must leave findings.json
+        // well inside what the run store reads.
+        findingBytes += JSON.stringify(withExtras).length;
+        if (findingBytes > limits.maxImportBytes) {
+          throw new SarifImportError(
+            `the imported findings would take more than ${limits.maxImportBytes} bytes in the run (after ${taken} results); import fewer results or files with shorter messages`,
+            "SARIF_RUN_TOO_LARGE",
+          );
+        }
         findings.push(withExtras);
         taken += 1;
         source.imported += 1;
@@ -997,18 +1366,16 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
       }
     }
     sources.push(source);
-    const label = importedToken(path.basename(document.file), 120);
+    const label = importedToken(path.basename(document.file), 60);
     const dropped = Object.entries(source.dropped) as Array<[DropReason, number]>;
     if (dropped.length > 0) {
       warnings.push(
-        `${label}: dropped ${dropped.map(([reason, count]) => `${count} result(s) ${DROP_TEXT[reason]}`).join(", ")}` +
-          (examples.length > 0 ? ` (e.g. ${examples.join("; ")})` : ""),
+        `${label}: dropped ${dropped.map(([reason, count]) => `${count} result(s) ${DROP_TEXT[reason]} (${reason})`).join(", ")}`,
       );
     }
     if (evidenceProblems.size > 0) {
-      const shown = [...evidenceProblems.keys()].slice(0, 3).map((file) => importedToken(file, 120));
       warnings.push(
-        `${label}: the evidence of results in ${evidenceProblems.size} file(s) could not be read (binary, unreadable or larger than ${limits.maxSourceBytes} bytes): ${shown.join("; ")}`,
+        `${label}: the evidence of results in ${evidenceProblems.size} file(s) could not be read (binary, unreadable or larger than ${limits.maxSourceBytes} bytes); those findings say so in their evidence`,
       );
     }
     if (source.suppressed > 0) {
@@ -1017,12 +1384,20 @@ export function importSarifFiles(files: readonly string[], options: SarifImportO
       );
     }
   }
-  if (taken >= limits.maxResults && sources.some((source) => (source.dropped["over-limit"] ?? 0) > 0)) {
+  if (partial) {
     warnings.push(
-      `the import stopped at ${limits.maxResults} results; the remaining results were not imported`,
+      `the import is partial: a limit was reached (at most ${limits.maxResults} results, ${limits.maxRuns} runs and ${limits.maxTools} tools, ${Math.round(limits.timeBudgetMs / 1000)} s); the remaining results were not imported`,
     );
   }
-  return { findings, warnings, sources, engines: allEngines };
+  return {
+    findings,
+    warnings,
+    sources,
+    engines: [...allEngines],
+    partial,
+    findingBytes,
+    evidenceCachePeakBytes: sourceCache.peak,
+  };
 }
 
 /** True when the finding (or any finding merged into it) came from an import. */

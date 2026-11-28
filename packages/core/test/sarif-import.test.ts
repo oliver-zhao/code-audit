@@ -174,7 +174,8 @@ describe("SARIF import: the hand-written samples", () => {
       "checkov.sarif": [4, 3, { absent: 1 }],
       "snyk-code.sarif": [2, 1, { "not-applicable": 1 }],
     });
-    expect(result.warnings.join("\n")).toContain("outside the audit root (e.g. ../../etc/passwd)");
+    expect(result.warnings.join("\n")).toContain("1 result(s) outside the audit root (outside-root)");
+    expect(result.warnings.join("\n")).not.toContain("etc/passwd");
   });
 
   it("neutralises the hostile message of the Snyk sample and never copies tags", () => {
@@ -435,7 +436,8 @@ describe("SARIF import: hostile files", () => {
     const result = importSarifFiles([file], { root, limits: { maxResults: 120 } });
     expect(result.findings).toHaveLength(120);
     expect(result.sources[0]?.dropped["over-limit"]).toBe(180);
-    expect(result.warnings.join("\n")).toContain("stopped at 120 results");
+    expect(result.partial).toBe(true);
+    expect(result.warnings.join("\n")).toContain("the import is partial");
   });
 
   it("imports 50,000 results of a large file in reasonable time", { timeout: 120_000 }, () => {
@@ -478,9 +480,9 @@ describe("SARIF import: hostile files", () => {
     const result = importSarifFiles([file], { root });
     expect(result.findings.map((finding) => [finding.ruleId, finding.startLine, finding.endLine, finding.evidence])).toEqual([
       ["import:t:unknown", 2, 2, "two();"],
-      ["import:t:neg", 1, 1, "one();"],
     ]);
-    expect(result.sources[0]?.dropped).toEqual({ malformed: 2, "line-past-end": 1 });
+    // A start line of -4 is not guessed at (line 1): the result is dropped.
+    expect(result.sources[0]?.dropped).toEqual({ malformed: 2, "line-past-end": 1, "bad-region": 1 });
   });
 
   it("redacts secrets in evidence and messages", () => {

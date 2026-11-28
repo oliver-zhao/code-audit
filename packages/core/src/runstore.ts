@@ -2803,10 +2803,30 @@ function readEvidenceForRange(
   return result.join("\n");
 }
 
+/**
+ * Add a finding to a stored run (or promote a hotspot). Runs under the run
+ * lock - the lock of verdicts and of `import --into` - and reads the run
+ * again inside it, so two writers never allocate the same finding id.
+ */
 export function addFinding(
   ref: string,
   input: AddFindingInput,
   options: ResolveRunOptions = {},
+): AddFindingResult {
+  if (!input.rationale?.trim()) {
+    throw new RunStoreError(
+      "rationale is required when adding a finding",
+      "RATIONALE_REQUIRED",
+    );
+  }
+  const located = loadRun(ref, options);
+  return withRunLock(located.runDir, () => addFindingLocked(ref, input, options));
+}
+
+function addFindingLocked(
+  ref: string,
+  input: AddFindingInput,
+  options: ResolveRunOptions,
 ): AddFindingResult {
   const rationale = input.rationale?.trim();
   if (!rationale) {
@@ -3271,6 +3291,13 @@ function writeDerived(run: LoadedRun, artifacts: DerivedArtifacts): string[] {
   for (const [name, text] of artifacts.files) {
     written.push(writeText(run.runDir, name, text));
   }
+  for (const file of writeLatestOnly(run, artifacts.files)) written.push(file);
+  return written;
+}
+
+/** Refresh the copies in `<out>/latest/` when they are copies of this run. */
+function writeLatestOnly(run: LoadedRun, files: ReadonlyMap<string, string>): string[] {
+  const written: string[] = [];
   const latestDir = path.join(path.dirname(run.runDir), "latest");
   let latest: fs.Stats | undefined;
   try {
@@ -3295,7 +3322,7 @@ function writeDerived(run: LoadedRun, artifacts: DerivedArtifacts): string[] {
   // `latest/` may hold another (newer) run: only copies of this run change.
   if (latestRunId !== run.runId) return written;
   for (const name of LATEST_OUTPUT_FILES) {
-    const text = artifacts.files.get(name);
+    const text = files.get(name);
     if (text === undefined || !existsNoFollow(path.join(latestDir, name))) continue;
     written.push(writeText(latestDir, name, text));
   }
@@ -3412,6 +3439,8 @@ export function runStatus(ref: string, options: ResolveRunOptions = {}) {
 export interface ImportIntoRunOptions extends ResolveRunOptions {
   /** Engine name for every imported file instead of the SARIF tool name. */
   toolName?: string;
+  /** Every SARIF file must be inside the audit root when it is read. */
+  filesInsideRoot?: boolean;
 }
 
 export interface ImportIntoRunResult {
@@ -3428,6 +3457,74 @@ export interface ImportIntoRunResult {
   warnings: string[];
   refreshed: string[];
   notices: string[];
+}
+
+/** Largest findings.json an import may leave behind (half the run store's read limit). */
+export const MAX_IMPORTED_RUN_FINDINGS_BYTES = 64 * 1024 * 1024;
+
+const STAGED_SCHEMAS: Record<string, z.ZodTypeAny> = {
+  "run.json": RunRecordSchema,
+  "findings.json": FindingsEnvelopeSchema,
+  "coverage.json": CoverageSchema,
+  "imported-findings.json": ImportedFindingsSchema,
+};
+
+/**
+ * Refuse a set of run files that the run store could not read back: a
+ * findings.json over `MAX_IMPORTED_RUN_FINDINGS_BYTES`, any JSON file over
+ * the read limit or failing its schema.
+ */
+function checkStagedRunFiles(files: ReadonlyMap<string, string>): void {
+  for (const [name, text] of files) {
+    const bytes = Buffer.byteLength(text, "utf8");
+    const limit = name === "findings.json" || name === "imported-findings.json" ? MAX_IMPORTED_RUN_FINDINGS_BYTES : MAX_RUN_FILE_BYTES;
+    if (bytes > limit) {
+      throw new RunStoreError(
+        `SARIF_RUN_TOO_LARGE: after the import ${name} would be ${bytes} bytes (limit ${limit}); nothing was written`,
+        "SARIF_RUN_TOO_LARGE",
+      );
+    }
+    const schema = STAGED_SCHEMAS[name];
+    if (schema) {
+      try {
+        parseRunFile(text, schema, name);
+      } catch (error) {
+        throw new RunStoreError(
+          `the run file ${name} rendered for the import could not be read back (${error instanceof Error ? singleLineText(error.message, 200) : "error"}); nothing was written`,
+          "RUN_STORE_WRITE",
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Write staged run files: each to a temporary name in the run directory
+ * first, then every one renamed into place, so that a failed write leaves
+ * the previous files; then the `latest/` copies, as `writeDerived` does.
+ */
+function writeStaged(run: LoadedRun, files: ReadonlyMap<string, string>): string[] {
+  const token = crypto.randomBytes(6).toString("hex");
+  const temporary: Array<[string, string]> = [];
+  try {
+    for (const [name, text] of files) {
+      const temp = `.${name}.import-${token}.tmp`;
+      writeText(run.runDir, temp, text);
+      temporary.push([temp, name]);
+    }
+  } catch (error) {
+    for (const [temp] of temporary) fs.rmSync(path.join(run.runDir, temp), { force: true });
+    throw error;
+  }
+  const written: string[] = [];
+  for (const [temp, name] of temporary) {
+    const target = path.join(run.runDir, name);
+    fs.renameSync(path.join(run.runDir, temp), target);
+    written.push(target);
+  }
+  const derivedOnly = new Map([...files].filter(([name]) => name !== "imported-findings.json" && name !== "coverage.json"));
+  for (const file of writeLatestOnly(run, derivedOnly)) written.push(file);
+  return written;
 }
 
 /** The ignore file a stored run applied, when it can be told from run.json. */
@@ -3482,6 +3579,11 @@ function importIntoLoadedRun(
   const perFile = new WeakMap<string[], ReturnType<SourceRedactor["forFile"]>>();
   const redactLine: ImportLineRedactor = (relPath, lines, index, lineOptions) => {
     const entry = entries.get(relPath);
+    // A window of a large file: the rule ranges are by line number of the
+    // whole file, so every string on the line is masked instead.
+    if (lineOptions.lineOffset !== undefined) {
+      return defaultImportLineRedactor(relPath, lines, index, { ...lineOptions, maskAllStrings: true });
+    }
     if (!entry) return defaultImportLineRedactor(relPath, lines, index, lineOptions);
     let redact = perFile.get(lines);
     if (!redact) {
@@ -3499,8 +3601,24 @@ function importIntoLoadedRun(
     ...(options.toolName ? { toolName: options.toolName } : {}),
     ignoreSuppressions: untrusted,
     redactLine,
+    ...(options.filesInsideRoot ? { filesInsideRoot: true } : {}),
   });
 
+  // A cheap check before anything is rendered: the stored findings plus the
+  // imported ones (pretty-printed JSON is about a third larger) must stay
+  // inside what the run store reads.
+  let storedBytes = 0;
+  try {
+    storedBytes = fs.lstatSync(path.join(run.runDir, "findings.json")).size;
+  } catch {
+    storedBytes = 0;
+  }
+  if (storedBytes + result.findingBytes * 1.4 > MAX_IMPORTED_RUN_FINDINGS_BYTES) {
+    throw new RunStoreError(
+      `SARIF_RUN_TOO_LARGE: the run holds ${storedBytes} bytes of findings and the import would add about ${Math.round(result.findingBytes * 1.4)}; the limit is ${MAX_IMPORTED_RUN_FINDINGS_BYTES}. Nothing was written`,
+      "SARIF_RUN_TOO_LARGE",
+    );
+  }
   // Path context, as the scan applies it.
   const withContext = (finding: Finding): Finding => {
     const entry = entries.get(finding.file);
@@ -3630,8 +3748,11 @@ function importIntoLoadedRun(
     args: {
       ...args,
       engines: [...new Set([...runEngines, ...result.engines])],
+      // One entry per SARIF file content: a repeated import replaces it.
       imports: [
-        ...(Array.isArray(args.imports) ? args.imports : []),
+        ...(Array.isArray(args.imports) ? (args.imports as Array<{ sha256?: unknown }>) : []).filter(
+          (entry) => !result.sources.some((source) => source.sha256 === entry?.sha256),
+        ),
         ...result.sources.map((source) => ({
           file: path.resolve(source.file),
           sha256: source.sha256,
@@ -3641,14 +3762,17 @@ function importIntoLoadedRun(
           imported: source.imported,
           suppressed: source.suppressed,
           dropped: source.dropped,
+          rules: source.rules,
           into: true,
           importedAt,
         })),
       ],
     },
     warnings: [
-      ...(Array.isArray(run.run.warnings) ? run.run.warnings : []),
-      ...result.warnings.map((warning) => singleLineText(warning, 500)),
+      ...new Set([
+        ...(Array.isArray(run.run.warnings) ? (run.run.warnings as unknown[]) : []),
+        ...result.warnings.map((warning) => singleLineText(warning, 500)),
+      ]),
     ],
     ...(baselineInfo && typeof baselineInfo === "object"
       ? {
@@ -3660,12 +3784,7 @@ function importIntoLoadedRun(
         }
       : {}),
   };
-  const coverageEngines = Array.isArray(run.coverage.engines) ? run.coverage.engines : [];
-  const coverage: Record<string, unknown> = {
-    ...run.coverage,
-    engines: [
-      ...coverageEngines,
-      ...result.sources.flatMap((source) => {
+  const importedEngineEntries = result.sources.flatMap((source) => {
         const dropped = Object.values(source.dropped).reduce((sum, count) => sum + (count ?? 0), 0);
         return source.engines.map((engine) => ({
           name: engine,
@@ -3675,21 +3794,33 @@ function importIntoLoadedRun(
             dropped > 0 ? ` (${dropped} dropped)` : ""
           }`,
         }));
-      }),
-    ],
+  });
+  // One coverage entry per engine: a later import replaces the earlier one.
+  const importedNames = new Set(importedEngineEntries.map((entry) => entry.name));
+  const coverageEngines = (Array.isArray(run.coverage.engines) ? (run.coverage.engines as Array<{ name?: unknown }>) : []).filter(
+    (entry) => !(typeof entry?.name === "string" && importedNames.has(entry.name)),
+  );
+  const coverage: Record<string, unknown> = {
+    ...run.coverage,
+    engines: [...coverageEngines, ...importedEngineEntries],
     warnings: [
-      ...(Array.isArray(run.coverage.warnings) ? run.coverage.warnings : []),
-      ...result.warnings.map((warning) => singleLineText(warning, 500)),
+      ...new Set([
+        ...(Array.isArray(run.coverage.warnings) ? (run.coverage.warnings as unknown[]) : []),
+        ...result.warnings.map((warning) => singleLineText(warning, 500)),
+      ]),
     ],
   };
   const updated: LoadedRun = { ...run, run: record, coverage, findings: allFindings };
   const artifacts = renderDerived(updated);
-  writeJson(run.runDir, "imported-findings.json", importedDoc);
-  const hasCoverage = existsNoFollow(path.join(run.runDir, "coverage.json"));
-  const refreshed = [
-    ...(hasCoverage ? [writeJson(run.runDir, "coverage.json", coverage)] : []),
-    ...writeDerived(updated, artifacts),
-  ];
+  const staged = new Map(artifacts.files);
+  staged.set("imported-findings.json", `${JSON.stringify(importedDoc, null, 2)}\n`);
+  if (existsNoFollow(path.join(run.runDir, "coverage.json"))) {
+    staged.set("coverage.json", `${JSON.stringify(coverage, null, 2)}\n`);
+  }
+  // All or nothing: every file is checked (size, and that the run store
+  // reads it back) before the first one replaces anything.
+  checkStagedRunFiles(staged);
+  const refreshed = writeStaged(updated, staged);
   return {
     runId: run.runId,
     runDir: run.runDir,

@@ -60,6 +60,7 @@ import {
   writeLatestCopies,
   writeRunFile,
   writeRunState,
+  MAX_IMPORTED_RUN_FINDINGS_BYTES,
 } from "./runstore.js";
 import { runSca, manifestLockfileIssues, type HttpClient, type ScaResult } from "./sca.js";
 import { scanSecrets } from "./secrets.js";
@@ -101,7 +102,7 @@ import {
   type ToolInfo,
 } from "./external/index.js";
 
-import { importSarifFiles, importedToken } from "./sarifImport.js";
+import { SarifImportError, importSarifFiles, importedToken } from "./sarifImport.js";
 import type { RedactRange } from "./redact.js";
 
 export { defaultRulesDir, TOOL_NAME, TOOL_VERSION };
@@ -220,6 +221,8 @@ export interface ScanOptions {
   imports?: string[];
   /** Engine name for every imported file instead of the SARIF tool name. */
   importToolName?: string;
+  /** Every imported file must be inside the root when it is read (MCP). */
+  importsInsideRoot?: boolean;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -591,6 +594,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           root: validated.root,
           ...(options.importToolName ? { toolName: options.importToolName } : {}),
           ignoreSuppressions: untrusted,
+          ...(options.importsInsideRoot ? { filesInsideRoot: true } : {}),
         })
       : undefined;
 
@@ -1616,6 +1620,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
                 imported: source.imported,
                 suppressed: source.suppressed,
                 dropped: source.dropped,
+                rules: source.rules,
               })),
             }
           : {}),
@@ -1703,13 +1708,18 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       rules: ruleSet.rules,
     });
 
+    const findingsText = renderFindingsJson(findingsJsonRun(run), findings, hotspots);
+    // With imported results: never leave a findings.json the run store
+    // cannot read (the import budget keeps this from happening normally).
+    if (imported && Buffer.byteLength(findingsText, "utf8") > MAX_IMPORTED_RUN_FINDINGS_BYTES) {
+      throw new SarifImportError(
+        `findings.json would be ${Buffer.byteLength(findingsText, "utf8")} bytes with the imported results (limit ${MAX_IMPORTED_RUN_FINDINGS_BYTES})`,
+        "SARIF_RUN_TOO_LARGE",
+      );
+    }
     writeRunFile(runDir, "run.json", `${JSON.stringify(run, null, 2)}\n`);
     writeRunFile(runDir, "coverage.json", `${JSON.stringify(coverage, null, 2)}\n`);
-    writeRunFile(
-      runDir,
-      "findings.json",
-      renderFindingsJson(findingsJsonRun(run), findings, hotspots),
-    );
+    writeRunFile(runDir, "findings.json", findingsText);
     if (formats.includes("md")) {
       writeRunFile(runDir, "report.md", renderMarkdown(reportContext));
     }
