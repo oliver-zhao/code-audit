@@ -11,6 +11,7 @@ import {
   runTool,
 } from "../src/external/index.js";
 import { scanProject } from "../src/scan.js";
+import { verifyFix } from "../src/fixVerify.js";
 import {
   CLEAN,
   REPO_ROOT,
@@ -413,5 +414,44 @@ describe.skipIf(!gitleaks)("real gitleaks: git history scan", () => {
       encoding: "utf8",
     });
     expect(fs.existsSync(hostile.marker)).toBe(true);
+  }, 120_000);
+});
+
+describe.skipIf(!gitleaks)("real gitleaks: verify-fix", () => {
+  it("re-runs gitleaks: still there, removed, or only hidden by gitleaks:allow", async () => {
+    const root = path.join(temp, "verify-gitleaks");
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "config.py"), `x = 1\naws_key = "${FAKE_KEY_1}"\n`);
+    const result = await scanProject({ root, offline: true, engines: ["gitleaks"], noBaseline: true, pathEnv });
+    const finding = result.findings.find((candidate) => candidate.provenance.engine === "gitleaks");
+    expect(finding).toBeDefined();
+    if (!finding) return;
+    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "still_vulnerable" });
+    fs.writeFileSync(path.join(root, "config.py"), `x = 1\naws_key = "${FAKE_KEY_1}"  # gitleaks:allow\n`);
+    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({
+      result: "inconclusive",
+      reason: "suppressed-not-fixed",
+    });
+    fs.writeFileSync(path.join(root, "config.py"), "import os\nx = 1\naws_key = os.environ['AWS_KEY']\n");
+    const fixed = (await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0];
+    expect(fixed).toMatchObject({ result: "fixed", engine: "gitleaks" });
+    expect(fixed?.detail).toContain("rotate");
+    const outputs = fs.readdirSync(result.runDir).map((name) => fs.readFileSync(path.join(result.runDir, name), "utf8")).join("\n");
+    expect(outputs).not.toContain(FAKE_KEY_1);
+  }, 120_000);
+});
+
+describe.skipIf(!opengrep)("real opengrep: verify-fix", () => {
+  it("re-runs only the finding's rule on its file", async () => {
+    const root = path.join(temp, "verify-opengrep");
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return eval(user_input)\n");
+    const result = await scanProject({ root, offline: true, engines: ["opengrep"], noBaseline: true, pathEnv });
+    const finding = result.findings.find((candidate) => candidate.ruleId === "py-opengrep-eval");
+    expect(finding).toBeDefined();
+    if (!finding) return;
+    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "still_vulnerable" });
+    fs.writeFileSync(path.join(root, "app.py"), "def run(user_input):\n    return int(user_input)\n");
+    expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "fixed", engine: "opengrep" });
   }, 120_000);
 });

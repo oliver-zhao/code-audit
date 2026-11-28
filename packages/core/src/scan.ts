@@ -23,6 +23,7 @@ import {
 import { scanBinaryRules } from "./binaryRules.js";
 import { inventory, MAX_TEXT_FILE_BYTES, type InventoryResult } from "./inventory.js";
 import { suggestFix } from "./fix.js";
+import { buildLineSnapshot, LINE_SNAPSHOT_FILE } from "./lineSnapshot.js";
 import { readFileNoFollow } from "./safeFs.js";
 import { SOURCE_LIKE_LANGUAGES, type Language } from "./language.js";
 import { defaultRulesDir, TOOL_NAME, TOOL_VERSION } from "./meta.js";
@@ -1643,6 +1644,12 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       rules: ruleSet.rules,
     });
 
+    // Line hashes of the files with findings, for `verify-fix` (no source text).
+    writeRunFile(
+      runDir,
+      LINE_SNAPSHOT_FILE,
+      `${JSON.stringify(buildLineSnapshot(validated.root, [...findings, ...hotspots]))}\n`,
+    );
     writeRunFile(runDir, "run.json", `${JSON.stringify(run, null, 2)}\n`);
     writeRunFile(runDir, "coverage.json", `${JSON.stringify(coverage, null, 2)}\n`);
     writeRunFile(

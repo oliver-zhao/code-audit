@@ -135,6 +135,14 @@ const EN = {
   dismissedUnnamed: "unnamed reviewer",
   dismissedNoVerdict: "no verdict record",
   dismissedMore: "… and {n} more; all of them are in findings.json (status false_positive) and verdicts.json.",
+  fixSection: "Fix verification",
+  fixNote:
+    "The latest `code-audit verify-fix` result of each finding: the engine that reported it ran again on the working tree. fixed: the rule no longer matches there; still_vulnerable: it still does; inconclusive: neither could be shown (the reason says why). A suppression comment, an ignore entry or a removed file never counts as fixed. Verdicts and counts are not changed by this check.",
+  fixResult: "Result",
+  fixReason: "Reason",
+  fixChecked: "Checked",
+  fixDetail: "Detail",
+  fixMore: "… and {n} more; every check is in verdicts.json (fixes).",
   // Review ledger; see `triageCoverage`.
   reviewIncomplete:
     "Review incomplete: {findings} of {findingsTotal} finding(s) and {hotspots} of {hotspotsTotal} hotspot(s) have no verdict (see “Review coverage”). Do not describe this run as free of issues.",
@@ -409,6 +417,14 @@ const ZH: Labels = {
   dismissedUnnamed: "未署名的复核者",
   dismissedNoVerdict: "无裁决记录",
   dismissedMore: "……另有 {n} 条；全部记录在 findings.json（status 为 false_positive）和 verdicts.json 中。",
+  fixSection: "修复验证",
+  fixNote:
+    "每条发现最近一次 `code-audit verify-fix` 的结果：报告该发现的引擎在当前工作区上重新运行。fixed：规则不再命中；still_vulnerable：仍然命中；inconclusive：两者都无法证明（原因见说明）。抑制注释、忽略条目或删除文件都不算修复。此检查不改变结论和计数。",
+  fixResult: "结果",
+  fixReason: "原因",
+  fixChecked: "检查时间",
+  fixDetail: "说明",
+  fixMore: "……另有 {n} 条；每次检查都记录在 verdicts.json（fixes）中。",
   reviewIncomplete:
     "复核未完成：{findingsTotal} 条发现中有 {findings} 条、{hotspotsTotal} 个热点中有 {hotspots} 个尚无裁定（见“复核覆盖”）。不要把本次结果描述为没有问题。",
   triageHeading: "复核覆盖",
@@ -3361,6 +3377,36 @@ export function renderMarkdown(input: ReportContext): string {
     }
   }
 
+  // ---- Fix verification ------------------------------------------------
+  const verified = [...context.findings, ...allHotspots]
+    .filter((finding) => finding.fixVerification)
+    .sort((a, b) => a.file.localeCompare(b.file) || a.startLine - b.startLine);
+  if (verified.length > 0) {
+    section(l.fixSection);
+    lines.push(`> ${l.fixNote}`, "");
+    lines.push(
+      tableRow(["ID", l.ruleId, l.file, l.line, l.fixResult, l.fixReason, l.fixChecked, l.fixDetail]),
+      tableRow(["---", "---", "---", "---", "---", "---", "---", "---"]),
+    );
+    for (const finding of verified.slice(0, FIX_ROWS_SHOWN)) {
+      const check = finding.fixVerification as NonNullable<Finding["fixVerification"]>;
+      lines.push(
+        tableRow([
+          escapeMarkdown(finding.id),
+          escapeMarkdown(finding.ruleId),
+          escapeMarkdown(finding.file, PATH_TEXT_MAX),
+          String(finding.startLine),
+          `**${escapeMarkdown(check.result)}**`,
+          escapeMarkdown(check.reason ?? ""),
+          escapeMarkdown(check.checkedAt.slice(0, 19).replace("T", " ")),
+          neutralizeLinks(escapeMarkdown(redactText(singleLineText(check.detail, FIX_DETAIL_MAX)), FIX_DETAIL_MAX + 100)),
+        ]),
+      );
+    }
+    if (verified.length > FIX_ROWS_SHOWN) lines.push("", fmt(l.fixMore, { n: verified.length - FIX_ROWS_SHOWN }));
+    lines.push("");
+  }
+
   // ---- 7. Fixed since baseline ------------------------------------------
   if (context.baselineFixed && context.baselineFixed.length > 0) {
     section(l.fixedSinceBaseline);
@@ -3539,6 +3585,8 @@ export function renderMarkdown(input: ReportContext): string {
 
 /** Longest fix verification detail shown in a report. */
 const FIX_DETAIL_MAX = 300;
+/** Rows of the "Fix verification" table; the rest is counted. */
+const FIX_ROWS_SHOWN = 200;
 
 /** The description of a finding's fix template; SARIF stays in English. */
 function fixDescription(finding: Finding): string {

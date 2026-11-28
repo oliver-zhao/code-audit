@@ -155,6 +155,7 @@ function markInserted(
   bHi: number,
   out: Set<number>,
   deletions?: Set<number>,
+  matched?: Int32Array,
 ): void {
   // An explicit stack instead of recursion: depth is bounded by log(N+M)
   // for balanced splits, but never trust that with adversarial input.
@@ -163,10 +164,12 @@ function markInserted(
     let [x0, x1, y0, y1] = stack.pop() as [number, number, number, number];
     // Common prefix and suffix are matched.
     while (x0 < x1 && y0 < y1 && a[x0] === b[y0]) {
+      if (matched) matched[x0] = y0;
       x0 += 1;
       y0 += 1;
     }
     while (x0 < x1 && y0 < y1 && a[x1 - 1] === b[y1 - 1]) {
+      if (matched) matched[x1 - 1] = y1 - 1;
       x1 -= 1;
       y1 -= 1;
     }
@@ -193,6 +196,42 @@ function markInserted(
     }
     stack.push([x0, splitX, y0, splitY], [splitX, x1, splitY, y1]);
   }
+}
+
+/**
+ * The line of the new text each line of the old text is matched with by the
+ * same diff as `changedLines` (0-based index, -1 for a changed or deleted
+ * line), or `undefined` when the diff is not computed (over `maxLines` or
+ * `maxEditDistance`). The inputs are lines, not texts: `verify-fix` passes
+ * line hashes.
+ */
+export function lineMatches(
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  options: Pick<LineDiffOptions, "maxLines" | "maxEditDistance"> = {},
+): Int32Array | undefined {
+  const maxLines = options.maxLines ?? DEFAULT_DIFF_MAX_LINES;
+  const maxEditDistance = options.maxEditDistance ?? DEFAULT_DIFF_MAX_EDIT_DISTANCE;
+  if (oldLines.length > maxLines || newLines.length > maxLines) return undefined;
+  const [a, b] = intern(oldLines, newLines);
+  const matched = new Int32Array(a.length).fill(-1);
+  let aLo = 0;
+  let bLo = 0;
+  let aHi = a.length;
+  let bHi = b.length;
+  while (aLo < aHi && bLo < bHi && a[aLo] === b[bLo]) {
+    matched[aLo] = bLo;
+    aLo += 1;
+    bLo += 1;
+  }
+  while (aLo < aHi && bLo < bHi && a[aHi - 1] === b[bHi - 1]) {
+    matched[aHi - 1] = bHi - 1;
+    aHi -= 1;
+    bHi -= 1;
+  }
+  if (editDistance(a, b, aLo, aHi, bLo, bHi, maxEditDistance) === undefined) return undefined;
+  markInserted(a, b, aLo, aHi, bLo, bHi, new Set<number>(), undefined, matched);
+  return matched;
 }
 
 /**

@@ -256,6 +256,27 @@ export const VerdictRecordSchema = z.object({
     .optional(),
 });
 
+/** Most fix verification records kept for one finding. */
+export const MAX_FIX_RECORDS_PER_FINDING = 50;
+
+/**
+ * One `code-audit verify-fix` result (verdicts.json `fixes`, append-only).
+ * It never changes the verdict of the finding.
+ */
+export const FixRecordSchema = z.object({
+  type: z.literal("fix"),
+  fingerprint: z.string().regex(FINGERPRINT),
+  findingId: z.string().optional(),
+  ruleId: z.string().optional(),
+  file: z.string().optional(),
+  result: z.enum(["fixed", "still_vulnerable", "inconclusive"]),
+  reason: z.string().max(100).optional(),
+  checkedAt: z.string(),
+  engine: z.string().max(100),
+  detail: z.string().max(MAX_VERDICT_TEXT),
+  newFingerprint: z.string().regex(FINGERPRINT).optional(),
+});
+
 /** Version 1 and 2 are read; version 2 is written. */
 export const VERDICTS_SCHEMA_VERSION = 2;
 
@@ -269,6 +290,8 @@ export const VerdictsSchema = z.object({
    */
   strictEvidence: z.boolean().optional(),
   entries: z.array(VerdictRecordSchema),
+  /** Fix verification records (`code-audit verify-fix`); new in 0.5.0, optional. */
+  fixes: z.array(FixRecordSchema).optional(),
 });
 
 export class RunFileError extends Error {

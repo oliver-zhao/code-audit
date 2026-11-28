@@ -108,7 +108,7 @@ afterAll(async () => {
 });
 
 describe("MCP server", () => {
-  it("exposes exactly the nine audit tools", async () => {
+  it("exposes exactly the ten audit tools", async () => {
     const tools = await client.listTools();
     expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
       "audit_add_finding",
@@ -120,6 +120,7 @@ describe("MCP server", () => {
       "audit_start",
       "audit_status",
       "audit_verdict",
+      "audit_verify_fix",
     ]);
     for (const tool of tools.tools) {
       expect(tool.description ?? "").not.toBe("");
@@ -609,6 +610,7 @@ describe("MCP trust boundary", () => {
     "audit_verdict",
     "audit_add_finding",
     "audit_report",
+    "audit_verify_fix",
   ];
 
   async function finishedRun(root: string, args: Record<string, unknown> = {}): Promise<{ id: string; runDir: string }> {
@@ -657,6 +659,30 @@ describe("MCP trust boundary", () => {
     };
     expect(record.args.untrusted).toBe(true);
     expect(record.args.noInlineIgnore).toBe(true);
+  });
+
+  it("verifies a fix with audit_verify_fix and wraps repository text", async () => {
+    const source = "import yaml\n\n\ndef load(data):\n    return yaml.load(data)\n";
+    const root = makeProject("verify", { "app.py": source });
+    const run = await finishedRun(root);
+    const listing = await call("audit_findings", { run_id: run.id, root, kind: "finding" });
+    const item = (listing.items as Array<{ id: string; rule_id: string }>).find((entry) => entry.rule_id === "py-yaml-load");
+    expect(item).toBeDefined();
+    const before = await call("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id });
+    expect(before.summary).toEqual({ fixed: 0, still_vulnerable: 1, inconclusive: 0 });
+    expect(before.untrusted_content).toBe(true);
+    const check = (before.checks as Array<Record<string, unknown>>)[0];
+    expect(check?.result).toBe("still_vulnerable");
+    expect(String(check?.detail)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
+    expect(String(check?.file)).toContain("<<<UNTRUSTED_REPOSITORY_CONTENT>>>");
+    fs.writeFileSync(path.join(root, "app.py"), source.replace("yaml.load(data)", "yaml.safe_load(data)"));
+    const after = await call("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id });
+    expect(after.summary).toEqual({ fixed: 1, still_vulnerable: 0, inconclusive: 0 });
+    expect(after.recorded).toBe(1);
+    const report = await call("audit_report", { run_id: run.id, root, format: "md" });
+    expect(String(report.text)).toContain("Fix verification");
+    expect((await callError("audit_verify_fix", { run_id: run.id, root })).code).toBe("INVALID_ARGUMENT");
+    expect((await callError("audit_verify_fix", { run_id: run.id, root, finding_id: item?.id, all: true })).code).toBe("INVALID_ARGUMENT");
   });
 
   it("does not read another project through a planted run, a path or a link", async () => {
@@ -797,7 +823,7 @@ describe("MCP stdio entrypoint", () => {
     const stdioClient = new Client({ name: "stdio-test", version: "1.0.0" });
     await stdioClient.connect(transport);
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(9);
+    expect(tools.tools).toHaveLength(10);
     await stdioClient.close();
   });
 });

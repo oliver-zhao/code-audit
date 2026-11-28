@@ -69,6 +69,8 @@ export const RUN_OUTPUT_FILES: ReadonlySet<string> = new Set([
   "results.sarif",
   "verdicts.json",
   "agent-findings.json",
+  // Line hashes of the files with findings, for verify-fix.
+  "lines.json",
   // Written by `code-audit skill`.
   "skill.json",
   "skill.md",

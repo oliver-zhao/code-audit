@@ -18,7 +18,8 @@ A scan writes a run directory, `<project>/.audit/<run-id>/` by default or
 | `coverage.json` | Scanned and skipped files, engines and their status, warnings. |
 | `run.json` | Options, thresholds, counts and warnings of the run. |
 | `state.json` | Phase and progress (used by `status` and the MCP server while a scan runs). |
-| `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`. |
+| `lines.json` | A salted hash of every line of each file a finding or hotspot is reported in (no source text), for `verify-fix` (see [Fix verification](#fix-verification)). |
+| `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`; `verify-fix` appends its results to `verdicts.json` (`fixes`). |
 
 `<project>/.audit/index.json` lists the runs of a project. With
 `--latest-link`, `findings.json`, `report.md` and `results.sarif` are also
@@ -129,6 +130,12 @@ always taken from `verdicts.json`. SARIF results with a verdict have
 disputed verdict `disputed`, `disputeOpen` and `dissent`), and the run has
 `properties.review` with the unreviewed, open, proof-gap and dispute
 counts.
+
+A finding of a rule with a [fix template](rules.md#fix-templates) has `fix`
+in `findings.json` (`description`, `description_zh` and, when the rule's
+replacement applies to the hit line, `replacements`); its SARIF result has
+`fixes` (one `artifactChanges` entry with `replacements`) or, without a
+replacement, `properties.fix.description`.
 
 **Top risks** are ordered by severity first, with one entry per rule and one
 per vulnerable `package@version` (all its advisories together). At most 3 of
@@ -283,3 +290,71 @@ commits after its boundary, so the history scan is then `partial` with a
 History findings count toward the exit code like any other finding. With
 `--since`, they are kept whatever file they are in: the range of `--history`
 is their scope.
+
+## Fix verification
+
+`code-audit verify-fix <run> <finding-id>` (or `--all` for every finding whose
+status is `confirmed` or `likely`; MCP [`audit_verify_fix`](mcp.md#audit_verify_fix))
+runs the engine that reported a finding again on the file as it is now, after
+an agent or a person changed it. code-audit changes no file. The result is
+one of:
+
+| Result | Meaning |
+|---|---|
+| `fixed` | The rule no longer matches the file, no rule of its group matches near the original lines, and the same code was not moved to another file. |
+| `still_vulnerable` | The same fingerprint is still reported, the same rule matches near the original lines (a renamed variable, an added line), or the same code is now in another file (`moved`). |
+| `inconclusive` | Neither can be shown; `reason` says why. |
+
+"Near" is the original start and end line, mapped onto the new file with the
+line diff of `--diff-lines` over the line hashes in `lines.json`, plus and
+minus 20 lines. Without `lines.json` (runs of earlier versions, a file over
+20,000 lines or with ambiguous line breaks, more than 2,000 files or 400,000
+lines in one run) the lines are not mapped: the original lines +-20 decide
+for the same rule, and a hit of the group anywhere in the file keeps the
+finding from counting as fixed.
+
+Per engine:
+
+- **Built-in rules**: only the finding's rule and the rules of its `group`,
+  on that file, with `code-audit:ignore` comments disabled. If the hit
+  disappears only when the comments are honoured, the result is
+  `inconclusive` / `suppressed-not-fixed`: a suppression is not a fix. If the
+  rule no longer applies to the file at all (its language, path or skill tree
+  changed, or a `filePattern` / `fileAbsentPattern` condition now excludes the
+  file), the result is `inconclusive` / `rule-no-longer-applies`. A finding
+  that `fixed` would describe is first looked for in every other file of the
+  tree (same rule, same evidence): then `still_vulnerable` / `moved`.
+- **Built-in secret detectors** and **Gitleaks**: the detector runs again
+  (Gitleaks over the root, as in a scan); a placeholder-looking value does
+  not count unless its fingerprint is unchanged. A `gitleaks:allow` comment
+  in the file, or a `.gitleaks.toml` / `.gitleaksignore` changed after the
+  scan, makes a `fixed` result `inconclusive`. A removed secret stays in the
+  git history: the detail says to rotate it.
+- **Opengrep / Semgrep**: only the finding's rule (copied into a temporary
+  rules directory, removed afterwards), only that file. A `nosemgrep` comment
+  in the file, or a `.semgrepignore` changed after the scan, makes `fixed`
+  `inconclusive`.
+- **Dependencies** (built-in OSV.dev check and osv-scanner): that dependency
+  file is queried again; any advisory of the same package there is the same
+  finding. `--offline` makes the check `inconclusive` / `offline`.
+- **Git history results**, findings added by an agent without a rule of the
+  rule set, and findings of any other engine (imported results): `inconclusive`
+  (`history-finding`, `no-engine`).
+
+Other `inconclusive` reasons: `removed` (the file no longer exists; never
+counted as fixed), `symlink` (the file, or a directory on its path, is now a
+symbolic link; it is not followed), `not-a-file`, `too-large` (over 1 MiB),
+`binary`, `not-scannable` (the inventory would not read it now),
+`outside-root`, `rule-not-available`, `engine-unavailable`, `engine-failed`,
+`same-rule-elsewhere` (the rule matches elsewhere in the file: a new or moved
+finding), `group-rule-nearby`, `engine-config-changed`.
+
+A run with `--untrusted` is checked the same way: default-excluded
+directories are inventoried, and comments never hide a hit. Every check is
+appended to `verdicts.json` under `fixes` (`type: "fix"`, `fingerprint`,
+`result`, `reason`, `checkedAt`, `engine`, `detail`, `newFingerprint` when a
+different hit stands where the finding was; at most 50 per finding). The
+verdicts and the counts do not change. The latest check of a finding is
+`fixVerification` in `findings.json`, `properties.fixVerification` in SARIF,
+and a row of the "Fix verification" section of the Markdown report. The CLI
+exits 0 only when every check is `fixed`, 1 otherwise, 2 on errors.
