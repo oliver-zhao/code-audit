@@ -33,6 +33,7 @@ import {
 import { inventory, MAX_TEXT_FILE_BYTES, type InventoryFile, type InventoryResult } from "./inventory.js";
 import { detectLanguage, SOURCE_LIKE_LANGUAGES } from "./language.js";
 import {
+  FragmentHasher,
   LINE_SNAPSHOT_FILE,
   LineSnapshotSchema,
   hashLines,
@@ -103,6 +104,7 @@ export const FIX_REASONS = {
   "unread-files": "inconclusive",
   "no-value-hash": "inconclusive",
   unpinned: "inconclusive",
+  "pinned-outside-manifests": "inconclusive",
   removed: "inconclusive",
   symlink: "inconclusive",
   "not-a-file": "inconclusive",
@@ -125,6 +127,8 @@ export interface ResidueWarning {
   kind: "token" | "indirection";
   token: string;
   line: number;
+  /** Set when the warning is about another file than the finding's. */
+  file?: string;
 }
 
 export interface FixCheck {
@@ -216,6 +220,8 @@ interface Context {
   options: VerifyFixOptions;
   /** Inventory built like `--untrusted` (default-excluded directories included). */
   inventory?: InventoryResult;
+  /** `extendedFiles`: the inventory plus shebang scripts and backup copies. */
+  extended?: InventoryFile[];
   /** Fingerprints of every record of the run (any status). */
   reported: Set<string>;
   notices: string[];
@@ -466,23 +472,53 @@ function tokenParts(token: string): string[] {
 }
 
 /** Aliasing and dynamic access: an import alias, getattr, __import__, string-built eval/exec, ** spreading, base64. */
-const INDIRECTION =
-  /\bimport\s+[\w.]{1,200}\s+as\s+\w|\bfrom\s+[\w.]{1,200}\s+import\s[^\n]{0,300}\bas\s+\w|\bgetattr\s*\(|\b__import__\s*\(|\bimportlib\.import_module\s*\(|\b(?:eval|exec)\s*\([^\n]{0,300}(?:\+|%|\.format\(|\bf["'])|\*\*\s*[{\w]|\b(?:b64decode|base64|atob|fromCharCode|unhexlify|bytes\.fromhex|codecs\.decode)\b|\brequire\s*\(\s*[^"'`)\s]/;
+const INDIRECTION = new RegExp(
+  [
+    String.raw`\bimport\s+[\w.]{1,200}\s+as\s+\w`,
+    String.raw`\bfrom\s+[\w.]{1,200}\s+import\s[^\n]{0,300}\bas\s+\w`,
+    String.raw`\bgetattr\s*\(`,
+    String.raw`\b__import__\b`,
+    String.raw`\bimportlib\b`,
+    String.raw`\b__builtins__\b`,
+    String.raw`\b__dict__\b`,
+    String.raw`\bvars\s*\(`,
+    String.raw`\b(?:methodcaller|attrgetter)\b`,
+    String.raw`\bcompile\s*\(`,
+    String.raw`\b(?:eval|exec)\s*\([^\n]{0,300}(?:\+|%|\.format\(|\bf["'])`,
+    String.raw`\*\*\s*[{\w]`,
+    String.raw`\b(?:b64decode|b32decode|b16decode|a85decode|base64|atob|fromCharCode|unhexlify|fromhex|codecs\.decode|decompress)\b`,
+    String.raw`\bchr\s*[(,)\]]`,
+    "\\brequire\\s*\\(\\s*[^\"'\\x60)\\s]",
+    // \x / \u escapes inside a string literal that spells an identifier.
+    String.raw`["'][^"'\n]{0,100}\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|N\{)`,
+  ].join("|"),
+);
+
+/** The text as Python and most tools read identifiers: NFKC (fullwidth letters become ASCII). */
+function normalizeText(text: string): string {
+  return text.normalize("NFKC");
+}
 
 /**
  * What of the rule's API is still there after its pattern stopped matching:
  * a residue token in the region, or an aliasing or dynamic-access construct
  * in the file next to (within 2 lines of) a part of one.
  */
-function residueOf(rule: LoadedRule, group: readonly LoadedRule[], text: string, region: { from: number; to: number }): ResidueWarning[] {
+function residueOf(
+  rule: LoadedRule,
+  group: readonly LoadedRule[],
+  rawText: string,
+  region: { from: number; to: number },
+  changed: (line: number) => boolean,
+): ResidueWarning[] {
   const tokens = new Set<string>();
   for (const member of group) for (const token of residueTokens(member)) tokens.add(token);
   if (tokens.size === 0) for (const token of residueTokens(rule)) tokens.add(token);
-  const lines = splitLines(text);
+  const lines = splitLines(normalizeText(rawText));
   const warnings: ResidueWarning[] = [];
   const seen = new Set<string>();
   const add = (warning: ResidueWarning): void => {
-    const key = `${warning.kind}\0${warning.token}\0${warning.line}`;
+    const key = `${warning.kind}\0${warning.token}\0${warning.line}\0${warning.file ?? ""}`;
     if (seen.has(key) || warnings.length >= 10) return;
     seen.add(key);
     warnings.push(warning);
@@ -492,6 +528,8 @@ function residueOf(rule: LoadedRule, group: readonly LoadedRule[], text: string,
   for (let line = region.from; line <= Math.min(region.to, lines.length); line += 1) {
     const textLine = (lines[line - 1] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
     for (const { token, pattern } of patterns) if (pattern.test(textLine)) add({ kind: "token", token, line });
+    // Indirection on a changed line near the finding counts on its own.
+    if (changed(line) && INDIRECTION.test(textLine)) add({ kind: "indirection", token: "(changed line)", line });
   }
   for (let index = 0; index < lines.length; index += 1) {
     const textLine = (lines[index] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
@@ -503,11 +541,56 @@ function residueOf(rule: LoadedRule, group: readonly LoadedRule[], text: string,
   return warnings;
 }
 
+/** Which lines of the new text are not in the scan's snapshot of the file (every line when unknown). */
+function changedLinesOf(context: Context, file: string, text: string): (line: number) => boolean {
+  const entry = context.snapshot?.files[file];
+  const salt = context.snapshot?.salt;
+  const old = entry && salt !== undefined ? snapshotHashes(entry) : undefined;
+  if (!old || salt === undefined) return () => true;
+  const known = new Set(old);
+  const current = hashLines(text, salt);
+  return (line) => !known.has(current[line - 1] ?? "");
+}
+
+/**
+ * Indirection anywhere in a project file of the rule's languages that is new
+ * or changed since the scan (by the content hashes in lines.json). A file the
+ * scan did not have counts as changed.
+ */
+function changedFileIndirection(context: Context, rule: LoadedRule, skip: string): ResidueWarning[] {
+  const recorded = context.snapshot?.inventory;
+  if (!recorded) return [];
+  const warnings: ResidueWarning[] = [];
+  for (const entry of extendedFiles(context)) {
+    if (warnings.length >= 5) break;
+    if (entry.relPath === skip || !rule.languages.includes(entry.language as never)) continue;
+    let text: string | undefined;
+    try {
+      text = readFileNoFollow(entry.absPath, VERIFY_MAX_FILE_BYTES)?.toString("utf8");
+    } catch {
+      text = undefined;
+    }
+    if (text === undefined) continue;
+    if (recorded[entry.relPath] === sha256Hex(text).slice(0, 16)) continue;
+    const lines = splitLines(normalizeText(text));
+    const index = lines.findIndex((line) => INDIRECTION.test(line.slice(0, MAX_PATTERN_LINE_LENGTH * 10)));
+    if (index >= 0) {
+      warnings.push({
+        kind: "indirection",
+        token: recorded[entry.relPath] === undefined ? "(new file)" : "(changed file)",
+        line: index + 1,
+        file: entry.relPath,
+      });
+    }
+  }
+  return warnings;
+}
+
 function withResidue(outcome: Decision, residue: ResidueWarning[]): Decision {
   if (residue.length === 0) return outcome;
   const text = residue
     .slice(0, 5)
-    .map((item) => `${item.kind === "token" ? "" : "indirection near "}${item.token} at line ${item.line}`)
+    .map((item) => `${item.kind === "token" ? "" : "indirection "}${item.token} at ${item.file ? `${printable(item.file, 200)}:` : "line "}${item.line}`)
     .join(", ");
   return { ...outcome, residue, detail: `${outcome.detail}; residue: ${text} (read the change: the API the rule is about is still there)` };
 }
@@ -581,9 +664,71 @@ function ruleOf(context: Context, finding: Finding): { rule: LoadedRule; group: 
   return { rule, group, ruleSet };
 }
 
+const SHEBANG_LANGUAGE: ReadonlyArray<[RegExp, string]> = [
+  [/^#!.*\b(?:python[0-9.]*|pypy[0-9.]*)\b/, "python"],
+  [/^#!.*\b(?:node|nodejs|deno|bun|tsx|ts-node)\b/, "javascript"],
+  [/^#!.*\b(?:bash|sh|zsh|ksh|dash)\b/, "shell"],
+];
+const BACKUP_SUFFIX = /(?:\.(?:bak|orig|old|save|prev|backup)|~)$/i;
+
+/**
+ * The inventory files, plus files the inventory has no language for that
+ * still hold code: an extensionless script with a `#!` line, and backup
+ * copies (`app.py.bak`, `app.py.orig`, `app.py~`) read as their original.
+ */
+function extendedFiles(context: Context): InventoryFile[] {
+  context.extended ??= inventoryOf(context).files.map((entry) => {
+    if (entry.language !== "unknown" || !entry.scannable) return entry;
+    if (BACKUP_SUFFIX.test(entry.relPath)) {
+      const language = detectLanguage(entry.relPath.replace(BACKUP_SUFFIX, ""));
+      if (language !== "unknown") return { ...entry, language };
+    }
+    if (!/\.[A-Za-z0-9]{1,8}$/.test(path.basename(entry.relPath))) {
+      let head = "";
+      try {
+        head = readFileNoFollow(entry.absPath, VERIFY_MAX_FILE_BYTES)?.subarray(0, 200).toString("utf8") ?? "";
+      } catch {
+        head = "";
+      }
+      const shebang = SHEBANG_LANGUAGE.find(([pattern]) => pattern.test(head.split("\n")[0] ?? ""));
+      if (shebang) return { ...entry, language: shebang[1] as InventoryFile["language"] };
+    }
+    return entry;
+  });
+  return context.extended;
+}
+
 /** The rule and its group over the whole project (untrusted inventory, comments disabled). */
 function projectHits(context: Context, ruleSet: RuleSet, group: readonly LoadedRule[]): CheckHit[] {
-  return hitsToChecks(scanRules(inventoryOf(context).files, { ...ruleSet, rules: [...group] }, { inlineIgnore: false }).hits);
+  return hitsToChecks(scanRules(extendedFiles(context), { ...ruleSet, rules: [...group] }, { inlineIgnore: false }).hits);
+}
+
+/** Symbolic links to directories outside the root: code behind them is never seen. */
+function linksLeavingRoot(context: Context): string[] {
+  const result: string[] = [];
+  for (const entry of inventoryOf(context).skipped) {
+    if (!entry.reason.startsWith("symbolic link")) continue;
+    try {
+      const target = fs.realpathSync(path.join(context.root, ...entry.relPath.replace(/\/$/, "").split("/")));
+      const relative = path.relative(context.root, target);
+      if ((relative.startsWith("..") || path.isAbsolute(relative)) && fs.statSync(target).isDirectory()) result.push(entry.relPath);
+    } catch {
+      // a dangling link holds nothing
+    }
+  }
+  return result;
+}
+
+function linksDecision(context: Context): Decision | undefined {
+  const links = linksLeavingRoot(context);
+  if (links.length === 0) return undefined;
+  return decision(
+    "unread-files",
+    `symbolic links to directories outside the root are not followed, and code moved behind them would not be seen: ${links
+      .slice(0, 3)
+      .map((item) => printable(item, 200))
+      .join(", ")}`,
+  );
 }
 
 async function checkBuiltinRule(context: Context, finding: Finding, file: FileState): Promise<Decision> {
@@ -632,7 +777,12 @@ async function checkBuiltinRule(context: Context, finding: Finding, file: FileSt
   if (plain.result !== "not_detected") return plain;
   const gate = ruleGate(rule, entry, file.text);
   if (gate) return decision("rule-no-longer-applies", gate);
-  return withResidue(plain, residueOf(rule, group, file.text, region ?? unmappedRegion(finding)));
+  const links = linksDecision(context);
+  if (links) return links;
+  return withResidue(plain, [
+    ...residueOf(rule, group, file.text, region ?? unmappedRegion(finding), changedLinesOf(context, finding.file, file.text)),
+    ...changedFileIndirection(context, rule, finding.file),
+  ]);
 }
 
 // ---- Secrets ---------------------------------------------------------------
@@ -696,7 +846,78 @@ function valueLocation(context: Context, target: string): { file: string; line: 
 }
 
 /** The common part of the secret checks after the detector ran on the file. */
-function secretOutcome(context: Context, finding: Finding, plain: Decision, fresh: Decision | undefined): Decision {
+/** Most bytes the fragment search reads over the whole project. */
+const FRAGMENT_SEARCH_MAX_BYTES = 512 * 1024 * 1024;
+
+/**
+ * Where a fragment of the secret (any 12-byte window of the value or of its
+ * reverse, by the keyed rolling hashes in lines.json) is: every regular file
+ * below the root, binary ones included, without following links; `.git` and
+ * the run's own directory are left out. "unreadable" when a file over the
+ * size limit, or the byte budget, kept part of the project from being read.
+ */
+function fragmentLocation(context: Context, packed: string): { file: string } | "unreadable" | undefined {
+  const salt = context.snapshot?.salt as string;
+  const wanted = new Set<string>();
+  for (let index = 0; index + 13 <= packed.length; index += 13) wanted.add(packed.slice(index, index + 13));
+  if (wanted.size === 0) return undefined;
+  const hasher = new FragmentHasher(salt);
+  const runDir = path.resolve(context.run.runDir);
+  let budget = FRAGMENT_SEARCH_MAX_BYTES;
+  let unreadable = false;
+  const stack = [context.root];
+  while (stack.length > 0) {
+    const dir = stack.pop() as string;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (entry.name === ".git" || path.resolve(abs) === runDir) continue;
+        stack.push(abs);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      let buffer: Buffer | undefined;
+      try {
+        buffer = readFileNoFollow(abs, VERIFY_MAX_FILE_BYTES);
+      } catch {
+        unreadable = true;
+        continue;
+      }
+      if (buffer === undefined) continue;
+      budget -= buffer.length;
+      if (budget < 0) return "unreadable";
+      if (hasher.scan(buffer, (hash) => wanted.has(hash))) {
+        return { file: path.relative(context.root, abs).split(path.sep).join("/") };
+      }
+    }
+  }
+  return unreadable ? "unreadable" : undefined;
+}
+
+/** Indirection on a changed line near the original secret (a decoder, chr lists, rot13). */
+function secretIndirection(context: Context, finding: Finding, file: FileState): ResidueWarning[] {
+  if (file.kind !== "ok") return [];
+  const region = nearbyRegion(context, finding, file.text) ?? unmappedRegion(finding);
+  const changed = changedLinesOf(context, finding.file, file.text);
+  const lines = splitLines(normalizeText(file.text));
+  const warnings: ResidueWarning[] = [];
+  for (let line = region.from; line <= Math.min(region.to, lines.length) && warnings.length < 10; line += 1) {
+    if (changed(line) && INDIRECTION.test((lines[line - 1] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10))) {
+      warnings.push({ kind: "indirection", token: "(changed line)", line });
+    }
+  }
+  return warnings;
+}
+
+/** The common part of the secret checks after the detector ran on the project. */
+function secretOutcome(context: Context, finding: Finding, plain: Decision, fresh: Decision | undefined, file: FileState): Decision {
   if (plain.result === "still_vulnerable") return plain;
   const target = context.snapshot?.secrets?.[finding.fingerprint];
   if (target !== undefined) {
@@ -711,6 +932,19 @@ function secretOutcome(context: Context, finding: Finding, plain: Decision, fres
       );
     }
   }
+  const packed = context.snapshot?.fragments?.[finding.fingerprint];
+  if (packed) {
+    const where = fragmentLocation(context, packed);
+    if (where === "unreadable") {
+      return decision("unread-files", "part of the project could not be searched for fragments of the secret (a file over the size limit or the byte budget)");
+    }
+    if (where) {
+      return decision(
+        "value-still-present",
+        `a piece of at least 12 bytes of the secret value (or of its reverse) is still in ${printable(where.file, 200)} (split, reversed or moved into a binary file)`,
+      );
+    }
+  }
   if (fresh) return fresh;
   if (target === undefined) {
     return decision(
@@ -718,7 +952,12 @@ function secretOutcome(context: Context, finding: Finding, plain: Decision, fres
       "the run did not record a hash of the secret value (an older run or a private key block), so a copy of it elsewhere cannot be ruled out",
     );
   }
-  return { ...plain, detail: `${plain.detail}; a secret that was committed stays in the git history: rotate it` };
+  const links = linksDecision(context);
+  if (links) return links;
+  return withResidue(
+    { ...plain, detail: `${plain.detail}; a secret that was committed stays in the git history: rotate it` },
+    secretIndirection(context, finding, file),
+  );
 }
 
 async function checkBuiltinSecret(context: Context, finding: Finding, file: FileState): Promise<Decision> {
@@ -734,11 +973,11 @@ async function checkBuiltinSecret(context: Context, finding: Finding, file: File
   const all = findingsToChecks(result.findings.filter((candidate) => candidate.ruleId === finding.ruleId));
   const fresh = newHits(context, finding, all);
   if (file.kind !== "ok") {
-    return secretOutcome(context, finding, decision(file.kind, file.detail), fresh);
+    return secretOutcome(context, finding, decision(file.kind, file.detail), fresh, file);
   }
   const region = nearbyRegion(context, finding, file.text);
   const plain = decideInFile(context, finding, all.filter((hit) => hit.file === finding.file), region);
-  return secretOutcome(context, finding, plain, fresh);
+  return secretOutcome(context, finding, plain, fresh, file);
 }
 
 async function checkGitleaks(context: Context, finding: Finding, file: FileState): Promise<Decision> {
@@ -755,10 +994,10 @@ async function checkGitleaks(context: Context, finding: Finding, file: FileState
   }
   const all = findingsToChecks(result.findings.filter((candidate) => candidate.ruleId === finding.ruleId));
   const fresh = newHits(context, finding, all);
-  if (file.kind !== "ok") return secretOutcome(context, finding, decision(file.kind, file.detail), fresh);
+  if (file.kind !== "ok") return secretOutcome(context, finding, decision(file.kind, file.detail), fresh, file);
   const region = nearbyRegion(context, finding, file.text);
   const plain = decideInFile(context, finding, all.filter((hit) => hit.file === finding.file), region);
-  const outcome = secretOutcome(context, finding, plain, fresh);
+  const outcome = secretOutcome(context, finding, plain, fresh, file);
   if (outcome.result === "not_detected" && /gitleaks:allow/i.test(file.text)) {
     return decision("suppressed-not-fixed", `${printable(finding.file, 200)} holds a gitleaks:allow comment; a suppression is not a fix`);
   }
@@ -847,6 +1086,36 @@ function packageNamePattern(name: string, ecosystem: string | undefined): RegExp
   return new RegExp(`(?<![A-Za-z0-9_.@/-])${body}(?![A-Za-z0-9_-])`, "i");
 }
 
+/**
+ * The package named with a version specifier (`name==1.2`, `name@1.2`,
+ * `name>=1`, `"name": "^1.2"`) or in an install command (`pip install`,
+ * `npm i`, `go get`, ...) anywhere in the project's text: Dockerfiles, CI
+ * files, scripts, tox.ini, any *.txt.
+ */
+function pinnedOutsideManifests(context: Context, name: string, ecosystem: string | undefined): { file: string; line: number } | undefined {
+  const base = packageNamePattern(name, ecosystem).source;
+  const versioned = new RegExp(`${base}\\s*(?:\\[[^\\]\\n]{0,100}\\])?\\s*(?:===?|>=|<=|~=|!=|\\^|~|@|>|<)\\s*v?[0-9]|${base}["']?\\s*:\\s*["']?[~^>=<]{0,2}\\s*v?[0-9]`, "i");
+  const install = new RegExp(
+    `\\b(?:pip[0-9.]*|pipx|uv(?:\\s+pip)?|poetry|pipenv|pdm|conda|mamba|npm|npx|yarn|pnpm|bun|gem|bundle|go|cargo|composer|dotnet|nuget|apk|apt(?:-get)?|brew)\\s+(?:[\\w-]+\\s+){0,3}(?:install|add|get|i)\\b[^\\n]{0,300}${base}`,
+    "i",
+  );
+  for (const entry of inventoryOf(context).files) {
+    let text: string | undefined;
+    try {
+      text = readFileNoFollow(entry.absPath, VERIFY_MAX_FILE_BYTES)?.toString("utf8");
+    } catch {
+      text = undefined;
+    }
+    if (text === undefined || !new RegExp(base, "i").test(text)) continue;
+    const lines = splitLines(text);
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = (lines[index] as string).slice(0, MAX_PATTERN_LINE_LENGTH * 10);
+      if (versioned.test(line) || install.test(line)) return { file: entry.relPath, line: index + 1 };
+    }
+  }
+  return undefined;
+}
+
 async function checkDependency(context: Context, finding: Finding): Promise<Decision> {
   const name = finding.package;
   if (!name) return decision("no-engine", "the dependency finding names no package");
@@ -901,7 +1170,14 @@ async function checkDependency(context: Context, finding: Finding): Promise<Deci
     );
   }
   if (occurrences.length === 0) {
-    return decision("no-match", `${printable(name, 100)} is no longer listed in any dependency file of the project`);
+    const outside = pinnedOutsideManifests(context, name, ecosystem);
+    if (outside) {
+      return decision(
+        "pinned-outside-manifests",
+        `${printable(name, 100)} is no longer in a dependency file, but ${printable(outside.file, 200)}:${outside.line} names it with a version or in an install command (a Dockerfile, CI file, script or other text)`,
+      );
+    }
+    return decision("no-match", `${printable(name, 100)} is no longer listed in any dependency file of the project, nor installed or pinned in other project text`);
   }
   // Pinned elsewhere or to another version: affected?
   const unknown: typeof occurrences = [];
@@ -957,6 +1233,12 @@ function runProblem(context: Context): Decision | undefined {
   const run = context.run.run;
   const integrity = run.integrity as { records?: unknown; lines?: unknown } | undefined;
   const stored = context.run.verdictsDocument.runFiles;
+  // Runs written with a line snapshot (code-audit 0.5.0 and later) always carry the digest.
+  const version = typeof (run.tool as { version?: unknown } | undefined)?.version === "string" ? String((run.tool as { version: string }).version) : "";
+  const newRun = context.snapshot !== undefined || /^(?:0\.(?:[5-9]|\d{2,})|[1-9]\d*)\./.test(version);
+  if ((!integrity || typeof integrity.records !== "string") && newRun) {
+    return decision("run-files-modified", "run.json has no integrity record, which every run with a line snapshot has; scan again");
+  }
   if (integrity && typeof integrity.records === "string") {
     const records = recordsDigest([...context.run.findings, ...context.run.hotspots]);
     let lines: string | undefined;

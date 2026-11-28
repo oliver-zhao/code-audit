@@ -144,6 +144,7 @@ const EN = {
   fixDetail: "Detail",
   fixResidue: "residue",
   fixNotKept: "{n} older check(s) not kept",
+  fixStale: "stale: the file changed since this check",
   fixMore: "… and {n} more; every check is in verdicts.json (fixes).",
   // Review ledger; see `triageCoverage`.
   reviewIncomplete:
@@ -428,6 +429,7 @@ const ZH: Labels = {
   fixDetail: "说明",
   fixResidue: "残留",
   fixNotKept: "另有 {n} 次较早的检查未保留",
+  fixStale: "已过期：检查后文件已改变",
   fixMore: "……另有 {n} 条；每次检查都记录在 verdicts.json（fixes）中。",
   reviewIncomplete:
     "复核未完成：{findingsTotal} 条发现中有 {findings} 条、{hotspotsTotal} 个热点中有 {hotspots} 个尚无裁定（见“复核覆盖”）。不要把本次结果描述为没有问题。",
@@ -3400,7 +3402,7 @@ export function renderMarkdown(input: ReportContext): string {
           escapeMarkdown(finding.ruleId),
           escapeMarkdown(finding.file, PATH_TEXT_MAX),
           String(finding.startLine),
-          `**${escapeMarkdown(check.result)}**${check.residue?.length ? ` (${l.fixResidue})` : ""}`,
+          `**${escapeMarkdown(check.result)}**${check.residue?.length ? ` (${l.fixResidue})` : ""}${check.stale ? ` (${l.fixStale})` : ""}`,
           escapeMarkdown(check.reason ?? "") + (check.notKept ? ` · ${fmt(l.fixNotKept, { n: check.notKept })}` : ""),
           escapeMarkdown(check.checkedAt.slice(0, 19).replace("T", " ")),
           neutralizeLinks(escapeMarkdown(redactText(singleLineText(check.detail, FIX_DETAIL_MAX)), FIX_DETAIL_MAX + 100)),
@@ -3765,6 +3767,7 @@ export function renderSarif(input: ReportContext): string {
               ...(finding.fixVerification.fileSha256 ? { fileSha256: finding.fixVerification.fileSha256 } : {}),
               checks: finding.fixVerification.checks,
               ...(finding.fixVerification.notKept ? { notKept: finding.fixVerification.notKept } : {}),
+              ...(finding.fixVerification.stale ? { stale: true } : {}),
             },
           }
         : {}),

@@ -156,6 +156,8 @@ export const FixVerificationViewSchema = z.object({
   checks: z.number().int().positive(),
   /** Older checks that were not kept. */
   notKept: z.number().int().positive().optional(),
+  /** The file changed since this check (its hash differs from `fileSha256`). */
+  stale: z.boolean().optional(),
 });
 export type FixVerificationView = z.infer<typeof FixVerificationViewSchema>;
 

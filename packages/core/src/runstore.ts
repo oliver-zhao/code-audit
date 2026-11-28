@@ -309,6 +309,8 @@ interface RunSession {
   ruleSet?: RuleSet | null;
   rootProblem?: string;
   coverageProblem?: string;
+  /** File hashes read for stale fix checks. */
+  fileHashes?: Map<string, string | null>;
   /** `latestFixChecks` of a verdicts document. */
   fixChecks?: { document: VerdictsDocument; map: Map<string, { record: FixRecord; checks: number }> };
 }
@@ -1325,10 +1327,29 @@ function latestFixChecks(run: LoadedRun): Map<string, { record: FixRecord; check
   return map;
 }
 
+/** SHA-256 of a project file's text as it is now, or null when it cannot be read (cached per loaded run). */
+function currentFileSha256(run: LoadedRun, file: string): string | null {
+  const cache = (run.session.fileHashes ??= new Map<string, string | null>());
+  if (cache.has(file)) return cache.get(file) ?? null;
+  let hash: string | null = null;
+  if (run.root !== undefined && !path.isAbsolute(file) && !file.split("/").includes("..")) {
+    try {
+      const buffer = readFileNoFollow(path.join(run.root, ...file.split("/")), MAX_TEXT_FILE_BYTES);
+      hash = buffer === undefined ? null : crypto.createHash("sha256").update(buffer.toString("utf8")).digest("hex");
+    } catch {
+      hash = null;
+    }
+  }
+  cache.set(file, hash);
+  return hash;
+}
+
 function withFixVerification(run: LoadedRun, finding: Finding): Finding {
   const latest = latestFixChecks(run).get(finding.fingerprint);
   if (!latest) return finding;
   const { record, checks } = latest;
+  // The file changed (or went away) since the check: the result is stale.
+  const stale = record.fileSha256 !== undefined && run.root !== undefined && currentFileSha256(run, finding.file) !== record.fileSha256;
   return {
     ...finding,
     fixVerification: {
@@ -1341,6 +1362,7 @@ function withFixVerification(run: LoadedRun, finding: Finding): Finding {
       ...(record.fileSha256 ? { fileSha256: record.fileSha256 } : {}),
       ...(record.residue?.length ? { residue: record.residue } : {}),
       checks,
+      ...(stale ? { stale: true } : {}),
       ...(run.verdictsDocument.fixesDropped?.[finding.fingerprint]
         ? { notKept: run.verdictsDocument.fixesDropped[finding.fingerprint] }
         : {}),

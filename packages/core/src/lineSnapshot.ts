@@ -47,6 +47,18 @@ export const LineSnapshotSchema = z.object({
    * tree. The value itself is never stored.
    */
   secrets: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().regex(/^[a-f0-9]{64}$/)).optional(),
+  /**
+   * Secret findings: fingerprint -> keyed rolling hashes (13 hex digits
+   * each, concatenated) of every `FRAGMENT_LENGTH`-byte window of the value
+   * and of the reversed value, after a provider prefix. No plaintext.
+   */
+  fragments: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().regex(/^[a-f0-9]*$/)).optional(),
+  /**
+   * Every file the scan inventoried: relative path -> the first 16 hex
+   * digits of SHA-256 of its content, so `verify-fix` can tell new and
+   * changed files.
+   */
+  inventory: z.record(z.string(), z.string().regex(/^[a-f0-9]{16}$/)).optional(),
 });
 
 export type LineSnapshot = z.infer<typeof LineSnapshotSchema>;
@@ -160,6 +172,8 @@ export function buildLineSnapshot(
   records: readonly Finding[],
   secretValueHashes: ReadonlyMap<string, string> = new Map(),
   salt: string = newSnapshotSalt(),
+  secretValues: ReadonlyMap<string, string> = new Map(),
+  inventoryFiles: ReadonlyArray<{ relPath: string; absPath: string }> = [],
 ): LineSnapshot {
   const files: Record<string, LineSnapshotFile> = Object.create(null) as Record<string, LineSnapshotFile>;
   const wanted = new Set<string>();
@@ -194,10 +208,30 @@ export function buildLineSnapshot(
     files[file] = entry;
   }
   const secrets: Record<string, string> = {};
+  const fragments: Record<string, string> = {};
   for (const record of records) {
     if (record.category !== "secrets") continue;
-    const hash = secretValueHashes.get(secretValueKey(record.ruleId, record.file, record.startLine));
+    const key = secretValueKey(record.ruleId, record.file, record.startLine);
+    const hash = secretValueHashes.get(key);
     if (hash !== undefined) secrets[record.fingerprint] = saltedSecretHash(salt, hash);
+    const value = secretValues.get(key);
+    if (value !== undefined) {
+      const hashes = secretFragmentHashes(salt, value);
+      if (hashes.length > 0) fragments[record.fingerprint] = hashes.join("");
+    }
+  }
+  const inventoryHashes: Record<string, string> = {};
+  let hashed = 0;
+  for (const file of inventoryFiles) {
+    if (hashed >= SNAPSHOT_INVENTORY_MAX_FILES) break;
+    try {
+      const buffer = readFileNoFollow(file.absPath, MAX_TEXT_FILE_BYTES);
+      if (buffer === undefined) continue;
+      inventoryHashes[file.relPath] = sha256Hex(buffer.toString("utf8")).slice(0, 16);
+      hashed += 1;
+    } catch {
+      // unreadable now: not recorded, so it counts as changed
+    }
   }
   return {
     schemaVersion: 1,
@@ -205,6 +239,8 @@ export function buildLineSnapshot(
     files: { ...files },
     ...(omitted > 0 ? { omitted } : {}),
     ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
+    ...(Object.keys(fragments).length > 0 ? { fragments } : {}),
+    ...(inventoryFiles.length > 0 ? { inventory: inventoryHashes } : {}),
   };
 }
 
@@ -272,4 +308,89 @@ export function recordsDigest(records: readonly Finding[]): string {
     )
     .sort();
   return sha256Hex(rows.join("\n"));
+}
+
+/** Files whose content hash the snapshot records at most. */
+export const SNAPSHOT_INVENTORY_MAX_FILES = 50_000;
+
+/** Bytes of a secret fragment: a split piece of at least this length is found. */
+export const FRAGMENT_LENGTH = 12;
+
+/** A provider prefix (`ghp_`, `AKIA`, `xoxb-`, `sk-`) is not random: fragments start after it. */
+const SECRET_PREFIX = /^(?:github_pat_|gh[pousr]_|xox[abposr]-|sk-(?:proj-|live-|test-)?|pk_(?:live|test)_|rk_(?:live|test)_|AKIA|ASIA|AIza|glpat-|npm_|[A-Za-z]{2,8}[_-])/;
+
+/**
+ * Two keyed polynomial hashes modulo primes below 2^26 (exact in double
+ * arithmetic), from bases derived from the run's salt: 52 bits per window.
+ */
+export class FragmentHasher {
+  private static readonly P1 = 67_108_859;
+  private static readonly P2 = 67_108_837;
+  readonly length: number;
+  private readonly b1: number;
+  private readonly b2: number;
+  private readonly top1: number;
+  private readonly top2: number;
+
+  constructor(salt: string, length = FRAGMENT_LENGTH) {
+    const seed = crypto.createHash("sha256").update(`fragment\0${salt}`).digest();
+    this.length = length;
+    this.b1 = 257 + (seed.readUInt32BE(0) % (FragmentHasher.P1 - 300));
+    this.b2 = 257 + (seed.readUInt32BE(4) % (FragmentHasher.P2 - 300));
+    let top1 = 1;
+    let top2 = 1;
+    for (let index = 1; index < length; index += 1) {
+      top1 = (top1 * this.b1) % FragmentHasher.P1;
+      top2 = (top2 * this.b2) % FragmentHasher.P2;
+    }
+    this.top1 = top1;
+    this.top2 = top2;
+  }
+
+  private static hex(h1: number, h2: number): string {
+    return (h1.toString(16).padStart(7, "0") + h2.toString(16).padStart(7, "0")).slice(1);
+  }
+
+  /** The hashes of every window of `bytes` (13 hex digits each). */
+  windows(bytes: Uint8Array): string[] {
+    const result: string[] = [];
+    this.scan(bytes, (hash) => {
+      result.push(hash);
+      return false;
+    });
+    return result;
+  }
+
+  /** Calls `visit` with each window hash; stops when it returns true. Returns whether it stopped. */
+  scan(bytes: Uint8Array, visit: (hash: string, end: number) => boolean): boolean {
+    const n = this.length;
+    if (bytes.length < n) return false;
+    const P1 = FragmentHasher.P1;
+    const P2 = FragmentHasher.P2;
+    let h1 = 0;
+    let h2 = 0;
+    for (let index = 0; index < bytes.length; index += 1) {
+      if (index >= n) {
+        const out = bytes[index - n] as number;
+        h1 = (h1 - ((out * this.top1) % P1) + P1) % P1;
+        h2 = (h2 - ((out * this.top2) % P2) + P2) % P2;
+      }
+      const byte = bytes[index] as number;
+      h1 = (h1 * this.b1 + byte) % P1;
+      h2 = (h2 * this.b2 + byte) % P2;
+      if (index >= n - 1 && visit(FragmentHasher.hex(h1, h2), index + 1)) return true;
+    }
+    return false;
+  }
+}
+
+/** Fragment hashes of a secret value and of its reverse (after a provider prefix). */
+export function secretFragmentHashes(salt: string, value: string): string[] {
+  const prefix = SECRET_PREFIX.exec(value)?.[0].length ?? 0;
+  const body = value.slice(prefix);
+  const hasher = new FragmentHasher(salt);
+  if (Buffer.byteLength(body, "utf8") < FRAGMENT_LENGTH) return [];
+  const forward = hasher.windows(Buffer.from(body, "utf8"));
+  const reverse = hasher.windows(Buffer.from([...value].reverse().join("").slice(0, body.length), "utf8"));
+  return [...new Set([...forward, ...reverse])];
 }

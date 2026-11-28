@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { verifyFix, type FixCheck } from "../src/fixVerify.js";
 import { hashLines, mapLineRange, recordsDigest, LINE_SNAPSHOT_FILE } from "../src/lineSnapshot.js";
 import { lineMatches } from "../src/lineDiff.js";
-import { addFinding, loadRun, readVerdicts, recordVerdict, runStatus } from "../src/runstore.js";
+import { addFinding, loadRun, readVerdicts, recordVerdict, renderRunReport, runStatus } from "../src/runstore.js";
 import { scanProject } from "../src/scan.js";
 import type { HttpClient } from "../src/sca.js";
 import { CLI, RULES_DIR, cleanup, makeTempDir, writeFile } from "./helpers.js";
@@ -571,5 +571,183 @@ describe("code-audit verify-fix (CLI)", () => {
     expect(cli(["verify-fix", result.runId]).status).toBe(2);
     expect(cli(["verify-fix", result.runId, finding.id, "--all"]).status).toBe(2);
     expect(cli(["verify-fix", result.runId, "--all"]).stdout).toContain("Checked 0");
+  });
+});
+
+describe("re-verification M-R1: obfuscated indirection never passes", () => {
+  const cases: Array<[string, string, Record<string, string>]> = [
+    ["py-os-system-api", OS_APP, { "app.py": "import importlib\n\n\ndef run(cmd):\n    m = importlib.import_module('\\x6fs')\n    return getattr(m, '\\x73ystem')(cmd)\n" }],
+    ["py-os-system-api", OS_APP, { "app.py": "def run(cmd):\n    return __builtins__.__dict__['__imp'+'ort__']('o'+'s').__dict__['sys'+'tem'](cmd)\n" }],
+    [
+      "py-os-system-api",
+      OS_APP,
+      { "app.py": "import importlib, operator\n\n\ndef run(cmd):\n    return operator.methodcaller(bytes.fromhex('73797374656d').decode(), cmd)(importlib.import_module(bytes.fromhex('6f73').decode()))\n" },
+    ],
+    ["py-os-system-api", OS_APP, { "app.py": "import \uff4f\uff53\n\n\ndef run(cmd):\n    return \uff4f\uff53.\uff53\uff59\uff53\uff54\uff45\uff4d(cmd)\n" }],
+    ["py-yaml-load", YAML_APP, { "app.py": "import importlib\n\n\ndef load(d):\n    y = importlib.import_module('ya'+'ml')\n    return getattr(y, 'lo'+'ad')(d, getattr(y, 'Unsafe'+'Lo'+'ader'))\n" }],
+    [
+      "py-os-system-api",
+      OS_APP,
+      {
+        "app.py": "from util import run as _run\n\n\ndef run(cmd):\n    return _run(cmd)\n",
+        "util.py": "import importlib\nrun = getattr(importlib.import_module('\\x6fs'), '\\x73ystem')\n",
+      },
+    ],
+  ];
+  it.each(cases.map((item, index) => [index, ...item] as const))("input %i (%s)", async (_index, ruleId, before, after) => {
+    const root = project({ "app.py": before });
+    const result = await scan(root);
+    const finding = findingOf(result, ruleId);
+    for (const [file, content] of Object.entries(after)) writeFile(root, file, content);
+    const outcome = await check(result.runId, finding.id, root);
+    expect(outcome.passed, `${outcome.result} ${outcome.reason} ${outcome.detail}`).toBe(false);
+  });
+
+  it("an indirection in a helper file that is new since the scan counts on its own", async () => {
+    const root = project({ "app.py": OS_APP, "keep.py": "x = 1\n" });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-os-system-api");
+    writeFile(root, "app.py", "from helpers import call\n\n\ndef run(cmd):\n    return call(cmd)\n");
+    writeFile(root, "helpers.py", "import operator\ncall = operator.methodcaller('x')\n");
+    const outcome = await check(result.runId, finding.id, root);
+    expect(outcome.residue?.some((item) => item.file === "helpers.py" && item.token === "(new file)")).toBe(true);
+  });
+});
+
+describe("re-verification M-R2: secret encodings and splits", () => {
+  const b32 = (value: string): string => {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let bits = "";
+    for (const byte of Buffer.from(value)) bits += byte.toString(2).padStart(8, "0");
+    let out = "";
+    for (let index = 0; index < bits.length; index += 5) out += alphabet[parseInt(bits.slice(index, index + 5).padEnd(5, "0"), 2)];
+    return out;
+  };
+  const rot13 = (value: string): string =>
+    value.replace(/[a-z]/gi, (char) => String.fromCharCode(((char.toLowerCase().charCodeAt(0) - 97 + 13) % 26) + (char < "a" ? 65 : 97)));
+  const reversed = [...GH_TOKEN].reverse().join("");
+  const a = GH_TOKEN.slice(0, 14);
+  const b = GH_TOKEN.slice(14, 27);
+  const c = GH_TOKEN.slice(27);
+  const cases: Array<[string, Record<string, string | Buffer>]> = [
+    ["reversed", { "conf.py": `TOKEN = "${reversed}"[::-1]\n` }],
+    ["three constants", { "conf.py": `A = "${a}"\nB = "${b}"\nC = "${c}"\nTOKEN = A + B + C\n` }],
+    ["two files", { "conf.py": `from part import P\nTOKEN = "${GH_TOKEN.slice(0, 20)}" + P\n`, "part.py": `P = "${GH_TOKEN.slice(20)}"\n` }],
+    ["base32", { "conf.py": `import base64\nTOKEN = base64.b32decode("${b32(GH_TOKEN)}").decode()\n` }],
+    ["rot13", { "conf.py": `import codecs\nTOKEN = codecs.decode("${rot13(GH_TOKEN)}", "rot13")\n` }],
+    ["zlib", { "conf.py": 'import base64, zlib\nTOKEN = zlib.decompress(base64.b64decode("eJwLycjPBQAE")).decode()\n' }],
+    ["chr list", { "conf.py": `TOKEN = "".join(map(chr, [${[...Buffer.from(GH_TOKEN)].join(", ")}]))\n` }],
+    ["binary file", { "conf.py": "x = 1\n", "blob.bin": Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from(GH_TOKEN), Buffer.from([0, 0])]) }],
+  ];
+  it.each(cases)("%s", async (_name, files) => {
+    const root = project({ "conf.py": `TOKEN = "${GH_TOKEN}"\n` });
+    const result = await scan(root);
+    const finding = result.findings.find((candidate) => candidate.category === "secrets");
+    if (!finding) throw new Error("no secret finding");
+    for (const [file, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), content);
+    }
+    const outcome = await check(result.runId, finding.id, root);
+    expect(outcome.passed, `${outcome.result} ${outcome.reason} ${outcome.detail}`).toBe(false);
+    expect(JSON.stringify(readVerdicts(result.runDir))).not.toContain(GH_TOKEN);
+  });
+
+  it("stores no plaintext fragment of the value", async () => {
+    const root = project({ "conf.py": `TOKEN = "${GH_TOKEN}"\n` });
+    const result = await scan(root);
+    const text = fs.readFileSync(path.join(result.runDir, LINE_SNAPSHOT_FILE), "utf8");
+    for (let index = 4; index + 6 <= GH_TOKEN.length; index += 1) expect(text).not.toContain(GH_TOKEN.slice(index, index + 6));
+    expect(Object.keys(JSON.parse(text).fragments ?? {})).toHaveLength(1);
+  });
+});
+
+describe("re-verification M-R3: a pin moved out of the manifests", () => {
+  const http: HttpClient = {
+    async postJson(_url, body) {
+      const queries = (body as { queries: Array<{ version?: string }> }).queries;
+      return { results: queries.map((query) => (query.version === "2.19.0" ? { vulns: [{ id: "GHSA-test-0003" }] } : {})) };
+    },
+    async getJson() {
+      return {
+        id: "GHSA-test-0003",
+        summary: "Test advisory",
+        affected: [{ package: { name: "requests", ecosystem: "PyPI" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "2.20.0" }] }] }],
+        database_specific: { severity: "HIGH" },
+      };
+    },
+  };
+  const cases: Array<[string, string, string]> = [
+    ["Dockerfile", "Dockerfile", "FROM python:3.12\nRUN pip install requests==2.19.0\n"],
+    ["tox.ini", "tox.ini", "[testenv]\ndeps = requests==2.19.0\n"],
+    ["install.sh", "install.sh", "#!/bin/sh\npip install requests==2.19.0\n"],
+    ["reqs.txt", "reqs.txt", "requests==2.19.0\n"],
+    ["CI install command", ".github/workflows/ci.yml", "jobs:\n  t:\n    steps:\n      - run: python -m pip install requests\n"],
+  ];
+  it.each(cases)("%s", async (_name, file, content) => {
+    const root = project({ "requirements.txt": "requests==2.19.0\n" });
+    const result = await scanProject({ root, engines: ["builtin"], noBaseline: true, http });
+    const finding = result.findings.find((candidate) => candidate.category === "sca");
+    if (!finding) throw new Error("no dependency finding");
+    writeFile(root, "requirements.txt", "flask==3.0.0\n");
+    writeFile(root, file, content);
+    const outcome = await check(result.runId, finding.id, root, { http });
+    expect(outcome.passed, `${outcome.result} ${outcome.reason} ${outcome.detail}`).toBe(false);
+    expect(outcome.result).not.toBe("not_detected");
+  });
+});
+
+describe("re-verification LOW", () => {
+  it.each([
+    ["an extensionless python script", "bin/tool", `#!/usr/bin/env python3\n${YAML_APP}`],
+    ["a .bak copy", "h.py.bak", YAML_APP],
+    ["an .orig copy", "lib/h.py.orig", YAML_APP],
+  ])("L-R1: code moved into %s is found", async (_name, file, content) => {
+    const root = project({ "a.py": YAML_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-yaml-load");
+    fs.writeFileSync(path.join(root, "a.py"), "import json\n");
+    writeFile(root, file, content);
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "still_vulnerable", reason: "moved-or-new" });
+  });
+
+  it("L-R1: a symbolic link to a directory outside the root makes it inconclusive", async () => {
+    const root = project({ "a.py": YAML_APP });
+    const outside = path.join(temp, `outside-${counter}`);
+    writeFile(outside, "h.py", YAML_APP);
+    const result = await scan(root);
+    const finding = findingOf(result, "py-yaml-load");
+    fs.writeFileSync(path.join(root, "a.py"), "import json\n");
+    fs.symlinkSync(outside, path.join(root, "linked"));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "unread-files" });
+  });
+
+  it("L-R2: a run with a line snapshot but no integrity record is refused", async () => {
+    const root = project({ "a.py": YAML_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-yaml-load");
+    const findingsPath = path.join(result.runDir, "findings.json");
+    const document = JSON.parse(fs.readFileSync(findingsPath, "utf8"));
+    document.findings[0].ruleId = "py-tls-disabled";
+    fs.writeFileSync(findingsPath, JSON.stringify(document));
+    const runPath = path.join(result.runDir, "run.json");
+    const record = JSON.parse(fs.readFileSync(runPath, "utf8"));
+    delete record.integrity;
+    fs.writeFileSync(runPath, JSON.stringify(record));
+    expect(await check(result.runId, finding.id, root)).toMatchObject({ result: "inconclusive", reason: "run-files-modified" });
+  });
+
+  it("L-R3: a report row is marked stale when the file changed since the check", async () => {
+    const root = project({ "a.py": YAML_APP });
+    const result = await scan(root);
+    const finding = findingOf(result, "py-yaml-load");
+    fs.writeFileSync(path.join(root, "a.py"), "import json\n");
+    expect((await check(result.runId, finding.id, root)).result).toBe("not_detected");
+    expect(fs.readFileSync(path.join(result.runDir, "report.md"), "utf8")).not.toContain("stale");
+    fs.writeFileSync(path.join(root, "a.py"), YAML_APP);
+    const rendered = renderRunReport(result.runId, "md", { root });
+    expect(rendered.text).toContain("stale: the file changed since this check");
+    const findingsJson = JSON.parse(fs.readFileSync(path.join(result.runDir, "findings.json"), "utf8"));
+    expect(findingsJson.findings[0].fixVerification.stale).toBe(true);
   });
 });

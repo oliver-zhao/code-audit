@@ -670,12 +670,15 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // but still go through the secret detectors.
     // SHA-256 of each secret value, in memory, for the run's line snapshot.
     const secretValueHashes = new Map<string, string>();
+    // The values themselves, in memory only, for fragment hashes.
+    const secretValues = new Map<string, string>();
     const secretScan = builtinEnabled
       ? scanSecrets([...inv.files, ...inv.toolOutput], {
           lineRedactions: (file) => ruleScan.redactions.get(file),
           onValue: (finding, value) => {
             if (value !== undefined) {
               secretValueHashes.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), secretHash(value));
+              secretValues.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), value);
             }
           },
         })
@@ -994,6 +997,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         root: validated.root,
         toolPath: info.path,
         version: info.version,
+        onSecret: (finding, value) => secretValues.set(secretValueKey(finding.ruleId, finding.file, finding.startLine), value),
       });
       const durationMs = Date.now() - startedAt;
       const base = { name: "gitleaks", enabled: true, durationMs };
@@ -1663,7 +1667,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // Line hashes of the files with findings and salted secret value hashes,
     // for `verify-fix` (no source text, no secret). The tool configuration
     // and a digest of what was reported go into run.json.
-    const snapshotText = `${JSON.stringify(buildLineSnapshot(validated.root, [...findings, ...hotspots], secretValueHashes))}\n`;
+    const snapshotText = `${JSON.stringify(buildLineSnapshot(validated.root, [...findings, ...hotspots], secretValueHashes, undefined, secretValues, inv.files))}\n`;
     writeRunFile(runDir, LINE_SNAPSHOT_FILE, snapshotText);
     run.toolConfig = toolConfigHashes(validated.root, [
       ...(explicitIgnoreFile !== undefined ? [explicitIgnoreFile] : []),
