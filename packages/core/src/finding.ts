@@ -249,6 +249,13 @@ export const FindingSchema = z
      * a finding and why from it.
      */
     history: FindingHistorySchema.optional(),
+    /**
+     * Live verification of a secret (`scan --verify-secrets`, TruffleHog):
+     * `verified` when the provider confirmed the credential works,
+     * `unverified` when it was checked and not confirmed (or the check
+     * failed). Absent when no verification was attempted.
+     */
+    secretVerification: z.enum(["verified", "unverified"]).optional(),
     review: z
       .object({
         status: z.string(),
@@ -352,6 +359,7 @@ export interface FindingInit {
   confidenceOriginal?: Confidence;
   adjustments?: string[];
   history?: FindingHistory;
+  secretVerification?: "verified" | "unverified";
 }
 
 /**

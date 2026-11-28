@@ -191,7 +191,7 @@ export function activeCleanupCount(): number {
 }
 
 /** Names of the temporary entries code-audit creates (and may sweep). */
-const SWEPT_DIRECTORY = /^code-audit-(?:history|gitleaks)-[A-Za-z0-9]+$/;
+const SWEPT_DIRECTORY = /^code-audit-(?:history|gitleaks|trufflehog)-[A-Za-z0-9]+$/;
 const SWEPT_FILE = /^code-audit-gitleaks-[A-Za-z0-9-]+\.json$/;
 
 /** Entries untouched for longer than this are stale. */
@@ -199,8 +199,8 @@ export const STALE_TEMP_AGE_MS = 60 * 60 * 1000;
 
 /**
  * Remove what killed runs left in the temporary directory: entries named
- * exactly like code-audit's own (`code-audit-history-*` and
- * `code-audit-gitleaks-*` directories, `code-audit-gitleaks-*.json` report
+ * exactly like code-audit's own (`code-audit-history-*`,
+ * `code-audit-gitleaks-*` and `code-audit-trufflehog-*` directories, `code-audit-gitleaks-*.json` report
  * files of earlier versions), owned by the current user, not modified for
  * more than an hour, and private (mode 0700 for a directory, 0600 for a
  * file). A symbolic link is never followed or removed; nothing else is

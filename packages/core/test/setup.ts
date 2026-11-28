@@ -13,7 +13,7 @@ import path from "node:path";
 // `node` in `/usr/bin` or `/opt/homebrew/bin`). Those are re-exposed through a
 // private shim directory of symlinks so dropping the directory cannot make
 // git-based tests fail or silently skip.
-const EXTERNAL_TOOLS = ["opengrep", "semgrep", "osv-scanner", "gitleaks"];
+const EXTERNAL_TOOLS = ["opengrep", "semgrep", "osv-scanner", "gitleaks", "trufflehog"];
 const REQUIRED_TOOLS = ["git", "node"];
 const EXECUTABLE_SUFFIXES = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
 

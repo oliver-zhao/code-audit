@@ -154,6 +154,7 @@ describe("doctor", () => {
       "semgrep",
       "osv-scanner",
       "gitleaks",
+      "trufflehog",
     ]);
   });
 });
@@ -2075,5 +2076,30 @@ describe("CLI --ci mode", () => {
     expect(result.stdout).toContain("::warning::");
     expect(result.stdout).toContain("expired on 2020-01-01");
     expect(result.stdout).toContain("### Warnings");
+  });
+});
+
+describe("scan --verify-secrets", () => {
+  it("is refused with --offline, --profile quick and --untrusted before anything is written", () => {
+    const root = path.join(temp, "verify-secrets");
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "a.txt"), "nothing\n");
+    for (const extra of [["--offline"], ["--profile", "quick"], ["--untrusted"]]) {
+      const result = run(["scan", root, "--verify-secrets", ...extra]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toMatch(/--verify-secrets cannot be combined/);
+      expect(result.stderr).not.toContain("NOTICE");
+    }
+    expect(fs.existsSync(path.join(root, ".audit"))).toBe(false);
+  });
+
+  it("says what verification does, and has no effect without the trufflehog engine", () => {
+    const root = path.join(temp, "verify-secrets-notice");
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "a.txt"), "nothing\n");
+    const result = run(["scan", root, "--verify-secrets", "--engines", "builtin", "--format", "json"]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toMatch(/NOTICE: --verify-secrets: TruffleHog will send every credential it finds/);
+    expect(`${result.stdout}\n${result.stderr}`).toContain("--verify-secrets has no effect");
   });
 });

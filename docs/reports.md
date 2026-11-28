@@ -208,6 +208,16 @@ lowered finding says so itself:
   `curl-auth-*`, `hashicorp-tf-password`, `kubernetes-secret-yaml`) are
   medium, so a documentation example falls below the default threshold
   through its path context while the same match in ordinary source counts.
+- **TruffleHog results** (`trufflehog-<detector>`, engine `trufflehog`):
+  medium confidence, `low` for a placeholder value. With `--verify-secrets`
+  each one carries `secretVerification`: `verified` (the provider accepted
+  the credential; confidence `high`, never lowered by path context, and a
+  "Secret verification" line in `report.md`, SARIF
+  `properties.secretVerification`, MCP `secret_verification`) or
+  `unverified` (checked, not confirmed; confidence unchanged). A TruffleHog
+  result for the same value as a built-in or Gitleaks finding in the same
+  file is merged into it (see
+  [security-model.md](security-model.md#trufflehog-engine-and---verify-secrets)).
 
 Paths are chosen by the audited repository, so the effect is counted in
 `run.json` (`pathContext: { test, docs, example, vendored, generated, lowered
@@ -283,9 +293,9 @@ commits after its boundary, so the history scan is then `partial` with a
 | Where | What |
 |---|---|
 | Finding field `history` | `{ commit, date, stillPresent, occurrences }`: the earliest commit (in `git rev-list --topo-order` order) that added the secret, its date (ISO 8601), whether the secret is still in the working tree, and how many history results were folded into the finding. Never the author or the commit message. Also in SARIF `properties.history` and as a "Git history" line under each finding in `report.md`. |
-| History-only findings | `provenance.engine: "gitleaks-history"`, the rule id `gitleaks-<rule>` of the working-tree scan and its severity and confidence; one per rule, file and secret. Their remediation: rotate the credential, because deleting the file or rewriting the history is not enough. |
+| History-only findings | `provenance.engine: "gitleaks-history"`, the rule id `gitleaks-<rule>` of the working-tree scan and its severity and confidence; one per rule, file and secret. With TruffleHog installed and selected, its results are merged by value (`provenance.engines` lists `gitleaks-history` and `trufflehog-history`); a secret only TruffleHog found is `provenance.engine: "trufflehog-history"`, rule `trufflehog-<detector>`, medium confidence. Their remediation: rotate the credential, because deleting the file or rewriting the history is not enough. |
 | A secret that is still there | Reported once, as the current finding, with `history.stillPresent: true` and a "rotate it" sentence added to its remediation: the working-tree Gitleaks result for the same rule and value, or else the current secret finding on the line where the value is now. |
-| `coverage.json` `history` | `status` (`ok`, `partial` when the commit or time limit was hit, `skipped` without gitleaks, `failed`), `range` (null for all refs), `detail`, `commits`, `maxCommits`, `results`, `findings` (history-only findings) and `annotated` (current findings that got a `history`). Also an engine `gitleaks-history` in `engines`, and `args.history` in `run.json`. |
+| `coverage.json` `history` | `status` (`ok`, `partial` when the commit or time limit was hit, `skipped` without gitleaks, `failed`), `range` (null for all refs), `detail`, `commits`, `maxCommits`, `results`, `findings` (history-only findings) and `annotated` (current findings that got a `history`). Also an engine `gitleaks-history` (and `trufflehog-history` when TruffleHog scanned the history) in `engines`, and `args.history` in `run.json`. |
 
 History findings count toward the exit code like any other finding. With
 `--since`, they are kept whatever file they are in: the range of `--history`

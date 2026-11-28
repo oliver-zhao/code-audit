@@ -106,6 +106,12 @@ import {
   prepareHistoryTarget,
   runGitleaks,
   runGitleaksHistory,
+  runTrufflehog,
+  mergeSecretsByValue,
+  verifySecretsRefusal,
+  isHistoryEngine,
+  TRUFFLEHOG_HISTORY_ENGINE,
+  type ValuedFinding,
   runOsvScanner,
   runSemgrep,
   selectSastTool,
@@ -129,7 +135,8 @@ export type EngineName =
   | "opengrep"
   | "semgrep"
   | "osv-scanner"
-  | "gitleaks";
+  | "gitleaks"
+  | "trufflehog";
 
 export const ALL_ENGINES: EngineName[] = [
   "builtin",
@@ -137,6 +144,7 @@ export const ALL_ENGINES: EngineName[] = [
   "semgrep",
   "osv-scanner",
   "gitleaks",
+  "trufflehog",
 ];
 
 export interface ScanOptions {
@@ -214,6 +222,15 @@ export interface ScanOptions {
   history?: boolean | string;
   /** Time limit of the history scan in milliseconds (testing). */
   historyTimeoutMs?: number;
+  /**
+   * Let TruffleHog verify the secrets it finds with their providers
+   * (`--verify-secrets`, CLI only). This sends the secrets over the network
+   * to third parties; refused with `offline`, `untrusted` and `mcp`.
+   * Without it TruffleHog runs with `--no-verification`.
+   */
+  verifySecrets?: boolean;
+  /** The scan was started over MCP: `verifySecrets` is refused. */
+  mcp?: boolean;
   /**
    * Findings and hotspots produced by a caller-specific check over the
    * inventory (the skill-package capability check). They are merged with the
@@ -522,6 +539,13 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const selected = resolveEngines(options);
   // `--untrusted`: nothing the audited repository contains may lower the result.
   const untrusted = options.untrusted === true;
+  // `--verify-secrets` sends secrets to third parties: never offline, never
+  // for an untrusted repository, never over MCP.
+  const verifySecrets = options.verifySecrets === true;
+  if (verifySecrets) {
+    const refusal = verifySecretsRefusal({ offline, untrusted, mcp: options.mcp === true });
+    if (refusal) throw new Error(refusal);
+  }
   // An ignore file named explicitly (`--ignore-file`) by whoever runs the scan
   // still applies under `--untrusted` when it lies OUTSIDE the audited
   // repository (a CI maintainer's file, e.g. taken from the base commit of a
@@ -684,12 +708,16 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // History scan: the repository and the refs are checked first, so that a
     // wrong range fails before the scan does any work. Without gitleaks the
     // history scan is skipped (recorded in coverage), not an error.
-    let historyPlan: { info: ToolInfo; target: HistoryTarget } | undefined;
+    // Gitleaks scans the history whenever it is installed; TruffleHog too
+    // when it is installed and selected (both run on the same copy).
+    let historyPlan: { info?: ToolInfo; trufflehog?: ToolInfo; target: HistoryTarget } | undefined;
     if (historyOption) {
       const info = await findTool("gitleaks", { pathEnv });
-      if (info) {
+      const trufflehog = selected.has("trufflehog") ? await findTool("trufflehog", { pathEnv }) : undefined;
+      if (info || trufflehog) {
         historyPlan = {
-          info,
+          ...(info ? { info } : {}),
+          ...(trufflehog ? { trufflehog } : {}),
           target: await prepareHistoryTarget(validated.root, historyOption.range, { pathEnv }),
         };
       }
@@ -834,11 +862,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const warnings = [...inv.warnings, ...ruleScan.warnings, ...secretScan.warnings];
     for (const warning of outputWarnings) warnings.push(warning);
     // Temporary entries that killed Gitleaks / history runs left behind.
-    if (historyOption || selected.has("gitleaks")) {
+    if (historyOption || selected.has("gitleaks") || selected.has("trufflehog")) {
       const swept = sweepStaleTempEntries();
       if (swept > 0) {
         warnings.push(
-          `removed ${swept} stale temporary entr${swept === 1 ? "y" : "ies"} of earlier code-audit runs (code-audit-history-* / code-audit-gitleaks-*) from the system temporary directory`,
+          `removed ${swept} stale temporary entr${swept === 1 ? "y" : "ies"} of earlier code-audit runs (code-audit-history-* / code-audit-gitleaks-* / code-audit-trufflehog-*) from the system temporary directory`,
         );
       }
     }
@@ -906,6 +934,17 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         detail: "not selected by --engines",
       });
     }
+    if (!selected.has("trufflehog")) {
+      engines.push({
+        name: "trufflehog",
+        enabled: false,
+        status: "disabled",
+        detail: "not selected by --engines",
+      });
+    }
+    if (verifySecrets && !selected.has("trufflehog")) {
+      warnings.push("--verify-secrets has no effect: the trufflehog engine is not selected");
+    }
 
     // ---- External engines (Opengrep/Semgrep, OSV-Scanner, Gitleaks) ----
     // The three tools are independent, so they run concurrently. Each returns a
@@ -918,6 +957,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       tool?: ExternalToolRecord;
       /** Gitleaks: SHA-256 of the secret of each finding (memory only). */
       secretHashes?: Map<Finding, string>;
+      /** TruffleHog: the secret of each finding (memory only). */
+      secretValues?: Map<Finding, string>;
     }
 
     const runSastEngine = async (): Promise<EngineOutcome> => {
@@ -1049,10 +1090,66 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       };
     };
 
+    const runTrufflehogEngine = async (): Promise<EngineOutcome> => {
+      const info = await findTool("trufflehog", { pathEnv });
+      if (!info) {
+        return {
+          engine: { name: "trufflehog", enabled: false, status: "missing", detail: "not found on PATH" },
+          findings: [],
+          warnings: [
+            "external tool not found: trufflehog (skipped)",
+            ...(verifySecrets ? ["--verify-secrets: trufflehog is not installed; no secret was verified"] : []),
+          ],
+          reportedFiles: [],
+        };
+      }
+      const version = info.version ?? "unknown";
+      const tool: ExternalToolRecord = {
+        name: "trufflehog",
+        path: info.path,
+        ...(info.version ? { version: info.version } : {}),
+      };
+      const startedAt = Date.now();
+      const result = await runTrufflehog({
+        root: validated.root,
+        toolPath: info.path,
+        version: info.version,
+        verify: verifySecrets,
+        untrusted,
+      });
+      const durationMs = Date.now() - startedAt;
+      const base = { name: "trufflehog", enabled: true, durationMs };
+      if (result.status === "timeout" || result.status === "failed") {
+        return {
+          engine: { ...base, status: result.status, detail: result.detail },
+          findings: [],
+          warnings: result.warnings,
+          reportedFiles: [],
+          tool,
+        };
+      }
+      const verification = verifySecrets ? "live verification on" : "no verification";
+      const ignoreTags = result.ignoreTagsOff ? "trufflehog:ignore comments not honoured" : "trufflehog:ignore comments honoured";
+      return {
+        engine: {
+          ...base,
+          status: result.status,
+          detail: `${result.findings.length} results, version ${version}, ${verification}, ${ignoreTags}${result.detail ? `; ${result.detail}` : ""} (${durationMs} ms)`,
+        },
+        findings: result.findings,
+        warnings: result.warnings,
+        reportedFiles: [],
+        tool,
+        secretHashes: result.secretHashes,
+        secretValues: result.secretValues,
+      };
+    };
+
     const externalTasks: Array<() => Promise<EngineOutcome>> = [];
     if (selected.has("opengrep") || selected.has("semgrep")) externalTasks.push(runSastEngine);
     if (selected.has("osv-scanner")) externalTasks.push(runOsvEngine);
     if (selected.has("gitleaks")) externalTasks.push(runGitleaksEngine);
+    if (selected.has("trufflehog")) externalTasks.push(runTrufflehogEngine);
     // The history scan runs alongside the other external engines.
     const historyStarted = Date.now();
     const historyPromise: Promise<HistoryScanResult> | undefined = historyPlan
@@ -1062,8 +1159,10 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           return runGitleaksHistory({
             root: validated.root,
             target: historyPlan.target,
-            toolPath: historyPlan.info.path,
-            version: historyPlan.info.version,
+            ...(historyPlan.info ? { toolPath: historyPlan.info.path, version: historyPlan.info.version } : {}),
+            ...(historyPlan.trufflehog
+              ? { trufflehog: { toolPath: historyPlan.trufflehog.path, version: historyPlan.trufflehog.version } }
+              : {}),
             range: historyOption?.range ?? null,
             untrusted,
             maxCommits: limit.value,
@@ -1076,11 +1175,40 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // Current Gitleaks results by rule, file and secret (hash, in memory),
     // so that a secret of the history that is still there is reported once.
     const currentSecretIndex = new Map<string, number[]>();
+    // Current secrets by file and value (hash, in memory), for history
+    // results of another tool or rule: Gitleaks ("ext") and TruffleHog ("th").
+    const currentValueIndex = new Map<string, Array<{ list: "ext" | "th"; index: number }>>();
+    const indexValue = (file: string, hash: string, entry: { list: "ext" | "th"; index: number }): void => {
+      const key = `${file}\0${hash}`;
+      const list = currentValueIndex.get(key) ?? [];
+      list.push(entry);
+      currentValueIndex.set(key, list);
+    };
+    // TruffleHog results, kept apart: they are merged with the other secret
+    // engines by value, never by line (below).
+    const trufflehogSecrets: ValuedFinding[] = [];
     for (const outcome of outcomes) {
       engines.push(outcome.engine);
       for (const warning of outcome.warnings) warnings.push(warning);
       if (outcome.tool) externalTools.push(outcome.tool);
-      if (outcome.engine.status !== "ok") continue;
+      if (outcome.engine.status !== "ok" && outcome.engine.status !== "partial") continue;
+      if (outcome.engine.name === "trufflehog") {
+        for (const finding of outcome.findings) {
+          const hash = outcome.secretHashes?.get(finding);
+          const value = outcome.secretValues?.get(finding);
+          if (hash !== undefined && value !== undefined) {
+            const key = secretValueKey(finding.ruleId, finding.file, finding.startLine);
+            secretValueHashes.set(key, hash);
+            secretValues.set(key, value);
+            indexValue(finding.file, hash, { list: "th", index: trufflehogSecrets.length });
+          }
+          trufflehogSecrets.push({
+            finding: redactExternalEvidence(finding, ruleScan),
+            ...(value !== undefined ? { value } : {}),
+          });
+        }
+        continue;
+      }
       if (outcome.engine.name === "osv-scanner") {
         for (const finding of outcome.findings) externalSca.push(finding);
         osvReportedFiles = outcome.reportedFiles;
@@ -1093,6 +1221,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
             const list = currentSecretIndex.get(key) ?? [];
             list.push(externalSastSecrets.length);
             currentSecretIndex.set(key, list);
+            indexValue(finding.file, hash, { list: "ext", index: externalSastSecrets.length });
           }
           externalSastSecrets.push(redactExternalEvidence(finding, ruleScan));
         }
@@ -1155,10 +1284,13 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const unmatchedHistory: HistoryCandidate[] = [];
     let historyCoverage: CoverageReport["history"];
     if (historyOption && !historyPromise) {
+      const missing = selected.has("trufflehog")
+        ? "gitleaks and trufflehog not found on PATH"
+        : "gitleaks not found on PATH";
       historyCoverage = {
         status: "skipped",
         range: historyOption.range,
-        detail: "gitleaks not found on PATH",
+        detail: missing,
         commits: 0,
         maxCommits: 0,
         results: 0,
@@ -1169,9 +1301,13 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         name: HISTORY_ENGINE,
         enabled: false,
         status: "skipped",
-        detail: "gitleaks not found on PATH",
+        detail: missing,
       });
-      warnings.push("external tool not found: gitleaks (history scan skipped)");
+      warnings.push(
+        selected.has("trufflehog")
+          ? "external tools not found: gitleaks, trufflehog (history scan skipped)"
+          : "external tool not found: gitleaks (history scan skipped)",
+      );
     } else if (historyOption && historyPromise) {
       const history = await historyPromise;
       const durationMs = Date.now() - historyStarted;
@@ -1183,6 +1319,27 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
             const current = externalSastSecrets[index];
             if (!current) continue;
             externalSastSecrets[index] = withHistoryNote(current, candidate.history);
+          }
+          annotated += 1;
+          continue;
+        }
+        // The same value in the same file, reported today by the other tool
+        // (or another rule): that finding gets the history.
+        const sameValue = candidate.valueKey ? currentValueIndex.get(candidate.valueKey) : undefined;
+        if (sameValue && sameValue.length > 0) {
+          for (const entry of sameValue) {
+            if (entry.list === "ext") {
+              const current = externalSastSecrets[entry.index];
+              if (current) externalSastSecrets[entry.index] = withHistoryNote(current, candidate.history);
+            } else {
+              const current = trufflehogSecrets[entry.index];
+              if (current) {
+                trufflehogSecrets[entry.index] = {
+                  ...current,
+                  finding: withHistoryNote(current.finding, candidate.history),
+                };
+              }
+            }
           }
           annotated += 1;
           continue;
@@ -1203,18 +1360,43 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         findings: unmatchedHistory.length,
         annotated,
       };
-      engines.push({
-        name: HISTORY_ENGINE,
-        enabled: true,
-        status: history.status,
-        detail: singleLineText(history.detail, 500),
-        durationMs,
-      });
-      if (historyPlan && !externalTools.some((entry) => entry.name === "gitleaks")) {
+      // One coverage entry per tool; with one tool it carries the overall
+      // status and detail.
+      const toolParts = history.tools ?? [];
+      const both = Boolean(historyPlan?.info && historyPlan?.trufflehog);
+      const partOf = (name: "gitleaks" | "trufflehog") => toolParts.find((part) => part.name === name);
+      if (!historyPlan || historyPlan.info) {
+        const part = both ? partOf("gitleaks") : undefined;
+        engines.push({
+          name: HISTORY_ENGINE,
+          enabled: true,
+          status: part ? part.status : history.status,
+          detail: singleLineText(part ? part.detail : history.detail, 500),
+          durationMs,
+        });
+      }
+      if (historyPlan?.trufflehog) {
+        const part = both ? partOf("trufflehog") : undefined;
+        engines.push({
+          name: TRUFFLEHOG_HISTORY_ENGINE,
+          enabled: true,
+          status: part ? part.status : history.status,
+          detail: singleLineText(part ? part.detail : history.detail, 500),
+          durationMs,
+        });
+      }
+      if (historyPlan?.info && !externalTools.some((entry) => entry.name === "gitleaks")) {
         externalTools.push({
           name: "gitleaks",
           path: historyPlan.info.path,
           ...(historyPlan.info.version ? { version: historyPlan.info.version } : {}),
+        });
+      }
+      if (historyPlan?.trufflehog && !externalTools.some((entry) => entry.name === "trufflehog")) {
+        externalTools.push({
+          name: "trufflehog",
+          path: historyPlan.trufflehog.path,
+          ...(historyPlan.trufflehog.version ? { version: historyPlan.trufflehog.version } : {}),
         });
       }
     }
@@ -1308,11 +1490,28 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     };
 
     const mergedSca = mergeScaFindings(scaResult.findings, externalSca).map(withDevScope);
-    let mergedSastSecrets = crossEngineDedupe([
-      ...ruleFindings,
-      ...secretScan.findings.map(withPlaceholderPolicy),
-      ...externalSastSecrets.map(withPlaceholderPolicy),
-    ]);
+    // TruffleHog: merged into the built-in and Gitleaks secrets by value
+    // first; what is left is reported on its own, after the line-based
+    // cross-engine merge (a different value on the same line is a different
+    // secret).
+    // Built-in rule findings about a hard-coded credential have no value: a
+    // TruffleHog result on their lines merges into them.
+    const ruleCount = ruleFindings.length;
+    const byValue = mergeSecretsByValue(
+      [...ruleFindings, ...secretScan.findings, ...externalSastSecrets],
+      (finding) =>
+        finding.category === "secrets"
+          ? secretValues.get(secretValueKey(finding.ruleId, finding.file, finding.startLine))
+          : undefined,
+      trufflehogSecrets,
+    );
+    let mergedSastSecrets = [
+      ...crossEngineDedupe([
+        ...byValue.findings.slice(0, ruleCount),
+        ...byValue.findings.slice(ruleCount).map(withPlaceholderPolicy),
+      ]),
+      ...byValue.unmatched.map((entry) => withPlaceholderPolicy(entry.finding)),
+    ];
     // Imported results among themselves now; into the code-audit findings
     // after the ignore file is applied (below), with the rule of
     // `import --into`: a suppressed finding takes in only a result that
@@ -1503,7 +1702,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       const beforeHotspots = hotspots.length;
       // History results have their own scope: the range of `--history`.
       findings = findings.filter(
-        (finding) => finding.provenance.engine === HISTORY_ENGINE || inScope(finding.file),
+        (finding) => isHistoryEngine(finding.provenance.engine) || inScope(finding.file),
       );
       hotspots = hotspots.filter((hotspot) => inScope(hotspot.file));
       outOfScope =
@@ -1598,7 +1797,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       // The history scan reads the project's Gitleaks files too (not with
       // --untrusted).
       const historyReads =
-        historyPlan !== undefined && !untrusted && control.engines.includes("gitleaks");
+        historyPlan?.info !== undefined && !untrusted && control.engines.includes("gitleaks");
       if (!control.engines.some((engine) => selected.has(engine)) && !historyReads) continue;
       const present = control.files.filter((name) => fs.existsSync(path.join(validated.root, name)));
       if (present.length > 0) {
@@ -1704,6 +1903,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         includePlaceholders,
         untrusted,
         history: historyOption ? (historyOption.range ?? true) : false,
+        ...(verifySecrets ? { verifySecrets: true } : {}),
         // `--untrusted` with an operator's ignore file outside the repository.
         ...(operatorIgnoreFile && explicitIgnoreFile
           ? { operatorIgnoreFile: path.resolve(explicitIgnoreFile) }

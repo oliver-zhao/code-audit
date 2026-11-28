@@ -47,7 +47,7 @@ inputs:
     required: false
     default: ""
   engines:
-    description: Comma-separated engines (builtin, opengrep, semgrep, osv-scanner, gitleaks). External engines must be installed on the runner.
+    description: Comma-separated engines (builtin, opengrep, semgrep, osv-scanner, gitleaks, trufflehog). External engines must be installed on the runner.
     required: false
     default: builtin
   offline:

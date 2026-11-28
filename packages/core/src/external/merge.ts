@@ -68,6 +68,25 @@ function mergePair(first: Finding, second: Finding): Finding {
   return bothPlaceholder ? lowerConfidence(merged, ADJUSTMENT_PLACEHOLDER, "low") : merged;
 }
 
+/** The stronger of two secret verification states (verified > unverified > none). */
+function strongestVerification(
+  a: Finding["secretVerification"],
+  b: Finding["secretVerification"],
+): Finding["secretVerification"] {
+  if (a === "verified" || b === "verified") return "verified";
+  if (a === "unverified" || b === "unverified") return "unverified";
+  return undefined;
+}
+
+/**
+ * Merge two findings about the same thing (the same secret value, found by
+ * two engines), as `crossEngineDedupe` merges a pair: highest severity and
+ * confidence, every engine and rule listed, the strongest verification state.
+ */
+export function mergeFindingPair(first: Finding, second: Finding): Finding {
+  return mergePair(first, second);
+}
+
 /** Rule ids listed in `provenance.rules` of a merged finding at most. */
 const MAX_MERGED_RULES = 100;
 
@@ -100,12 +119,16 @@ function mergePairUnadjusted(a: Finding, b: Finding): Finding {
   // result carried it.
   const history = a.history ?? b.history;
   const tags = [...new Set([...(a.tags ?? []), ...(b.tags ?? [])])].sort();
+  // Live verification of a secret (`--verify-secrets`): the strongest state
+  // either engine reached. A verified credential is high confidence.
+  const secretVerification = strongestVerification(a.secretVerification, b.secretVerification);
   return {
     ...primary,
     ...(history ? { history } : {}),
     ...(tags.length > 0 ? { tags } : {}),
+    ...(secretVerification ? { secretVerification } : {}),
     severity: bySeverity.severity,
-    confidence: higherConfidence(a, b).confidence,
+    confidence: secretVerification === "verified" ? "high" : higherConfidence(a, b).confidence,
     provenance: {
       ...primary.provenance,
       engines,

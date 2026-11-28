@@ -142,7 +142,7 @@ Starts a scan in the background and returns immediately.
 | `failOn` | `info` \| `low` \| `medium` \| `high` \| `critical` | `high` | Severity threshold recorded in the run (`--fail-on`). |
 | `minConfidence` | `low` \| `medium` \| `high` | `medium` | Confidence threshold of the headline (`--min-confidence`). |
 | `formats` | list of `md`, `json`, `sarif` | all three | Report files to write (`--format`). |
-| `engines` | list of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks` | builtin + installed tools | Engines to run (`--engines`). |
+| `engines` | list of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks`, `trufflehog` | builtin + installed tools | Engines to run (`--engines`). TruffleHog always runs with `--no-verification` over MCP: `--verify-secrets` has no MCP equivalent. |
 | `lang` | `en` \| `zh` | `en` | Report language (`--lang`). |
 | `baseline` | string | `<root>/.code-audit-baseline.json` if present | Baseline file; must resolve inside the root (`--baseline`). |
 | `noBaseline` | boolean | false | Use no baseline (`--no-baseline`). |
@@ -157,7 +157,7 @@ Starts a scan in the background and returns immediately.
 | `since` | string | none | Only findings in files changed since this git ref (`--since`). |
 | `diffLines` | boolean | false | With `since`: only findings on lines added or changed since the ref (`--diff-lines`); dependency and secret findings are kept per file. Refused (`INVALID_ARGUMENT`) without `since`. |
 | `latestLink` | boolean | false | Also copy the reports to `<root>/.audit/latest/` (`--latest-link`). |
-| `history` | boolean \| string | none | Also scan the git history for secrets with Gitleaks (`--history[=<range>]`): `true` for every commit reachable from any ref, or a range `<ref>`, `<ref>..<ref>`, `<ref>...<ref>` (refs of `[A-Za-z0-9._/-]`, not starting with `-`; anything else is refused before the run starts). Skipped, not an error, when gitleaks is not installed. A shallow clone gives a `partial` history scan: fetch the full history first (`fetch-depth: 0` in GitHub Actions). See [security-model.md](security-model.md#git-history-scan---history). |
+| `history` | boolean \| string | none | Also scan the git history for secrets with Gitleaks, and TruffleHog when installed and selected (`--history[=<range>]`): `true` for every commit reachable from any ref, or a range `<ref>`, `<ref>..<ref>`, `<ref>...<ref>` (refs of `[A-Za-z0-9._/-]`, not starting with `-`; anything else is refused before the run starts). Skipped, not an error, when gitleaks is not installed. A shallow clone gives a `partial` history scan: fetch the full history first (`fetch-depth: 0` in GitHub Actions). See [security-model.md](security-model.md#git-history-scan---history). |
 | `strict_evidence` | boolean | false | Every `audit_verdict` of this run requires structured evidence (see [`audit_verdict`](#audit_verdict)). Stored in the run's `verdicts.json`; a later call cannot turn it off. No CLI flag. |
 | `import` | list of strings | none | SARIF 2.1.0 files of other scanners whose results are imported into the run (`--import`; at most 20). Every path must resolve inside the audit root, symbolic links followed (`PATH_OUTSIDE_ROOT` otherwise); a missing or oversized file is refused before the run starts (`SARIF_NOT_FOUND`, `SARIF_TOO_LARGE`), a file that is not SARIF makes the run fail with its code. There is no separate import tool. See [sarif-import.md](sarif-import.md). |
 

@@ -293,6 +293,7 @@ the audited repository, is reported, and can be switched off:
 | `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `osv-scanner.toml` | The external engine that reads the file may report less (the `--history` scan passes the root's `.gitleaks.toml` and `.gitleaksignore` to Gitleaks too, but not with `--untrusted`) | A run warning naming the file (when that engine is selected, or `--history` reads it) | `--engines builtin`, or scan a copy without the file; for `--history`: `--untrusted` |
 | Suppressions in an imported SARIF file (`scan --import`, `code-audit import`, `import` of `audit_start`; over MCP the file must be inside the audited root) | That imported result is listed as suppressed (`suppression.source: "sarif"`); it never suppresses a finding of another engine, because suppressed imported results take no part in the cross-engine dedupe | A run warning per file with the count; "Suppressed findings" section; `suppressed.imported` in the summary | `--untrusted` (imported as active, `provenance.sarifSuppressed: true`) |
 | `gitleaks:allow` comments in committed content | Gitleaks skips that line | — | `--untrusted` for the `--history` scan (`--ignore-gitleaks-allow`); the working-tree Gitleaks scan honours them |
+| `trufflehog:ignore` comments in committed content | TruffleHog skips that line | The `trufflehog` engine detail in `coverage.json` says whether they were honoured | `--untrusted` (`--no-ignore-tag`, working tree and `--history`) when the installed TruffleHog has the flag; with an older TruffleHog the engine is `partial` and the run warns |
 
 One switch turns all of it off:
 
@@ -530,6 +531,92 @@ Documented limits:
   is allowlisted there). It is never false for a value still in the file.
 - Commit dates come from the commits and can be forged; the order of
   `rev-list --topo-order` decides first.
+
+## TruffleHog engine and `--verify-secrets`
+
+TruffleHog (AGPL-3.0) is an optional secrets engine (`--engines ...,trufflehog`;
+selected by default when the user has installed `trufflehog`). code-audit
+never downloads, bundles or links it, and contains none of its code, detector
+list or patterns: it starts the user's executable as a separate process with
+an argument array (no shell), a minimal environment, a time limit, an output
+cap and process-tree cleanup, like the other external engines.
+
+Working tree:
+
+```text
+trufflehog filesystem <root> --json --no-update --no-verification [--no-ignore-tag]
+```
+
+- `--no-verification` is always passed unless `scan --verify-secrets` (CLI
+  only) is given. `--no-update` stops the self-update check. With
+  `--untrusted`, `--no-ignore-tag` is added when `trufflehog --help` lists it
+  (older versions stop at an unknown flag), so `trufflehog:ignore` comments
+  of the audited repository do not hide a secret; without it the engine is
+  `partial` and the run warns.
+- TruffleHog reads no configuration file from the scanned directory
+  (`--config`, `--include-paths` and `--exclude-paths` are only read when
+  passed, and code-audit passes none), so no TruffleHog file is added to the
+  tool-configuration hashes of `verify-fix`; its only repository-controlled
+  mechanism is the inline `trufflehog:ignore` comment, which `verify-fix`
+  never accepts as a fix (it re-runs TruffleHog with `--no-ignore-tag` where
+  supported and reports `suppressed-not-fixed` when such a comment is all
+  that changed).
+- The JSON output is read from the pipe only; code-audit writes none of it
+  to disk. TruffleHog's own temporary files go to a private
+  `code-audit-trufflehog-*` directory (mode 0700, set as its `TMPDIR`) that
+  is removed when it exits and swept by a later run if code-audit was
+  killed. Neither stdout nor stderr is ever quoted in a warning, error or
+  report: both can carry secrets.
+- Each output line is parsed on its own (a broken line is counted, never
+  quoted), at most 10,000 results and 64 MiB of output are read, line numbers
+  go through the same positive-integer check as the other engines, and a
+  path outside the audit root is dropped. The secret (`Raw`, else `RawV2`)
+  is used in memory only: to hash it (SHA-256, as for Gitleaks), to find its
+  line in the file, to mask it in the evidence, and for the placeholder
+  check. `VerificationError`, `ExtraData`, `Redacted` and `SecretParts` are
+  never used. A result TruffleHog found through a decoder (base64, UTF-16,
+  escapes) has the fixed evidence `[redacted secret]`.
+- Results are merged with the built-in detectors and Gitleaks **by secret
+  value**, not by line: the same value in the same file (by hash, or one
+  value containing the other) is one finding listing every engine; a
+  different value on the same line stays a separate finding. Only when the
+  other finding's value is unknown (a private-key block, a built-in rule
+  about a hard-coded credential) do overlapping lines decide.
+
+`--verify-secrets` sends every credential TruffleHog finds to the service it
+belongs to (and, for some detectors, to TruffleHog's own endpoints). It is
+off by default and refused (exit code 2, before anything is written) with
+`--offline` or `--profile quick`, with `--untrusted` (a hostile repository
+could plant credentials whose verification reaches hosts it chooses), and
+over MCP in any form (the MCP server always scans with
+`--no-verification`). The CLI prints a notice every time it is used. Proxy
+variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) are forwarded to
+TruffleHog only in this mode. A result TruffleHog verified is marked
+`secretVerification: "verified"`, gets confidence `high` and is not lowered
+by path context; one it checked without confirming is marked `unverified`
+and keeps its confidence; neither changes whether it counts. A merged finding
+keeps the strongest state. The history scan never verifies.
+
+`--history` with TruffleHog: when `trufflehog` is installed and selected it
+scans the same isolated mirror as Gitleaks, at the same time:
+
+```text
+trufflehog git file://<mirror> --json --no-update --no-verification [--branch=<commit>] [--since-commit=<commit>] --max-depth=<max commits> [--no-ignore-tag]
+```
+
+It runs with the same hardened git environment (no user or system git
+configuration, no hooks, fsmonitor, pager, external diff or lazy fetch,
+every transport refused) except that the file transport is allowed, because
+TruffleHog clones the local mirror it is given; that clone goes to a private
+directory inside the history scan's temporary directory, removed with it.
+`--trust-local-git-config` is never passed. A symmetric range
+(`<ref>...<ref>`) cannot be expressed in TruffleHog's options: TruffleHog is
+skipped for it (warning) and Gitleaks scans it alone. Results of both tools
+are deduplicated by value (file and secret hash); a merged history finding
+lists `gitleaks-history` and `trufflehog-history`, and keeps the earliest
+commit either tool saw. Without gitleaks, TruffleHog alone scans the history
+(engine `trufflehog-history`). When one tool fails, the history scan is
+`partial` with the other's results.
 
 ## Run directories are not trusted
 

@@ -75,7 +75,8 @@ import { scanSecrets } from "./secrets.js";
 import { redactText, splitLines } from "./redact.js";
 import { findTool } from "./external/discover.js";
 import { runGitleaks, secretHash } from "./external/gitleaks.js";
-import { HISTORY_ENGINE } from "./external/gitleaksHistory.js";
+import { isHistoryEngine } from "./external/gitleaksHistory.js";
+import { runTrufflehog } from "./external/trufflehog.js";
 import { defaultOpengrepRulesDir } from "./external/opengrepRules.js";
 import { runSemgrep } from "./external/semgrep.js";
 
@@ -1007,6 +1008,47 @@ async function checkGitleaks(context: Context, finding: Finding, file: FileState
   return outcome;
 }
 
+/**
+ * A TruffleHog finding: TruffleHog runs again over the project, never with
+ * verification, and with `--no-ignore-tag` where it is supported, so that a
+ * `trufflehog:ignore` comment does not pass for a fix.
+ */
+async function checkTrufflehog(context: Context, finding: Finding, file: FileState): Promise<Decision> {
+  const info = await findTool("trufflehog", { pathEnv: context.options.pathEnv });
+  if (!info) return decision("engine-unavailable", "trufflehog is not installed (not found on PATH)");
+  const result = await runTrufflehog({
+    root: context.root,
+    toolPath: info.path,
+    version: info.version,
+    verify: false,
+    untrusted: true,
+    timeoutMs: context.options.timeoutMs,
+  });
+  if (result.status === "timeout" || result.status === "failed") {
+    return decision("engine-failed", `trufflehog ${result.status === "timeout" ? "timed out" : result.detail}`);
+  }
+  const all = findingsToChecks(result.findings.filter((candidate) => candidate.ruleId === finding.ruleId));
+  // A TruffleHog result is often merged (by value) into another engine's
+  // finding and reported under that finding's fingerprint: a hit on the
+  // lines of another reported secret finding is not new.
+  const reportedSecrets = context.run.findings.filter(
+    (candidate) => candidate.category === "secrets" && candidate.fingerprint !== finding.fingerprint,
+  );
+  const coveredElsewhere = (hit: CheckHit): boolean =>
+    reportedSecrets.some(
+      (candidate) => candidate.file === hit.file && hit.startLine >= candidate.startLine && hit.startLine <= candidate.endLine,
+    );
+  const fresh = newHits(context, finding, all.filter((hit) => !coveredElsewhere(hit)));
+  if (file.kind !== "ok") return secretOutcome(context, finding, decision(file.kind, file.detail), fresh, file);
+  const region = nearbyRegion(context, finding, file.text);
+  const plain = decideInFile(context, finding, all.filter((hit) => hit.file === finding.file), region);
+  const outcome = secretOutcome(context, finding, plain, fresh, file);
+  if (outcome.result === "not_detected" && /trufflehog:ignore/i.test(file.text)) {
+    return decision("suppressed-not-fixed", `${printable(finding.file, 200)} holds a trufflehog:ignore comment; a suppression is not a fix`);
+  }
+  return outcome;
+}
+
 /** The raw rule with this id from the Opengrep rules directory, or undefined. */
 function opengrepRule(rulesDir: string, ruleId: string): unknown {
   const walk = (dir: string): string[] => {
@@ -1288,7 +1330,7 @@ function runProblem(context: Context): Decision | undefined {
 
 async function checkFinding(context: Context, finding: Finding): Promise<{ outcome: Decision; fileSha256?: string }> {
   const engine = finding.provenance.engine;
-  if (engine === HISTORY_ENGINE) {
+  if (isHistoryEngine(engine)) {
     return {
       outcome: decision(
         "history-finding",
@@ -1296,7 +1338,7 @@ async function checkFinding(context: Context, finding: Finding): Promise<{ outco
       ),
     };
   }
-  const known = new Set(["builtin-rules", "builtin-secrets", "gitleaks", "opengrep", "semgrep", "osv", "osv-scanner"]);
+  const known = new Set(["builtin-rules", "builtin-secrets", "gitleaks", "trufflehog", "opengrep", "semgrep", "osv", "osv-scanner"]);
   const agentRule = engine === "agent" && context.ruleSet?.rules.some((rule) => rule.id === finding.ruleId) === true;
   if (!known.has(engine) && !agentRule) {
     return { outcome: decision("no-engine", `no engine to re-run for a finding of ${printable(engine, 60)}`) };
@@ -1310,6 +1352,9 @@ async function checkFinding(context: Context, finding: Finding): Promise<{ outco
       break;
     case "gitleaks":
       outcome = await checkGitleaks(context, finding, file);
+      break;
+    case "trufflehog":
+      outcome = await checkTrufflehog(context, finding, file);
       break;
     case "opengrep":
     case "semgrep":

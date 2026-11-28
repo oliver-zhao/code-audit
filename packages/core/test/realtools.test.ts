@@ -9,6 +9,8 @@ import {
   runGitleaks,
   runOsvScanner,
   runTool,
+  runTrufflehog,
+  TRUFFLEHOG_HISTORY_ENGINE,
 } from "../src/external/index.js";
 import { scanProject } from "../src/scan.js";
 import { verifyFix } from "../src/fixVerify.js";
@@ -45,6 +47,7 @@ const pathEnv = [toolsBin, process.env.PATH ?? ""].join(path.delimiter);
 const opengrep = findExecutable("opengrep", pathEnv);
 const osvScanner = findExecutable("osv-scanner", pathEnv);
 const gitleaks = findExecutable("gitleaks", pathEnv);
+const trufflehog = findExecutable("trufflehog", pathEnv);
 const hasAll = Boolean(opengrep && osvScanner && gitleaks);
 
 interface RawOpengrep {
@@ -466,4 +469,49 @@ describe.skipIf(!opengrep)("real opengrep: verify-fix", () => {
     fs.writeFileSync(path.join(root, "lib", "other.py"), "def run(x):\n    return eval(x)\n");
     expect((await verifyFix(result.runId, finding.id, { root, pathEnv })).checks[0]).toMatchObject({ result: "still_vulnerable", reason: "moved-or-new" });
   }, 120_000);
+});
+
+// TruffleHog (AGPL-3.0) is never shipped or downloaded by code-audit: these
+// tests run only where an operator installed it (k29 `.tools/bin`).
+describe.skipIf(!trufflehog)("real trufflehog", () => {
+  // Synthetic GitHub-style token, built at run time; never verified (the
+  // engine runs with --no-verification).
+  const token = ["ghp", "_", "Zq8Lk2Mv9Xw3Pn7Rt4Bc6Hd1Fs5Gj0Ky2Ue"].join("");
+
+  it("finds a synthetic token with --no-verification, merges it with the built-in finding and never writes it", async () => {
+    const root = path.join(temp, "trufflehog-fs");
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "client.js"), `const token = "${token}";\n`);
+    const direct = await runTrufflehog({ root: fs.realpathSync(root), toolPath: trufflehog as string, untrusted: true });
+    expect(["ok", "partial"]).toContain(direct.status);
+    expect(direct.findings.length).toBeGreaterThan(0);
+    expect(direct.findings.every((finding) => finding.secretVerification === undefined)).toBe(true);
+    const result = await scanProject({ root, offline: true, engines: ["builtin", "trufflehog"], pathEnv });
+    const engine = result.coverage.engines.find((entry) => entry.name === "trufflehog");
+    expect(["ok", "partial"]).toContain(engine?.status);
+    const merged = result.findings.filter((finding) => finding.file === "client.js" && finding.category === "secrets");
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.provenance.engines).toEqual(expect.arrayContaining(["builtin-secrets", "trufflehog"]));
+    const outputs = fs.readdirSync(result.runDir).map((name) => fs.readFileSync(path.join(result.runDir, name), "utf8")).join("\n");
+    expect(outputs).not.toContain(token);
+  }, 180_000);
+
+  it("scans the git history in the isolated copy (with gitleaks when installed) and reports a deleted token once", async () => {
+    const repo = newHistoryRepo(temp, "trufflehog-history");
+    write(repo, "config/client.js", `const token = "${token}";\n`);
+    commitAll(repo, "add");
+    fs.rmSync(path.join(repo, "config/client.js"));
+    write(repo, "README.md", "clean\n");
+    commitAll(repo, "remove");
+    const result = await scanProject({ root: repo, offline: true, engines: ["builtin", "trufflehog"], history: true, pathEnv });
+    const engine = result.coverage.engines.find((entry) => entry.name === TRUFFLEHOG_HISTORY_ENGINE);
+    expect(["ok", "partial"]).toContain(engine?.status);
+    const history = result.findings.filter((finding) => finding.file === "config/client.js");
+    expect(history).toHaveLength(1);
+    const engines = [history[0]?.provenance.engine, ...(history[0]?.provenance.engines ?? [])];
+    expect(engines).toContain(TRUFFLEHOG_HISTORY_ENGINE);
+    expect(history[0]?.history?.stillPresent).toBe(false);
+    const outputs = fs.readdirSync(result.runDir).map((name) => fs.readFileSync(path.join(result.runDir, name), "utf8")).join("\n");
+    expect(outputs).not.toContain(token);
+  }, 300_000);
 });
