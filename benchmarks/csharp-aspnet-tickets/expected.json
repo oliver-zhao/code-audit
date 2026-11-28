@@ -1,0 +1,295 @@
+{
+  "project": "csharp-aspnet-tickets",
+  "language": "csharp",
+  "framework": "ASP.NET Core",
+  "description": "Ticket desk API and views: search, attachments, exports, legacy bridge.",
+  "findings": [
+    {
+      "file": "appsettings.json",
+      "line": 7,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "SQL Server password in appsettings.json",
+      "snippet": "\"Tickets\": \"Server=sql.internal;Database=Tickets;User Id=tickets;Password=Tick3t"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 34,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "query string concatenated into SQL",
+      "snippet": "var cmd = new SqlCommand(\"SELECT Id, Title FROM Tickets WHERE Title LIKE '%\" + q"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 51,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "interpolated string passed to FromSqlRaw",
+      "snippet": "var rows = _db.Tickets.FromSqlRaw($\"SELECT * FROM Tickets WHERE Queue = '{queue}"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 66,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "attachment name from the query string",
+      "snippet": "return PhysicalFile(path, \"application/octet-stream\");",
+      "lines": [
+        65,
+        66
+      ]
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 84,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "request value appended to a cmd.exe command line",
+      "snippet": "var psi = new ProcessStartInfo(\"cmd.exe\", \"/c ticket-export.exe \" + id + \" --for"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 101,
+      "cwe": "CWE-611",
+      "kind": "finding",
+      "note": "XmlDocument with a URL resolver loads external entities",
+      "snippet": "var doc = new XmlDocument { XmlResolver = new XmlUrlResolver() };"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 119,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "query value in an HTML response",
+      "snippet": "return Content(\"<html><body><h1>\" + title + \"</h1></body></html>\", \"text/html\");"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 132,
+      "cwe": "CWE-601",
+      "kind": "finding",
+      "note": "redirect to a URL from the query string",
+      "snippet": "return Redirect(returnUrl);"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 145,
+      "cwe": [
+        "CWE-338",
+        "CWE-330"
+      ],
+      "kind": "finding",
+      "note": "System.Random for a ticket access token",
+      "snippet": "var rng = new Random();"
+    },
+    {
+      "file": "Program.cs",
+      "line": 14,
+      "cwe": "CWE-614",
+      "kind": "finding",
+      "note": "authentication cookie sent over plain HTTP",
+      "snippet": "o.Cookie.SecurePolicy = CookieSecurePolicy.None;"
+    },
+    {
+      "file": "Program.cs",
+      "line": 17,
+      "cwe": "CWE-942",
+      "kind": "finding",
+      "note": "CORS policy allows every origin",
+      "snippet": "builder.Services.AddCors(o => o.AddPolicy(\"open\", p => p.AllowAnyOrigin().AllowA"
+    },
+    {
+      "file": "Program.cs",
+      "line": 22,
+      "cwe": [
+        "CWE-209",
+        "CWE-489"
+      ],
+      "kind": "finding",
+      "note": "developer exception page enabled unconditionally",
+      "snippet": "app.UseDeveloperExceptionPage();"
+    },
+    {
+      "file": "Program.cs",
+      "line": 35,
+      "cwe": "CWE-306",
+      "kind": "finding",
+      "note": "administrative endpoint without authentication",
+      "snippet": "app.MapGet(\"/admin/run\", (string cmd) =>"
+    },
+    {
+      "file": "Program.cs",
+      "line": 37,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "shell command from the query string on an anonymous endpoint",
+      "snippet": "var p = System.Diagnostics.Process.Start(\"/bin/sh\", \"-c \\\"\" + cmd + \"\\\"\");"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 12,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "hard-coded password for the billing bridge",
+      "snippet": "private const string BridgePassword = \"Bridge#2023!tickets\";"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 19,
+      "cwe": "CWE-295",
+      "kind": "finding",
+      "note": "certificate validation callback accepts everything",
+      "snippet": "ServerCertificateCustomValidationCallback = (message, cert, chain, errors) => tr"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 28,
+      "cwe": "CWE-502",
+      "kind": "finding",
+      "note": "BinaryFormatter on data from the billing system",
+      "snippet": "return formatter.Deserialize(stream);",
+      "lines": [
+        26,
+        28
+      ]
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 33,
+      "cwe": "CWE-502",
+      "kind": "finding",
+      "note": "Json.NET with TypeNameHandling.All",
+      "snippet": "return JsonConvert.DeserializeObject(json, new JsonSerializerSettings { TypeName"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 43,
+      "cwe": [
+        "CWE-327",
+        "CWE-328",
+        "CWE-916"
+      ],
+      "kind": "finding",
+      "note": "SHA-1 for PIN storage",
+      "snippet": "using var sha1 = SHA1.Create();"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 54,
+      "cwe": [
+        "CWE-327",
+        "CWE-326"
+      ],
+      "kind": "finding",
+      "note": "DES cipher",
+      "snippet": "using var des = DES.Create();"
+    },
+    {
+      "file": "Views/Tickets/Details.cshtml",
+      "line": 4,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "stored ticket body rendered raw",
+      "snippet": "<div class=\"body\">@Html.Raw(Model.Body)</div>"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "appsettings.json",
+      "line": 11,
+      "reason": "empty, supplied by user secrets in deployment",
+      "snippet": "\"ApiKey\": \"\""
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 42,
+      "reason": "SQL parameter",
+      "snippet": "var cmd = new SqlCommand(\"SELECT Id, Title FROM Tickets WHERE Status = @status\","
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 58,
+      "reason": "FromSqlInterpolated turns holes into parameters",
+      "snippet": "var rows = _db.Tickets.FromSqlInterpolated($\"SELECT * FROM Tickets WHERE Owner ="
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 74,
+      "reason": "full path checked against the root",
+      "snippet": "if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordina"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 93,
+      "reason": "ArgumentList, no shell",
+      "snippet": "psi.ArgumentList.Add(id.ToString());"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 109,
+      "reason": "DTDs prohibited",
+      "snippet": "var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, X"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 125,
+      "reason": "HTML-encoded",
+      "snippet": "return Content(\"<html><body><h1>\" + System.Net.WebUtility.HtmlEncode(title) + \"<"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 139,
+      "reason": "local URLs only",
+      "snippet": "return LocalRedirect(Url.IsLocalUrl(returnUrl) ? returnUrl : \"/\");"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 153,
+      "reason": "CSPRNG",
+      "snippet": "var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));"
+    },
+    {
+      "file": "Controllers/TicketsController.cs",
+      "line": 161,
+      "reason": "SHA-256",
+      "snippet": "return Ok(Convert.ToHexString(SHA256.HashData(bytes)));"
+    },
+    {
+      "file": "Program.cs",
+      "line": 8,
+      "reason": "connection string from configuration",
+      "snippet": "builder.Services.AddDbContext<TicketsDb>(o => o.UseSqlServer(builder.Configurati"
+    },
+    {
+      "file": "Program.cs",
+      "line": 18,
+      "reason": "one named origin",
+      "snippet": "builder.Services.AddCors(o => o.AddPolicy(\"portal\", p => p.WithOrigins(\"https://"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 38,
+      "reason": "System.Text.Json to a fixed type",
+      "snippet": "return System.Text.Json.JsonSerializer.Deserialize<T>(json);"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 49,
+      "reason": "PBKDF2-SHA256 with many iterations",
+      "snippet": "return Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(pin, salt, 600_000, Hash"
+    },
+    {
+      "file": "Services/BillingBridge.cs",
+      "line": 61,
+      "reason": "AES-GCM",
+      "snippet": "using var aes = new AesGcm(key, 16);"
+    },
+    {
+      "file": "Views/Tickets/Details.cshtml",
+      "line": 3,
+      "reason": "Razor encodes the value",
+      "snippet": "<h1>@Model.Title</h1>"
+    }
+  ]
+}

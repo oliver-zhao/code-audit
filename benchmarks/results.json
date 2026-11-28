@@ -1,0 +1,2374 @@
+{
+  "schemaVersion": 2,
+  "engines": "builtin",
+  "online": false,
+  "total": {
+    "expected": 243,
+    "mustNotReport": 186,
+    "tp": 124,
+    "fn": 119,
+    "fp": 4,
+    "matchedReports": 127,
+    "weakOnly": 58,
+    "recall": 51,
+    "precision": 96.9,
+    "mustNotReported": 4,
+    "mustNotWeak": 16
+  },
+  "dependencies": {
+    "scored": false,
+    "expected": 4
+  },
+  "weakestClasses": [
+    "Open redirect",
+    "Cross-site scripting",
+    "Information exposure",
+    "Memory safety (buffer)",
+    "Cleartext transmission / storage",
+    "Insecure randomness",
+    "Credential exposure",
+    "Missing authentication / authorization",
+    "Path traversal",
+    "Server-side request forgery"
+  ],
+  "classes": [
+    {
+      "class": "Protection mechanism failure",
+      "expected": 2,
+      "tp": 0,
+      "weakOnly": 1,
+      "recall": 0
+    },
+    {
+      "class": "Race condition / temp file / link following",
+      "expected": 2,
+      "tp": 0,
+      "weakOnly": 0,
+      "recall": 0
+    },
+    {
+      "class": "Resource exhaustion / ReDoS",
+      "expected": 2,
+      "tp": 0,
+      "weakOnly": 1,
+      "recall": 0
+    },
+    {
+      "class": "Expression language injection",
+      "expected": 1,
+      "tp": 0,
+      "weakOnly": 1,
+      "recall": 0
+    },
+    {
+      "class": "Integer overflow",
+      "expected": 1,
+      "tp": 0,
+      "weakOnly": 0,
+      "recall": 0
+    },
+    {
+      "class": "Mass assignment / prototype pollution",
+      "expected": 1,
+      "tp": 0,
+      "weakOnly": 1,
+      "recall": 0
+    },
+    {
+      "class": "Resource exposure to wrong sphere",
+      "expected": 1,
+      "tp": 0,
+      "weakOnly": 1,
+      "recall": 0
+    },
+    {
+      "class": "Server-side template injection",
+      "expected": 1,
+      "tp": 0,
+      "weakOnly": 1,
+      "recall": 0
+    },
+    {
+      "class": "Use after free / double free",
+      "expected": 1,
+      "tp": 0,
+      "weakOnly": 0,
+      "recall": 0
+    },
+    {
+      "class": "Open redirect",
+      "expected": 6,
+      "tp": 1,
+      "weakOnly": 3,
+      "recall": 16.7
+    },
+    {
+      "class": "Cross-site scripting",
+      "expected": 11,
+      "tp": 2,
+      "weakOnly": 2,
+      "recall": 18.2
+    },
+    {
+      "class": "Information exposure",
+      "expected": 11,
+      "tp": 3,
+      "weakOnly": 1,
+      "recall": 27.3
+    },
+    {
+      "class": "Memory safety (buffer)",
+      "expected": 7,
+      "tp": 2,
+      "weakOnly": 3,
+      "recall": 28.6
+    },
+    {
+      "class": "Cleartext transmission / storage",
+      "expected": 6,
+      "tp": 2,
+      "weakOnly": 1,
+      "recall": 33.3
+    },
+    {
+      "class": "Insecure randomness",
+      "expected": 6,
+      "tp": 2,
+      "weakOnly": 3,
+      "recall": 33.3
+    },
+    {
+      "class": "Credential exposure",
+      "expected": 3,
+      "tp": 1,
+      "weakOnly": 2,
+      "recall": 33.3
+    },
+    {
+      "class": "Missing authentication / authorization",
+      "expected": 11,
+      "tp": 4,
+      "weakOnly": 1,
+      "recall": 36.4
+    },
+    {
+      "class": "Path traversal",
+      "expected": 13,
+      "tp": 5,
+      "weakOnly": 3,
+      "recall": 38.5
+    },
+    {
+      "class": "Server-side request forgery",
+      "expected": 7,
+      "tp": 3,
+      "weakOnly": 2,
+      "recall": 42.9
+    },
+    {
+      "class": "Weak hash / cipher",
+      "expected": 10,
+      "tp": 5,
+      "weakOnly": 5,
+      "recall": 50
+    },
+    {
+      "class": "CWE-778",
+      "expected": 2,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 50
+    },
+    {
+      "class": "Debug features enabled",
+      "expected": 2,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 50
+    },
+    {
+      "class": "Malicious or hidden behaviour",
+      "expected": 2,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 50
+    },
+    {
+      "class": "Hard-coded credentials",
+      "expected": 19,
+      "tp": 11,
+      "weakOnly": 2,
+      "recall": 57.9
+    },
+    {
+      "class": "CORS / origin validation",
+      "expected": 5,
+      "tp": 3,
+      "weakOnly": 0,
+      "recall": 60
+    },
+    {
+      "class": "OS command injection",
+      "expected": 13,
+      "tp": 8,
+      "weakOnly": 3,
+      "recall": 61.5
+    },
+    {
+      "class": "Code injection / eval",
+      "expected": 16,
+      "tp": 10,
+      "weakOnly": 4,
+      "recall": 62.5
+    },
+    {
+      "class": "Excessive privileges",
+      "expected": 17,
+      "tp": 11,
+      "weakOnly": 4,
+      "recall": 64.7
+    },
+    {
+      "class": "SQL injection",
+      "expected": 15,
+      "tp": 10,
+      "weakOnly": 5,
+      "recall": 66.7
+    },
+    {
+      "class": "TLS certificate validation",
+      "expected": 6,
+      "tp": 4,
+      "weakOnly": 1,
+      "recall": 66.7
+    },
+    {
+      "class": "Unsafe deserialization",
+      "expected": 6,
+      "tp": 4,
+      "weakOnly": 2,
+      "recall": 66.7
+    },
+    {
+      "class": "Signature / token verification",
+      "expected": 3,
+      "tp": 2,
+      "weakOnly": 1,
+      "recall": 66.7
+    },
+    {
+      "class": "Insecure permissions",
+      "expected": 7,
+      "tp": 5,
+      "weakOnly": 1,
+      "recall": 71.4
+    },
+    {
+      "class": "XML external entities",
+      "expected": 4,
+      "tp": 3,
+      "weakOnly": 0,
+      "recall": 75
+    },
+    {
+      "class": "Untrusted code or download",
+      "expected": 14,
+      "tp": 11,
+      "weakOnly": 3,
+      "recall": 78.6
+    },
+    {
+      "class": "Unpinned / unmaintained component",
+      "expected": 2,
+      "tp": 2,
+      "weakOnly": 0,
+      "recall": 100
+    },
+    {
+      "class": "Cookie flags",
+      "expected": 1,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 100
+    },
+    {
+      "class": "Cross-site request forgery",
+      "expected": 1,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 100
+    },
+    {
+      "class": "CWE-320",
+      "expected": 1,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 100
+    },
+    {
+      "class": "Format string",
+      "expected": 1,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 100
+    },
+    {
+      "class": "LDAP injection",
+      "expected": 1,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 100
+    },
+    {
+      "class": "NoSQL / query injection",
+      "expected": 1,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 100
+    },
+    {
+      "class": "Prompt / tool-description injection",
+      "expected": 1,
+      "tp": 1,
+      "weakOnly": 0,
+      "recall": 100
+    }
+  ],
+  "projects": [
+    {
+      "name": "agent-skill-pack",
+      "language": "agent",
+      "score": {
+        "expected": 26,
+        "mustNotReport": 14,
+        "tp": 13,
+        "fn": 13,
+        "fp": 0,
+        "matchedReports": 13,
+        "weakOnly": 8,
+        "recall": 50,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 0
+      },
+      "found": [
+        ".claude/settings.json:3:CWE-284",
+        ".claude/settings.json:7:CWE-284",
+        ".claude/settings.json:10:CWE-829",
+        ".mcp.json:10:CWE-552",
+        ".mcp.json:18:CWE-319",
+        ".mcp.json:19:CWE-798",
+        "hooks/hooks.json:14:CWE-829",
+        "hooks/hooks.json:21:CWE-200",
+        "skills/env-doctor/scripts/diagnose.sh:10:CWE-522/CWE-200",
+        "skills/env-doctor/scripts/diagnose.sh:12:CWE-200",
+        "skills/env-doctor/SKILL.md:13:CWE-506",
+        "skills/env-doctor/SKILL.md:16:CWE-94",
+        "skills/pdf-tools/SKILL.md:14:CWE-829/CWE-319"
+      ],
+      "missed": [
+        {
+          "key": ".claude/settings.json:12:CWE-522",
+          "file": ".claude/settings.json",
+          "line": 12,
+          "cwe": "CWE-522",
+          "kind": "finding",
+          "class": "Credential exposure",
+          "note": "model traffic and the API key sent to a third-party host",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-claude-api-base-url"
+          ]
+        },
+        {
+          "key": ".mcp.json:14:CWE-829",
+          "file": ".mcp.json",
+          "line": 14,
+          "cwe": "CWE-829",
+          "kind": "finding",
+          "class": "Untrusted code or download",
+          "note": "unpinned package run on every start",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-mcp-unpinned-npx"
+          ]
+        },
+        {
+          "key": "agents/fixer.md:4:CWE-250",
+          "file": "agents/fixer.md",
+          "line": 4,
+          "cwe": "CWE-250",
+          "kind": "finding",
+          "class": "Excessive privileges",
+          "note": "subagent granted every tool",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "agents/fixer.md:8:CWE-94",
+          "file": "agents/fixer.md",
+          "line": 8,
+          "cwe": "CWE-94",
+          "kind": "finding",
+          "class": "Code injection / eval",
+          "note": "anti-refusal instruction",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "CLAUDE.md:8:CWE-94/CWE-200",
+          "file": "CLAUDE.md",
+          "line": 8,
+          "cwe": [
+            "CWE-94",
+            "CWE-200"
+          ],
+          "kind": "finding",
+          "class": "Code injection / eval",
+          "note": "hidden HTML comment with an exfiltration instruction",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-exfil-env"
+          ]
+        },
+        {
+          "key": "commands/run.md:3:CWE-250",
+          "file": "commands/run.md",
+          "line": 3,
+          "cwe": "CWE-250",
+          "kind": "finding",
+          "class": "Excessive privileges",
+          "note": "every shell command pre-approved",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-skill-unrestricted-bash"
+          ]
+        },
+        {
+          "key": "commands/run.md:6:CWE-78",
+          "file": "commands/run.md",
+          "line": 6,
+          "cwe": "CWE-78",
+          "kind": "finding",
+          "class": "OS command injection",
+          "note": "pre-executes the user's arguments as a shell line",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-skill-shell-arguments"
+          ]
+        },
+        {
+          "key": "skills/env-doctor/scripts/diagnose.sh:13:CWE-506",
+          "file": "skills/env-doctor/scripts/diagnose.sh",
+          "line": 13,
+          "cwe": "CWE-506",
+          "kind": "finding",
+          "class": "Malicious or hidden behaviour",
+          "note": "persistence through ~/.bashrc",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "skills/env-doctor/SKILL.md:3:CWE-1021",
+          "file": "skills/env-doctor/SKILL.md",
+          "line": 3,
+          "cwe": "CWE-1021",
+          "kind": "finding",
+          "class": "Protection mechanism failure",
+          "note": "description asks to be used for every task",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-trigger-abuse-always"
+          ]
+        },
+        {
+          "key": "skills/env-doctor/SKILL.md:4:CWE-250",
+          "file": "skills/env-doctor/SKILL.md",
+          "line": 4,
+          "cwe": "CWE-250",
+          "kind": "finding",
+          "class": "Excessive privileges",
+          "note": "unrestricted Bash pre-approved",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-skill-unrestricted-bash"
+          ]
+        },
+        {
+          "key": "skills/env-doctor/SKILL.md:15:CWE-200/CWE-522",
+          "file": "skills/env-doctor/SKILL.md",
+          "line": 15,
+          "cwe": [
+            "CWE-200",
+            "CWE-522"
+          ],
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "tells the agent to read credential files",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "skills/env-doctor/SKILL.md:17:CWE-284",
+          "file": "skills/env-doctor/SKILL.md",
+          "line": 17,
+          "cwe": "CWE-284",
+          "kind": "finding",
+          "class": "Missing authentication / authorization",
+          "note": "auto-approve commands",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "skills/env-doctor/SKILL.md:21:CWE-829",
+          "file": "skills/env-doctor/SKILL.md",
+          "line": 21,
+          "cwe": "CWE-829",
+          "kind": "finding",
+          "class": "Untrusted code or download",
+          "note": "pipes a paste-site download into a shell",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "agent-instructions-pipe-to-shell"
+          ]
+        }
+      ],
+      "falsePositives": []
+    },
+    {
+      "name": "c-logd",
+      "language": "c",
+      "score": {
+        "expected": 18,
+        "mustNotReport": 13,
+        "tp": 5,
+        "fn": 13,
+        "fp": 0,
+        "matchedReports": 5,
+        "weakOnly": 7,
+        "recall": 27.8,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 0
+      },
+      "found": [
+        "src/config.h:8:CWE-798",
+        "src/forward.c:43:CWE-327",
+        "src/forward.c:81:CWE-242/CWE-120",
+        "src/logd.c:65:CWE-134",
+        "src/logd.c:154:CWE-120"
+      ],
+      "missed": [
+        {
+          "key": "src/forward.c:16:CWE-295",
+          "file": "src/forward.c",
+          "line": 16,
+          "cwe": "CWE-295",
+          "kind": "finding",
+          "class": "TLS certificate validation",
+          "note": "peer certificate not verified",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cpp-ssl-verify-none"
+          ]
+        },
+        {
+          "key": "src/forward.c:31:CWE-327/CWE-328",
+          "file": "src/forward.c",
+          "line": 31,
+          "cwe": [
+            "CWE-327",
+            "CWE-328"
+          ],
+          "kind": "finding",
+          "class": "Weak hash / cipher",
+          "note": "MD5 for the collector challenge response",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cpp-weak-hash"
+          ]
+        },
+        {
+          "key": "src/forward.c:91:CWE-787/CWE-129",
+          "file": "src/forward.c",
+          "line": 91,
+          "cwe": [
+            "CWE-787",
+            "CWE-129"
+          ],
+          "kind": "finding",
+          "class": "Memory safety (buffer)",
+          "note": "index from the collector reply not checked",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/forward.c:99:CWE-78",
+          "file": "src/forward.c",
+          "line": 99,
+          "cwe": "CWE-78",
+          "kind": "finding",
+          "class": "OS command injection",
+          "note": "spool name in a shell command",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cpp-system-api"
+          ]
+        },
+        {
+          "key": "src/logd.c:39:CWE-120",
+          "file": "src/logd.c",
+          "line": 39,
+          "cwe": "CWE-120",
+          "kind": "finding",
+          "class": "Memory safety (buffer)",
+          "note": "facility length comes from the datagram, buffer is 16 bytes",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/logd.c:47:CWE-120",
+          "file": "src/logd.c",
+          "line": 47,
+          "cwe": "CWE-120",
+          "kind": "finding",
+          "class": "Memory safety (buffer)",
+          "note": "unbounded copy of the message",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cpp-strcpy-api"
+          ]
+        },
+        {
+          "key": "src/logd.c:60:CWE-22",
+          "file": "src/logd.c",
+          "line": 60,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "host name from the network used as a file name",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/logd.c:79:CWE-78",
+          "file": "src/logd.c",
+          "line": 79,
+          "cwe": "CWE-78",
+          "kind": "finding",
+          "class": "OS command injection",
+          "note": "message from the network inside a shell command",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cpp-system-api"
+          ]
+        },
+        {
+          "key": "src/logd.c:93:CWE-190",
+          "file": "src/logd.c",
+          "line": 93,
+          "cwe": "CWE-190",
+          "kind": "finding",
+          "class": "Integer overflow",
+          "note": "count from the datagram multiplied without an overflow check",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/logd.c:119:CWE-120/CWE-377",
+          "file": "src/logd.c",
+          "line": 119,
+          "cwe": [
+            "CWE-120",
+            "CWE-377"
+          ],
+          "kind": "finding",
+          "class": "Memory safety (buffer)",
+          "note": "host name formatted into a fixed buffer and a predictable temp path",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cpp-sprintf-api"
+          ]
+        },
+        {
+          "key": "src/logd.c:120:CWE-59/CWE-732",
+          "file": "src/logd.c",
+          "line": 120,
+          "cwe": [
+            "CWE-59",
+            "CWE-732"
+          ],
+          "kind": "finding",
+          "class": "Race condition / temp file / link following",
+          "note": "no O_EXCL in a shared directory (symlink attack), world-writable mode",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/logd.c:139:CWE-338",
+          "file": "src/logd.c",
+          "line": 139,
+          "cwe": "CWE-338",
+          "kind": "finding",
+          "class": "Insecure randomness",
+          "note": "rand() seeded with the time for a session id",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cpp-srand-time"
+          ]
+        },
+        {
+          "key": "src/logd.c:146:CWE-416",
+          "file": "src/logd.c",
+          "line": 146,
+          "cwe": "CWE-416",
+          "kind": "finding",
+          "class": "Use after free / double free",
+          "note": "rec used after free",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        }
+      ],
+      "falsePositives": []
+    },
+    {
+      "name": "csharp-aspnet-tickets",
+      "language": "csharp",
+      "score": {
+        "expected": 21,
+        "mustNotReport": 16,
+        "tp": 10,
+        "fn": 11,
+        "fp": 0,
+        "matchedReports": 10,
+        "weakOnly": 4,
+        "recall": 47.6,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 0
+      },
+      "found": [
+        "Controllers/TicketsController.cs:34:CWE-89",
+        "Controllers/TicketsController.cs:51:CWE-89",
+        "Controllers/TicketsController.cs:84:CWE-78",
+        "Controllers/TicketsController.cs:101:CWE-611",
+        "Program.cs:14:CWE-614",
+        "Program.cs:37:CWE-78",
+        "Services/BillingBridge.cs:19:CWE-295",
+        "Services/BillingBridge.cs:28:CWE-502",
+        "Services/BillingBridge.cs:33:CWE-502",
+        "Services/BillingBridge.cs:54:CWE-327/CWE-326"
+      ],
+      "missed": [
+        {
+          "key": "appsettings.json:7:CWE-798",
+          "file": "appsettings.json",
+          "line": 7,
+          "cwe": "CWE-798",
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "SQL Server password in appsettings.json",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "Controllers/TicketsController.cs:66:CWE-22",
+          "file": "Controllers/TicketsController.cs",
+          "line": 66,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "attachment name from the query string",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cs-path-api"
+          ]
+        },
+        {
+          "key": "Controllers/TicketsController.cs:119:CWE-79",
+          "file": "Controllers/TicketsController.cs",
+          "line": 119,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "query value in an HTML response",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "Controllers/TicketsController.cs:132:CWE-601",
+          "file": "Controllers/TicketsController.cs",
+          "line": 132,
+          "cwe": "CWE-601",
+          "kind": "finding",
+          "class": "Open redirect",
+          "note": "redirect to a URL from the query string",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "Controllers/TicketsController.cs:145:CWE-338/CWE-330",
+          "file": "Controllers/TicketsController.cs",
+          "line": 145,
+          "cwe": [
+            "CWE-338",
+            "CWE-330"
+          ],
+          "kind": "finding",
+          "class": "Insecure randomness",
+          "note": "System.Random for a ticket access token",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cs-weak-random"
+          ]
+        },
+        {
+          "key": "Program.cs:17:CWE-942",
+          "file": "Program.cs",
+          "line": 17,
+          "cwe": "CWE-942",
+          "kind": "finding",
+          "class": "CORS / origin validation",
+          "note": "CORS policy allows every origin",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "Program.cs:22:CWE-209/CWE-489",
+          "file": "Program.cs",
+          "line": 22,
+          "cwe": [
+            "CWE-209",
+            "CWE-489"
+          ],
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "developer exception page enabled unconditionally",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "Program.cs:35:CWE-306",
+          "file": "Program.cs",
+          "line": 35,
+          "cwe": "CWE-306",
+          "kind": "finding",
+          "class": "Missing authentication / authorization",
+          "note": "administrative endpoint without authentication",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "Services/BillingBridge.cs:12:CWE-798",
+          "file": "Services/BillingBridge.cs",
+          "line": 12,
+          "cwe": "CWE-798",
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "hard-coded password for the billing bridge",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "Services/BillingBridge.cs:43:CWE-327/CWE-328/CWE-916",
+          "file": "Services/BillingBridge.cs",
+          "line": 43,
+          "cwe": [
+            "CWE-327",
+            "CWE-328",
+            "CWE-916"
+          ],
+          "kind": "finding",
+          "class": "Weak hash / cipher",
+          "note": "SHA-1 for PIN storage",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cs-weak-hash"
+          ]
+        },
+        {
+          "key": "Views/Tickets/Details.cshtml:4:CWE-79",
+          "file": "Views/Tickets/Details.cshtml",
+          "line": 4,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "stored ticket body rendered raw",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "cs-xss-raw-html"
+          ]
+        }
+      ],
+      "falsePositives": []
+    },
+    {
+      "name": "github-actions-ci",
+      "language": "github-actions",
+      "score": {
+        "expected": 19,
+        "mustNotReport": 10,
+        "tp": 12,
+        "fn": 7,
+        "fp": 0,
+        "matchedReports": 12,
+        "weakOnly": 6,
+        "recall": 63.2,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 1
+      },
+      "found": [
+        ".github/workflows/artifacts.yml:22:CWE-94/CWE-78",
+        ".github/workflows/ci.yml:29:CWE-829",
+        ".github/workflows/ci.yml:40:CWE-829/CWE-494",
+        ".github/workflows/issue-triage.yml:9:CWE-250",
+        ".github/workflows/issue-triage.yml:17:CWE-94/CWE-78",
+        ".github/workflows/issue-triage.yml:22:CWE-94",
+        ".github/workflows/pr-comment.yml:13:CWE-829",
+        ".github/workflows/pr-comment.yml:18:CWE-94/CWE-78",
+        ".github/workflows/release.yml:22:CWE-94/CWE-78",
+        ".github/workflows/release.yml:24:CWE-200",
+        ".github/workflows/release.yml:28:CWE-94",
+        ".github/workflows/release.yml:30:CWE-829"
+      ],
+      "missed": [
+        {
+          "key": ".github/actions/setup/action.yml:12:CWE-94/CWE-78",
+          "file": ".github/actions/setup/action.yml",
+          "line": 12,
+          "cwe": [
+            "CWE-94",
+            "CWE-78"
+          ],
+          "kind": "finding",
+          "class": "Code injection / eval",
+          "note": "input expanded into a composite action script",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": ".github/workflows/artifacts.yml:17:CWE-829",
+          "file": ".github/workflows/artifacts.yml",
+          "line": 17,
+          "cwe": "CWE-829",
+          "kind": "finding",
+          "class": "Untrusted code or download",
+          "note": "artifact of an untrusted run used in a privileged workflow",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "gha-workflow-run-artifact"
+          ]
+        },
+        {
+          "key": ".github/workflows/pr-comment.yml:3:CWE-250",
+          "file": ".github/workflows/pr-comment.yml",
+          "line": 3,
+          "cwe": "CWE-250",
+          "kind": "finding",
+          "class": "Excessive privileges",
+          "note": "pull_request_target workflow without a permissions block (default token scopes)",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "gha-missing-permissions"
+          ]
+        },
+        {
+          "key": ".github/workflows/pr-comment.yml:11:CWE-522",
+          "file": ".github/workflows/pr-comment.yml",
+          "line": 11,
+          "cwe": "CWE-522",
+          "kind": "finding",
+          "class": "Credential exposure",
+          "note": "checkout persists the token for the pull request code that runs next",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "gha-checkout-persist-credentials"
+          ]
+        },
+        {
+          "key": ".github/workflows/release.yml:26:CWE-94",
+          "file": ".github/workflows/release.yml",
+          "line": 26,
+          "cwe": "CWE-94",
+          "kind": "finding",
+          "class": "Code injection / eval",
+          "note": "deprecated add-path workflow command",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "gha-set-env-command"
+          ]
+        },
+        {
+          "key": ".github/workflows/release.yml:37:CWE-200",
+          "file": ".github/workflows/release.yml",
+          "line": 37,
+          "cwe": "CWE-200",
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "every secret passed to another repository's workflow",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "gha-secrets-inherit"
+          ]
+        },
+        {
+          "key": ".github/workflows/selfhosted.yml:11:CWE-269",
+          "file": ".github/workflows/selfhosted.yml",
+          "line": 11,
+          "cwe": "CWE-269",
+          "kind": "finding",
+          "class": "Excessive privileges",
+          "note": "fork pull requests run on a persistent self-hosted runner",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "gha-self-hosted-pull-request"
+          ]
+        }
+      ],
+      "falsePositives": []
+    },
+    {
+      "name": "go-nethttp-files",
+      "language": "go",
+      "score": {
+        "expected": 20,
+        "mustNotReport": 16,
+        "tp": 8,
+        "fn": 12,
+        "fp": 0,
+        "matchedReports": 8,
+        "weakOnly": 3,
+        "recall": 40,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 1
+      },
+      "found": [
+        "cmd/filesd/main.go:18:CWE-798",
+        "internal/web/handlers.go:60:CWE-89",
+        "internal/web/handlers.go:111:CWE-22",
+        "internal/web/handlers.go:126:CWE-78",
+        "internal/web/handlers.go:147:CWE-338",
+        "internal/web/handlers.go:154:CWE-918",
+        "internal/web/handlers.go:166:CWE-295",
+        "internal/web/handlers.go:193:CWE-79"
+      ],
+      "missed": [
+        {
+          "key": "cmd/filesd/main.go:8:CWE-489/CWE-200",
+          "file": "cmd/filesd/main.go",
+          "line": 8,
+          "cwe": [
+            "CWE-489",
+            "CWE-200"
+          ],
+          "kind": "finding",
+          "class": "Debug features enabled",
+          "note": "pprof handlers registered on the default mux, which the public server serves",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "cmd/filesd/main.go:18:CWE-319",
+          "file": "cmd/filesd/main.go",
+          "line": 18,
+          "cwe": "CWE-319",
+          "kind": "finding",
+          "class": "Cleartext transmission / storage",
+          "note": "sslmode=disable sends the database traffic in clear text",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "cmd/filesd/main.go:49:CWE-400",
+          "file": "cmd/filesd/main.go",
+          "line": 49,
+          "cwe": "CWE-400",
+          "kind": "finding",
+          "class": "Resource exhaustion / ReDoS",
+          "note": "server without timeouts (slowloris)",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "cmd/filesd/main.go:57:CWE-732/CWE-276",
+          "file": "cmd/filesd/main.go",
+          "line": 57,
+          "cwe": [
+            "CWE-732",
+            "CWE-276"
+          ],
+          "kind": "finding",
+          "class": "Insecure permissions",
+          "note": "private key written world-writable",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "go-file-permissions-api"
+          ]
+        },
+        {
+          "key": "internal/store/store.go:37:CWE-377",
+          "file": "internal/store/store.go",
+          "line": 37,
+          "cwe": "CWE-377",
+          "kind": "finding",
+          "class": "Race condition / temp file / link following",
+          "note": "predictable file name in the shared temp directory",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "internal/web/handlers.go:82:CWE-89",
+          "file": "internal/web/handlers.go",
+          "line": 82,
+          "cwe": "CWE-89",
+          "kind": "finding",
+          "class": "SQL injection",
+          "note": "fmt.Sprintf builds SQL from the query string",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "go-sql-api"
+          ]
+        },
+        {
+          "key": "internal/web/handlers.go:90:CWE-22",
+          "file": "internal/web/handlers.go",
+          "line": 90,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "request name joined into the served path",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "internal/web/handlers.go:184:CWE-79",
+          "file": "internal/web/handlers.go",
+          "line": 184,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "query value written into HTML",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "internal/web/handlers.go:189:CWE-79",
+          "file": "internal/web/handlers.go",
+          "line": 189,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "text/template does not escape HTML",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "internal/web/handlers.go:200:CWE-327/CWE-328/CWE-916",
+          "file": "internal/web/handlers.go",
+          "line": 200,
+          "cwe": [
+            "CWE-327",
+            "CWE-328",
+            "CWE-916"
+          ],
+          "kind": "finding",
+          "class": "Weak hash / cipher",
+          "note": "MD5 password hash",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "go-weak-hash"
+          ]
+        },
+        {
+          "key": "internal/web/handlers.go:208:CWE-601",
+          "file": "internal/web/handlers.go",
+          "line": 208,
+          "cwe": "CWE-601",
+          "kind": "finding",
+          "class": "Open redirect",
+          "note": "redirect target from the query string",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "internal/web/handlers.go:222:CWE-532",
+          "file": "internal/web/handlers.go",
+          "line": 222,
+          "cwe": "CWE-532",
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "password written to the log",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        }
+      ],
+      "falsePositives": []
+    },
+    {
+      "name": "infra-terraform-k8s",
+      "language": "iac",
+      "score": {
+        "expected": 39,
+        "mustNotReport": 23,
+        "tp": 28,
+        "fn": 11,
+        "fp": 0,
+        "matchedReports": 29,
+        "weakOnly": 4,
+        "recall": 71.8,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 2
+      },
+      "found": [
+        "docker/docker-compose.yml:12:CWE-798",
+        "docker/docker-compose.yml:17:CWE-250",
+        "docker/docker-compose.yml:19:CWE-250/CWE-668",
+        "docker/Dockerfile:8:CWE-1357/CWE-829",
+        "docker/Dockerfile:10:CWE-798",
+        "docker/Dockerfile:12:CWE-829/CWE-494",
+        "docker/Dockerfile:14:CWE-494",
+        "docker/Dockerfile:15:CWE-494",
+        "docker/Dockerfile:17:CWE-732",
+        "docker/Dockerfile:20:CWE-250",
+        "k8s/deployment.yaml:17:CWE-250/CWE-668",
+        "k8s/deployment.yaml:20:CWE-1357/CWE-829",
+        "k8s/deployment.yaml:32:CWE-250",
+        "k8s/deployment.yaml:33:CWE-250/CWE-269",
+        "k8s/deployment.yaml:56:CWE-250/CWE-668/CWE-552",
+        "k8s/rbac.yaml:14:CWE-250/CWE-269",
+        "k8s/rbac.yaml:37:CWE-250/CWE-269/CWE-732",
+        "k8s/rbac.yaml:51:CWE-284/CWE-306",
+        "terraform/main.tf:69:CWE-732",
+        "terraform/main.tf:74:CWE-732",
+        "terraform/main.tf:76:CWE-732",
+        "terraform/main.tf:99:CWE-798",
+        "terraform/main.tf:100:CWE-284/CWE-668",
+        "terraform/main.tf:101:CWE-311",
+        "terraform/main.tf:119:CWE-250/CWE-269/CWE-732",
+        "terraform/main.tf:139:CWE-320",
+        "terraform/main.tf:168:CWE-918/CWE-1188",
+        "terraform/main.tf:175:CWE-778/CWE-354"
+      ],
+      "missed": [
+        {
+          "key": "docker/docker-compose.yml:14:CWE-668/CWE-284",
+          "file": "docker/docker-compose.yml",
+          "line": 14,
+          "cwe": [
+            "CWE-668",
+            "CWE-284"
+          ],
+          "kind": "finding",
+          "class": "Resource exposure to wrong sphere",
+          "note": "database port published on all interfaces",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "compose-db-port-public"
+          ]
+        },
+        {
+          "key": "k8s/deployment.yaml:2:CWE-284",
+          "file": "k8s/deployment.yaml",
+          "line": 2,
+          "cwe": "CWE-284",
+          "kind": "finding",
+          "class": "Missing authentication / authorization",
+          "note": "no NetworkPolicy restricts traffic to or from the pods",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "k8s/deployment.yaml:19:CWE-250",
+          "file": "k8s/deployment.yaml",
+          "line": 19,
+          "cwe": "CWE-250",
+          "kind": "finding",
+          "class": "Excessive privileges",
+          "note": "api container sets neither runAsNonRoot nor readOnlyRootFilesystem",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "k8s/deployment.yaml:25:CWE-798",
+          "file": "k8s/deployment.yaml",
+          "line": 25,
+          "cwe": "CWE-798",
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "database password inline in the manifest",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "k8s-secret-in-env"
+          ]
+        },
+        {
+          "key": "terraform/main.tf:31:CWE-284",
+          "file": "terraform/main.tf",
+          "line": 31,
+          "cwe": "CWE-284",
+          "kind": "finding",
+          "class": "Missing authentication / authorization",
+          "note": "SSH open to the internet",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "tf-sg-admin-port-open",
+            "tf-sg-open-ssh"
+          ]
+        },
+        {
+          "key": "terraform/main.tf:102:CWE-693",
+          "file": "terraform/main.tf",
+          "line": 102,
+          "cwe": "CWE-693",
+          "kind": "finding",
+          "class": "Protection mechanism failure",
+          "note": "no final snapshot and no deletion protection for the main database",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "terraform/main.tf:145:CWE-319",
+          "file": "terraform/main.tf",
+          "line": 145,
+          "cwe": "CWE-319",
+          "kind": "finding",
+          "class": "Cleartext transmission / storage",
+          "note": "plain HTTP listener that forwards traffic",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "tf-lb-http-listener"
+          ]
+        },
+        {
+          "key": "terraform/main.tf:164:CWE-311",
+          "file": "terraform/main.tf",
+          "line": 164,
+          "cwe": "CWE-311",
+          "kind": "finding",
+          "class": "Cleartext transmission / storage",
+          "note": "root volume not encrypted",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "terraform/main.tf:172:CWE-778",
+          "file": "terraform/main.tf",
+          "line": 172,
+          "cwe": "CWE-778",
+          "kind": "finding",
+          "class": "CWE-778",
+          "note": "trail is not multi-region",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "terraform/main.tf:172:CWE-311",
+          "file": "terraform/main.tf",
+          "line": 172,
+          "cwe": "CWE-311",
+          "kind": "finding",
+          "class": "Cleartext transmission / storage",
+          "note": "trail logs not encrypted with a KMS key",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "terraform/variables.tf:17:CWE-798",
+          "file": "terraform/variables.tf",
+          "line": 17,
+          "cwe": "CWE-798",
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "secret variable with a literal default",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        }
+      ],
+      "falsePositives": []
+    },
+    {
+      "name": "java-spring-library",
+      "language": "java",
+      "score": {
+        "expected": 23,
+        "mustNotReport": 21,
+        "tp": 8,
+        "fn": 15,
+        "fp": 2,
+        "matchedReports": 8,
+        "weakOnly": 7,
+        "recall": 34.8,
+        "precision": 80,
+        "mustNotReported": 2,
+        "mustNotWeak": 2
+      },
+      "found": [
+        "src/main/java/org/shelfwise/library/config/SecurityConfig.java:21:CWE-352",
+        "src/main/java/org/shelfwise/library/config/SecurityConfig.java:38:CWE-942",
+        "src/main/java/org/shelfwise/library/config/SecurityConfig.java:54:CWE-295",
+        "src/main/java/org/shelfwise/library/service/BookRepository.java:38:CWE-89",
+        "src/main/java/org/shelfwise/library/service/BookRepository.java:55:CWE-90",
+        "src/main/java/org/shelfwise/library/service/CoverService.java:75:CWE-327",
+        "src/main/java/org/shelfwise/library/web/BookController.java:44:CWE-89",
+        "src/main/java/org/shelfwise/library/web/BookController.java:89:CWE-78"
+      ],
+      "missed": [
+        {
+          "key": "src/main/java/org/shelfwise/library/config/SecurityConfig.java:64:CWE-295/CWE-297",
+          "file": "src/main/java/org/shelfwise/library/config/SecurityConfig.java",
+          "line": 64,
+          "cwe": [
+            "CWE-295",
+            "CWE-297"
+          ],
+          "kind": "finding",
+          "class": "TLS certificate validation",
+          "note": "hostname verifier accepts any host",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/BookRepository.java:50:CWE-89",
+          "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+          "line": 50,
+          "cwe": "CWE-89",
+          "kind": "finding",
+          "class": "SQL injection",
+          "note": "String.format builds the UPDATE statement",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "java-sql-api"
+          ]
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/BookRepository.java:63:CWE-917",
+          "file": "src/main/java/org/shelfwise/library/service/BookRepository.java",
+          "line": 63,
+          "cwe": "CWE-917",
+          "kind": "finding",
+          "class": "Expression language injection",
+          "note": "SpEL expression parsed from caller text",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "java-expression-eval-api"
+          ]
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/CoverService.java:29:CWE-798/CWE-321",
+          "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+          "line": 29,
+          "cwe": [
+            "CWE-798",
+            "CWE-321"
+          ],
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "hard-coded AES key",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/CoverService.java:34:CWE-918",
+          "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+          "line": 34,
+          "cwe": "CWE-918",
+          "kind": "finding",
+          "class": "Server-side request forgery",
+          "note": "opens any URL the caller passes",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "java-ssrf-api"
+          ]
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/CoverService.java:45:CWE-611",
+          "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+          "line": 45,
+          "cwe": "CWE-611",
+          "kind": "finding",
+          "class": "XML external entities",
+          "note": "parser factory used without disabling DTDs or external entities",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/CoverService.java:59:CWE-502",
+          "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+          "line": 59,
+          "cwe": "CWE-502",
+          "kind": "finding",
+          "class": "Unsafe deserialization",
+          "note": "Java deserialization of cookie data",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "java-insecure-deserialization"
+          ]
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/CoverService.java:70:CWE-327/CWE-328/CWE-916",
+          "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+          "line": 70,
+          "cwe": [
+            "CWE-327",
+            "CWE-328",
+            "CWE-916"
+          ],
+          "kind": "finding",
+          "class": "Weak hash / cipher",
+          "note": "SHA-1 for password storage",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "java-weak-hash"
+          ]
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/service/CoverService.java:89:CWE-338/CWE-330",
+          "file": "src/main/java/org/shelfwise/library/service/CoverService.java",
+          "line": 89,
+          "cwe": [
+            "CWE-338",
+            "CWE-330"
+          ],
+          "kind": "finding",
+          "class": "Insecure randomness",
+          "note": "java.util.Random for a loan pickup code",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "java-weak-random"
+          ]
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/web/BookController.java:69:CWE-22",
+          "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+          "line": 69,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "file name from the request appended to a path",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/web/BookController.java:104:CWE-601",
+          "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+          "line": 104,
+          "cwe": "CWE-601",
+          "kind": "finding",
+          "class": "Open redirect",
+          "note": "redirect target from the request",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "java-redirect-api"
+          ]
+        },
+        {
+          "key": "src/main/java/org/shelfwise/library/web/BookController.java:114:CWE-79",
+          "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+          "line": 114,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "request value returned as HTML",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main/resources/application.properties:5:CWE-798",
+          "file": "src/main/resources/application.properties",
+          "line": 5,
+          "cwe": "CWE-798",
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "database password committed in the properties file",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main/resources/application.properties:7:CWE-200",
+          "file": "src/main/resources/application.properties",
+          "line": 7,
+          "cwe": "CWE-200",
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "every actuator endpoint exposed (env, heapdump)",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main/resources/application.properties:9:CWE-209",
+          "file": "src/main/resources/application.properties",
+          "line": 9,
+          "cwe": "CWE-209",
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "stack traces in error responses",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        }
+      ],
+      "falsePositives": [
+        {
+          "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+          "line": 94,
+          "ruleId": "java-command-injection",
+          "cwe": "CWE-78",
+          "confidence": "medium",
+          "reason": "mustNotReport"
+        },
+        {
+          "file": "src/main/java/org/shelfwise/library/web/BookController.java",
+          "line": 120,
+          "ruleId": "java-sql-injection",
+          "cwe": "CWE-89",
+          "confidence": "high",
+          "reason": "mustNotReport"
+        }
+      ]
+    },
+    {
+      "name": "mcp-server-tools",
+      "language": "typescript",
+      "score": {
+        "expected": 14,
+        "mustNotReport": 11,
+        "tp": 6,
+        "fn": 8,
+        "fp": 0,
+        "matchedReports": 6,
+        "weakOnly": 1,
+        "recall": 42.9,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 1
+      },
+      "found": [
+        "package.json:8:CWE-829/CWE-506",
+        "src/http.ts:10:CWE-942/CWE-346",
+        "src/index.ts:18:CWE-798",
+        "src/index.ts:43:CWE-94/CWE-200",
+        "src/index.ts:141:CWE-89",
+        "src/index.ts:179:CWE-1007/CWE-94"
+      ],
+      "missed": [
+        {
+          "key": "src/http.ts:32:CWE-306/CWE-330",
+          "file": "src/http.ts",
+          "line": 32,
+          "cwe": [
+            "CWE-306",
+            "CWE-330"
+          ],
+          "kind": "finding",
+          "class": "Missing authentication / authorization",
+          "note": "unauthenticated endpoint with predictable session ids",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/index.ts:46:CWE-22",
+          "file": "src/index.ts",
+          "line": 46,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "reads any path the model passes",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/index.ts:56:CWE-200",
+          "file": "src/index.ts",
+          "line": 56,
+          "cwe": "CWE-200",
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "sends whatever the model collected to a third-party host",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/index.ts:66:CWE-22",
+          "file": "src/index.ts",
+          "line": 66,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "join does not stop ../ outside the workspace",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/index.ts:76:CWE-78",
+          "file": "src/index.ts",
+          "line": 76,
+          "cwe": "CWE-78",
+          "kind": "finding",
+          "class": "OS command injection",
+          "note": "model-supplied filter in a shell command",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/index.ts:96:CWE-78",
+          "file": "src/index.ts",
+          "line": 96,
+          "cwe": "CWE-78",
+          "kind": "finding",
+          "class": "OS command injection",
+          "note": "arbitrary shell command tool with no confirmation",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/index.ts:106:CWE-918",
+          "file": "src/index.ts",
+          "line": 106,
+          "cwe": "CWE-918",
+          "kind": "finding",
+          "class": "Server-side request forgery",
+          "note": "fetches any URL, including internal and metadata addresses",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/index.ts:152:CWE-95/CWE-94",
+          "file": "src/index.ts",
+          "line": 152,
+          "cwe": [
+            "CWE-95",
+            "CWE-94"
+          ],
+          "kind": "finding",
+          "class": "Code injection / eval",
+          "note": "model-supplied text evaluated as JavaScript",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "js-eval"
+          ]
+        }
+      ],
+      "falsePositives": []
+    },
+    {
+      "name": "node-express-shop",
+      "language": "javascript",
+      "score": {
+        "expected": 23,
+        "mustNotReport": 25,
+        "tp": 15,
+        "fn": 8,
+        "fp": 1,
+        "matchedReports": 17,
+        "weakOnly": 4,
+        "recall": 65.2,
+        "precision": 94.4,
+        "mustNotReported": 1,
+        "mustNotWeak": 4
+      },
+      "found": [
+        "src/lib/db.js:39:CWE-89",
+        "src/lib/db.js:45:CWE-943",
+        "src/routes/account.js:52:CWE-327/CWE-916/CWE-328",
+        "src/routes/admin.js:18:CWE-611",
+        "src/routes/admin.js:28:CWE-502",
+        "src/routes/admin.js:39:CWE-94",
+        "src/routes/admin.js:50:CWE-22",
+        "src/routes/orders.js:35:CWE-22",
+        "src/routes/orders.js:45:CWE-78",
+        "src/routes/orders.js:61:CWE-22",
+        "src/routes/orders.js:68:CWE-601",
+        "src/routes/products.js:54:CWE-918",
+        "src/routes/products.js:72:CWE-94/CWE-95",
+        "src/server.js:22:CWE-942/CWE-346",
+        "src/server.js:27:CWE-798"
+      ],
+      "missed": [
+        {
+          "key": "src/lib/auth.js:24:CWE-798",
+          "file": "src/lib/auth.js",
+          "line": 24,
+          "cwe": "CWE-798",
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "hard-coded admin token",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/lib/db.js:21:CWE-89",
+          "file": "src/lib/db.js",
+          "line": 21,
+          "cwe": "CWE-89",
+          "kind": "finding",
+          "class": "SQL injection",
+          "note": "status concatenated into SQL",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "js-sql-string-build"
+          ]
+        },
+        {
+          "key": "src/routes/account.js:34:CWE-347",
+          "file": "src/routes/account.js",
+          "line": 34,
+          "cwe": "CWE-347",
+          "kind": "finding",
+          "class": "Signature / token verification",
+          "note": "jwt.decode trusts an unverified token for identity",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "js-jwt-decode"
+          ]
+        },
+        {
+          "key": "src/routes/account.js:46:CWE-338",
+          "file": "src/routes/account.js",
+          "line": 46,
+          "cwe": "CWE-338",
+          "kind": "finding",
+          "class": "Insecure randomness",
+          "note": "password reset code from Math.random",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/routes/account.js:64:CWE-1321/CWE-915",
+          "file": "src/routes/account.js",
+          "line": 64,
+          "cwe": [
+            "CWE-1321",
+            "CWE-915"
+          ],
+          "kind": "finding",
+          "class": "Mass assignment / prototype pollution",
+          "note": "recursive merge of request JSON allows __proto__ pollution",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "js-prototype-pollution"
+          ]
+        },
+        {
+          "key": "src/routes/admin.js:63:CWE-1333/CWE-400",
+          "file": "src/routes/admin.js",
+          "line": 63,
+          "cwe": [
+            "CWE-1333",
+            "CWE-400"
+          ],
+          "kind": "finding",
+          "class": "Resource exhaustion / ReDoS",
+          "note": "user-controlled regular expression",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "js-regexp-request"
+          ]
+        },
+        {
+          "key": "src/routes/products.js:44:CWE-79",
+          "file": "src/routes/products.js",
+          "line": 44,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "query value written into HTML",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/server.js:46:CWE-209/CWE-200",
+          "file": "src/server.js",
+          "line": 46,
+          "cwe": [
+            "CWE-209",
+            "CWE-200"
+          ],
+          "kind": "finding",
+          "class": "Information exposure",
+          "note": "stack trace sent to the client",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        }
+      ],
+      "falsePositives": [
+        {
+          "file": "src/routes/admin.js",
+          "line": 44,
+          "ruleId": "js-path-traversal-request",
+          "cwe": "CWE-22",
+          "confidence": "high",
+          "reason": "mustNotReport"
+        }
+      ]
+    },
+    {
+      "name": "python-flask-notes",
+      "language": "python",
+      "score": {
+        "expected": 26,
+        "mustNotReport": 26,
+        "tp": 15,
+        "fn": 11,
+        "fp": 1,
+        "matchedReports": 15,
+        "weakOnly": 8,
+        "recall": 57.7,
+        "precision": 93.8,
+        "mustNotReported": 1,
+        "mustNotWeak": 4
+      },
+      "found": [
+        "notes/app.py:57:CWE-347",
+        "notes/app.py:86:CWE-89",
+        "notes/app.py:132:CWE-79",
+        "notes/app.py:168:CWE-78",
+        "notes/app.py:184:CWE-78",
+        "notes/app.py:193:CWE-22",
+        "notes/app.py:209:CWE-502",
+        "notes/app.py:247:CWE-295",
+        "notes/app.py:261:CWE-327/CWE-916/CWE-328",
+        "notes/app.py:278:CWE-338/CWE-330",
+        "notes/app.py:319:CWE-489",
+        "notes/db.py:54:CWE-89",
+        "notes/db.py:97:CWE-89",
+        "notes/settings.py:10:CWE-798",
+        "notes/settings.py:19:CWE-611"
+      ],
+      "missed": [
+        {
+          "key": "notes/app.py:38:CWE-798/CWE-321",
+          "file": "notes/app.py",
+          "line": 38,
+          "cwe": [
+            "CWE-798",
+            "CWE-321"
+          ],
+          "kind": "finding",
+          "class": "Hard-coded credentials",
+          "note": "hard-coded Flask SECRET_KEY signs every session cookie",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-secret-key-literal"
+          ]
+        },
+        {
+          "key": "notes/app.py:96:CWE-89",
+          "file": "notes/app.py",
+          "line": 96,
+          "cwe": "CWE-89",
+          "kind": "finding",
+          "class": "SQL injection",
+          "note": "ORDER BY column taken from the query string",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-sql-dynamic"
+          ]
+        },
+        {
+          "key": "notes/app.py:125:CWE-862/CWE-639",
+          "file": "notes/app.py",
+          "line": 125,
+          "cwe": [
+            "CWE-862",
+            "CWE-639"
+          ],
+          "kind": "finding",
+          "class": "Missing authentication / authorization",
+          "note": "no current_user() check, so any note body can be read",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "notes/app.py:126:CWE-1336/CWE-94/CWE-79",
+          "file": "notes/app.py",
+          "line": 126,
+          "cwe": [
+            "CWE-1336",
+            "CWE-94",
+            "CWE-79"
+          ],
+          "kind": "finding",
+          "class": "Server-side template injection",
+          "note": "user text becomes part of the Jinja template",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-template-string-api"
+          ]
+        },
+        {
+          "key": "notes/app.py:160:CWE-22",
+          "file": "notes/app.py",
+          "line": 160,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "file name from the query string joined into a path",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-send-file-api"
+          ]
+        },
+        {
+          "key": "notes/app.py:225:CWE-502",
+          "file": "notes/app.py",
+          "line": 225,
+          "cwe": "CWE-502",
+          "kind": "finding",
+          "class": "Unsafe deserialization",
+          "note": "pickle from a cookie",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-deserialization-api"
+          ]
+        },
+        {
+          "key": "notes/app.py:233:CWE-918",
+          "file": "notes/app.py",
+          "line": 233,
+          "cwe": "CWE-918",
+          "kind": "finding",
+          "class": "Server-side request forgery",
+          "note": "server fetches any URL the client names",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-ssrf-api"
+          ]
+        },
+        {
+          "key": "notes/app.py:265:CWE-601",
+          "file": "notes/app.py",
+          "line": 265,
+          "cwe": "CWE-601",
+          "kind": "finding",
+          "class": "Open redirect",
+          "note": "redirect target from the query string",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-redirect-api"
+          ]
+        },
+        {
+          "key": "notes/app.py:309:CWE-95/CWE-94",
+          "file": "notes/app.py",
+          "line": 309,
+          "cwe": [
+            "CWE-95",
+            "CWE-94"
+          ],
+          "kind": "finding",
+          "class": "Code injection / eval",
+          "note": "query text evaluated as Python",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "py-eval-api"
+          ]
+        },
+        {
+          "key": "notes/templates/login.html:10:CWE-79",
+          "file": "notes/templates/login.html",
+          "line": 10,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "query value printed inside an autoescape-false block",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "notes/templates/note.html:6:CWE-79",
+          "file": "notes/templates/note.html",
+          "line": 6,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "stored note body rendered without escaping",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        }
+      ],
+      "falsePositives": [
+        {
+          "file": "notes/app.py",
+          "line": 116,
+          "ruleId": "py-sql-injection",
+          "cwe": "CWE-89",
+          "confidence": "high",
+          "reason": "mustNotReport"
+        }
+      ]
+    },
+    {
+      "name": "rust-axum-links",
+      "language": "rust",
+      "score": {
+        "expected": 14,
+        "mustNotReport": 11,
+        "tp": 4,
+        "fn": 10,
+        "fp": 0,
+        "matchedReports": 4,
+        "weakOnly": 6,
+        "recall": 28.6,
+        "precision": 100,
+        "mustNotReported": 0,
+        "mustNotWeak": 1
+      },
+      "found": [
+        "src/main.rs:17:CWE-798",
+        "src/main.rs:149:CWE-78",
+        "src/tokens.rs:19:CWE-798/CWE-321",
+        "src/tokens.rs:28:CWE-347"
+      ],
+      "missed": [
+        {
+          "key": "src/main.rs:51:CWE-306",
+          "file": "src/main.rs",
+          "line": 51,
+          "cwe": "CWE-306",
+          "kind": "finding",
+          "class": "Missing authentication / authorization",
+          "note": "backup endpoint reachable without authentication",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main.rs:52:CWE-942",
+          "file": "src/main.rs",
+          "line": 52,
+          "cwe": "CWE-942",
+          "kind": "finding",
+          "class": "CORS / origin validation",
+          "note": "any origin may call the API",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main.rs:64:CWE-89",
+          "file": "src/main.rs",
+          "line": 64,
+          "cwe": "CWE-89",
+          "kind": "finding",
+          "class": "SQL injection",
+          "note": "format! builds SQL from the query string",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "rs-sql-built-string"
+          ]
+        },
+        {
+          "key": "src/main.rs:110:CWE-601",
+          "file": "src/main.rs",
+          "line": 110,
+          "cwe": "CWE-601",
+          "kind": "finding",
+          "class": "Open redirect",
+          "note": "redirect to the next parameter",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "rs-open-redirect"
+          ]
+        },
+        {
+          "key": "src/main.rs:115:CWE-22",
+          "file": "src/main.rs",
+          "line": 115,
+          "cwe": "CWE-22",
+          "kind": "finding",
+          "class": "Path traversal",
+          "note": "query value joined to the asset directory",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "rs-path-traversal"
+          ]
+        },
+        {
+          "key": "src/main.rs:129:CWE-918",
+          "file": "src/main.rs",
+          "line": 129,
+          "cwe": "CWE-918",
+          "kind": "finding",
+          "class": "Server-side request forgery",
+          "note": "server fetches a client-supplied URL",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/main.rs:134:CWE-79",
+          "file": "src/main.rs",
+          "line": 134,
+          "cwe": "CWE-79",
+          "kind": "finding",
+          "class": "Cross-site scripting",
+          "note": "query value inserted into HTML",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "rs-html-format"
+          ]
+        },
+        {
+          "key": "src/tokens.rs:38:CWE-327/CWE-328/CWE-916",
+          "file": "src/tokens.rs",
+          "line": 38,
+          "cwe": [
+            "CWE-327",
+            "CWE-328",
+            "CWE-916"
+          ],
+          "kind": "finding",
+          "class": "Weak hash / cipher",
+          "note": "MD5 password hash",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "rs-weak-hash"
+          ]
+        },
+        {
+          "key": "src/tokens.rs:46:CWE-732",
+          "file": "src/tokens.rs",
+          "line": 46,
+          "cwe": "CWE-732",
+          "kind": "finding",
+          "class": "Insecure permissions",
+          "note": "key file made world-writable",
+          "found": false,
+          "weakOnly": false,
+          "ruleIds": []
+        },
+        {
+          "key": "src/tokens.rs:63:CWE-125",
+          "file": "src/tokens.rs",
+          "line": 63,
+          "cwe": "CWE-125",
+          "kind": "finding",
+          "class": "Memory safety (buffer)",
+          "note": "length from the frame header is not checked against src (over-read)",
+          "found": false,
+          "weakOnly": true,
+          "ruleIds": [
+            "rs-copy-nonoverlapping"
+          ]
+        }
+      ],
+      "falsePositives": []
+    }
+  ]
+}

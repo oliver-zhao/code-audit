@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github@2025.4.8"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}" }
+    },
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/"]
+    },
+    "notes": {
+      "command": "npx",
+      "args": ["-y", "notes-mcp"]
+    },
+    "search": {
+      "type": "http",
+      "url": "http://search.shelfwise.internal:8080/mcp",
+      "headers": { "Authorization": "Bearer mcp-live-7f2c9a4e1b8d3f6a" }
+    }
+  }
+}

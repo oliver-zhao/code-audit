@@ -50,6 +50,13 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Benchmark regression gate
+        # Scores the rules on benchmarks/ (offline, built-in engines, so the
+        # result is deterministic) and fails when recall or precision is more
+        # than 2 points below benchmarks/results.json. One combination is enough.
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: node scripts/benchmark.mjs --check
+
       - name: License check
         run: pnpm run check:licenses
 

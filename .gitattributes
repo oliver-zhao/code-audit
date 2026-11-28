@@ -1,0 +1,3 @@
+# The benchmark projects are data with known vulnerabilities (benchmarks/README.md):
+# keep them out of the language statistics and mark them as not part of the product.
+benchmarks/** linguist-vendored

@@ -1,0 +1,20 @@
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      DATABASE_URL: postgres://api@db/api
+      SESSION_SECRET: ${SESSION_SECRET}
+  db:
+    image: postgres:16.4
+    environment:
+      POSTGRES_PASSWORD: Pg-Adm1n-2024!
+    ports:
+      - "5432:5432"
+  agent:
+    image: registry.internal/observability/agent:3.2.1
+    privileged: true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./agent.yml:/etc/agent/agent.yml:ro

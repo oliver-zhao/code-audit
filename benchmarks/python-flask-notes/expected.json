@@ -1,0 +1,406 @@
+{
+  "project": "python-flask-notes",
+  "language": "python",
+  "framework": "Flask",
+  "description": "Team notes service: search, attachments, imports, login.",
+  "findings": [
+    {
+      "file": "notes/app.py",
+      "line": 38,
+      "cwe": [
+        "CWE-798",
+        "CWE-321"
+      ],
+      "kind": "finding",
+      "note": "hard-coded Flask SECRET_KEY signs every session cookie",
+      "snippet": "app.config[\"SECRET_KEY\"] = \"notes-dev-4f8a9c2e7b1d\""
+    },
+    {
+      "file": "notes/app.py",
+      "line": 57,
+      "cwe": "CWE-347",
+      "kind": "finding",
+      "note": "JWT accepted without verifying its signature",
+      "snippet": "claims = jwt.decode(token, options={\"verify_signature\": False})"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 86,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "search term formatted into SQL",
+      "snippet": "cur.execute(f\"SELECT id, title FROM notes WHERE owner = '{user}' AND body LIKE '"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 96,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "ORDER BY column taken from the query string",
+      "snippet": "cur.execute(\"SELECT id, title FROM notes WHERE owner = ? ORDER BY %s\" % order, ("
+    },
+    {
+      "file": "notes/app.py",
+      "line": 125,
+      "cwe": [
+        "CWE-862",
+        "CWE-639"
+      ],
+      "kind": "finding",
+      "note": "no current_user() check, so any note body can be read",
+      "snippet": "body = db.note_body(g.conn, note_id)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 126,
+      "cwe": [
+        "CWE-1336",
+        "CWE-94",
+        "CWE-79"
+      ],
+      "kind": "finding",
+      "note": "user text becomes part of the Jinja template",
+      "snippet": "return render_template_string(template, body=body)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 132,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "request text marked safe without escaping",
+      "snippet": "return Markup(\"<div class='banner'>\" + message + \"</div>\")"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 160,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "file name from the query string joined into a path",
+      "snippet": "return send_file(os.path.join(EXPORT_DIR, name))"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 168,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "form value interpolated into a shell command",
+      "snippet": "subprocess.run(f\"convert {src} -resize {size} {src}.png\", shell=True, check=True"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 184,
+      "cwe": "CWE-78",
+      "kind": "finding",
+      "note": "printer name from the form runs in a shell",
+      "snippet": "os.system(\"lp -d \" + printer + \" \" + os.path.join(UPLOAD_DIR, secure_filename(na"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 193,
+      "cwe": "CWE-22",
+      "kind": "finding",
+      "note": "tar members can escape the target directory",
+      "snippet": "archive.extractall(UPLOAD_DIR)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 209,
+      "cwe": "CWE-502",
+      "kind": "finding",
+      "note": "full YAML loader on request data",
+      "snippet": "doc = yaml.load(request.data, Loader=yaml.Loader)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 225,
+      "cwe": "CWE-502",
+      "kind": "finding",
+      "note": "pickle from a cookie",
+      "snippet": "saved = pickle.loads(b64decode(blob))"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 233,
+      "cwe": "CWE-918",
+      "kind": "finding",
+      "note": "server fetches any URL the client names",
+      "snippet": "page = requests.get(target, timeout=5)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 247,
+      "cwe": "CWE-295",
+      "kind": "finding",
+      "note": "TLS certificate verification disabled",
+      "snippet": "resp = requests.get(\"https://mirror.internal.example.net/health\", verify=False, "
+    },
+    {
+      "file": "notes/app.py",
+      "line": 261,
+      "cwe": [
+        "CWE-327",
+        "CWE-916",
+        "CWE-328"
+      ],
+      "kind": "finding",
+      "note": "unsalted MD5 password hash",
+      "snippet": "digest = hashlib.md5(password.encode()).hexdigest()"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 265,
+      "cwe": "CWE-601",
+      "kind": "finding",
+      "note": "redirect target from the query string",
+      "snippet": "return redirect(next_url)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 278,
+      "cwe": [
+        "CWE-338",
+        "CWE-330"
+      ],
+      "kind": "finding",
+      "note": "reset token from a non-cryptographic PRNG",
+      "snippet": "token = \"\".join(random.choice(\"abcdefghijklmnopqrstuvwxyz0123456789\") for _ in r"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 309,
+      "cwe": [
+        "CWE-95",
+        "CWE-94"
+      ],
+      "kind": "finding",
+      "note": "query text evaluated as Python",
+      "snippet": "return jsonify({\"result\": eval(expr)})"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 319,
+      "cwe": "CWE-489",
+      "kind": "finding",
+      "note": "Werkzeug debugger enabled",
+      "snippet": "app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+    },
+    {
+      "file": "notes/db.py",
+      "line": 54,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "values formatted into the SQL text",
+      "snippet": "query = \"SELECT id FROM notes WHERE owner = '%s' AND title = '%s'\" % (owner, tit"
+    },
+    {
+      "file": "notes/db.py",
+      "line": 97,
+      "cwe": "CWE-89",
+      "kind": "finding",
+      "note": "tag concatenated into an executescript call",
+      "snippet": "conn.executescript(\"DELETE FROM notes WHERE tag = '\" + tag + \"';\")"
+    },
+    {
+      "file": "notes/settings.py",
+      "line": 10,
+      "cwe": "CWE-798",
+      "kind": "finding",
+      "note": "database password embedded in a connection URL",
+      "snippet": "DATABASE_URL = \"postgresql://notes:Tr0ub4dor-notes@db.internal:5432/notes\""
+    },
+    {
+      "file": "notes/settings.py",
+      "line": 19,
+      "cwe": "CWE-611",
+      "kind": "finding",
+      "note": "external entities resolved",
+      "snippet": "parser = etree.XMLParser(resolve_entities=True, no_network=False)"
+    },
+    {
+      "file": "notes/templates/login.html",
+      "line": 10,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "query value printed inside an autoescape-false block",
+      "snippet": "<p class=\"hint\">{{ request.args.get('hint', '') }}</p>"
+    },
+    {
+      "file": "notes/templates/note.html",
+      "line": 6,
+      "cwe": "CWE-79",
+      "kind": "finding",
+      "note": "stored note body rendered without escaping",
+      "snippet": "<div class=\"body\">{{ note.body | safe }}</div>"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "notes/app.py",
+      "line": 39,
+      "reason": "signing key read from the environment",
+      "snippet": "app.config[\"JWT_KEY\"] = os.environ[\"NOTES_JWT_KEY\"]"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 42,
+      "reason": "constant path join, no user input",
+      "snippet": "UPLOAD_DIR = os.path.join(os.path.dirname(__file__), \"uploads\")"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 51,
+      "reason": "signature verified with a pinned algorithm",
+      "snippet": "claims = jwt.decode(token, app.config[\"JWT_KEY\"], algorithms=[\"HS256\"])"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 87,
+      "reason": "f-string in a log call, not SQL",
+      "snippet": "log.info(f\"search by {user}: {term!r}\")"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 104,
+      "reason": "bound parameters",
+      "snippet": "cur.execute(\"SELECT * FROM notes WHERE id = ? AND owner = ?\", (note_id, user))"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 108,
+      "reason": "template file with autoescaping",
+      "snippet": "return render_template(\"note.html\", note=row)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 116,
+      "reason": "only placeholders are concatenated; values are bound",
+      "snippet": "g.conn.execute(\"DELETE FROM notes WHERE owner = ? AND id IN (\" + marks + \")\", (u"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 138,
+      "reason": "value escaped before it is inserted into markup",
+      "snippet": "return Markup(\"<span>%s</span>\") % escape(message)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 146,
+      "reason": "secure_filename strips directory parts",
+      "snippet": "file.save(os.path.join(UPLOAD_DIR, name))"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 153,
+      "reason": "send_from_directory refuses paths outside the directory",
+      "snippet": "return send_from_directory(UPLOAD_DIR, name)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 176,
+      "reason": "argument list without a shell",
+      "snippet": "result = subprocess.run([\"tesseract\", src, \"stdout\"], capture_output=True, text="
+    },
+    {
+      "file": "notes/app.py",
+      "line": 202,
+      "reason": "the data filter rejects absolute paths and links",
+      "snippet": "archive.extractall(UPLOAD_DIR, filter=\"data\")"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 216,
+      "reason": "safe_load builds plain data only",
+      "snippet": "doc = yaml.safe_load(request.data)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 241,
+      "reason": "fixed internal endpoint",
+      "snippet": "resp = requests.post(PREVIEW_API, json=payload, timeout=10)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 270,
+      "reason": "redirect to an internal route",
+      "snippet": "resp = make_response(redirect(url_for(\"login_form\")))"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 286,
+      "reason": "CSPRNG token",
+      "snippet": "token = secrets.token_urlsafe(32)"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 294,
+      "reason": "content hash for caching, not a password",
+      "snippet": "etag = hashlib.sha256(data).hexdigest()"
+    },
+    {
+      "file": "notes/app.py",
+      "line": 303,
+      "reason": "random colour choice, no security purpose",
+      "snippet": "return jsonify({\"accent\": random.choice(palette)})"
+    },
+    {
+      "file": "notes/db.py",
+      "line": 33,
+      "reason": "constant schema script",
+      "snippet": "conn.executescript(SCHEMA)"
+    },
+    {
+      "file": "notes/db.py",
+      "line": 40,
+      "reason": "placeholders for both values",
+      "snippet": "\"SELECT id, title, tag FROM notes WHERE owner = ? AND tag = ? ORDER BY created_a"
+    },
+    {
+      "file": "notes/db.py",
+      "line": 49,
+      "reason": "column checked against an allow list, values bound",
+      "snippet": "query = \"SELECT id, title FROM notes WHERE owner = ? AND {} = ?\".format(column)"
+    },
+    {
+      "file": "notes/settings.py",
+      "line": 9,
+      "reason": "password read from the environment",
+      "snippet": "SMTP_PASSWORD = os.environ.get(\"NOTES_SMTP_PASSWORD\", \"\")"
+    },
+    {
+      "file": "notes/settings.py",
+      "line": 24,
+      "reason": "defusedxml refuses entity expansion",
+      "snippet": "return SafeET.fromstring(xml_bytes)"
+    },
+    {
+      "file": "notes/settings.py",
+      "line": 28,
+      "reason": "stdlib ElementTree does not fetch external entities",
+      "snippet": "tree = ElementTree.parse(path)"
+    },
+    {
+      "file": "notes/templates/login.html",
+      "line": 3,
+      "reason": "url_for builds and escapes the URL",
+      "snippet": "<form method=\"post\" action=\"{{ url_for('login', next=request.args.get('next', '/"
+    },
+    {
+      "file": "notes/templates/note.html",
+      "line": 4,
+      "reason": "autoescaped variable",
+      "snippet": "<h1>{{ note.title }}</h1>"
+    }
+  ],
+  "dependencies": [
+    {
+      "file": "requirements.txt",
+      "line": 2,
+      "package": "requests",
+      "advisories": [
+        "CVE-2024-47081"
+      ],
+      "note": ".netrc credentials leak to other hosts",
+      "snippet": "requests==2.32.3"
+    }
+  ]
+}

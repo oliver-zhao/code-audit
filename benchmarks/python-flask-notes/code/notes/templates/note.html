@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<article class="note">
+  <h1>{{ note.title }}</h1>
+  <div class="tag">{{ note.tag | default("untagged") }}</div>
+  <div class="body">{{ note.body | safe }}</div>
+  <footer>Last edited {{ note.created_at }}</footer>
+</article>
+{% endblock %}

@@ -97,6 +97,14 @@ requirements for a rule contribution:
 6. **Measure on real code when you can.** A rule that fires many times on a
    well-maintained public project is probably a hotspot, not a finding. Scan
    only; never execute the code of a project you scan.
+7. **Keep the benchmark baseline current.** `node scripts/benchmark.mjs`
+   scores the rules on the projects in `benchmarks/` (recall and precision
+   against known answers; see [benchmarks/README.md](benchmarks/README.md)).
+   CI fails when an annotated finding that the baseline found is lost, when
+   a safe line gets a new finding, or when recall or precision drops by more
+   than 2 points. When a rule change moves the numbers, run `node scripts/benchmark.mjs --update` and commit
+   `benchmarks/results.json` and `benchmarks/RESULTS.md` with it. Do not
+   edit the benchmark code or its annotations to fit a rule.
 
 ## Do not weaken tests
 
