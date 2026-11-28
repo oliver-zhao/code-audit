@@ -108,3 +108,49 @@ describe("path containment with dot-dot-prefixed names", () => {
     expect(result.findings.some((finding) => finding.file === "app.js" && finding.status !== "suppressed")).toBe(true);
   });
 });
+
+describe("0.5.0 smoke-test fixes (verify-fix)", () => {
+  it("does not count re.compile as indirection residue, and a still-matching hotspot rule is inconclusive", async () => {
+    const { verifyFix } = await import("../src/fixVerify.js");
+    const root = dir("vf-smoke", {
+      "app.py": [
+        "import os, re, requests",
+        "from flask import request",
+        "def run():",
+        '    os.system("ping " + request.args["h"])',
+        "def fetch():",
+        '    return requests.get(request.args["u"], timeout=5)',
+        "",
+      ].join("\n"),
+    });
+    const result = await scanProject({ root, offline: true, engines: ["builtin"], noBaseline: true });
+    const command = result.findings.find((finding) => finding.ruleId === "py-command-injection");
+    const ssrf = [...result.findings, ...result.hotspots].find((finding) => finding.ruleId === "py-ssrf-api");
+    expect(command).toBeDefined();
+    fs.writeFileSync(
+      path.join(root, "app.py"),
+      [
+        "import re, subprocess, requests",
+        "from flask import request",
+        'HOST_RE = re.compile(r"[a-z.]+")',
+        "def run():",
+        '    h = request.args["h"]',
+        "    if HOST_RE.fullmatch(h):",
+        '        subprocess.run(["ping", "-c", "1", h], check=True)',
+        "def fetch():",
+        '    u = request.args["u"]',
+        '    if not u.startswith("https://api.example.com/"):',
+        "        raise ValueError(u)",
+        "    return requests.get(u, timeout=5)",
+        "",
+      ].join("\n"),
+    );
+    const checked = (await verifyFix(result.runId, command!.id, { root })).checks[0];
+    expect(checked?.result).toBe("not_detected");
+    expect(checked?.residue ?? []).toEqual([]);
+    if (ssrf && ssrf.kind === "hotspot") {
+      const hot = (await verifyFix(result.runId, ssrf.id, { root })).checks[0];
+      expect(hot?.result).not.toBe("still_vulnerable");
+    }
+  }, 120_000);
+});

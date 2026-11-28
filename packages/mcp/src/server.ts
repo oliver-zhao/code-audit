@@ -1866,6 +1866,8 @@ async function verifyFixTool(base: ServerBase, args: Record<string, unknown>): P
               kind: String(item.kind).slice(0, 40),
               token: String(item.token).replace(/[^A-Za-z0-9_.:()=\[\]-]/g, "_").slice(0, 80),
               line: item.line,
+              // A residue in another changed file names it (path characters only).
+              ...(item.file ? { file: String(item.file).replace(/[^A-Za-z0-9_./@+-]/g, "_").slice(0, 200) } : {}),
             })),
           }
         : {}),

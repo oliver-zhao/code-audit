@@ -119,6 +119,7 @@ export const FIX_REASONS = {
   offline: "inconclusive",
   "history-finding": "inconclusive",
   "no-engine": "inconclusive",
+  "hotspot-rule": "inconclusive",
 } as const satisfies Record<string, FixResult>;
 export type FixReason = keyof typeof FIX_REASONS;
 
@@ -514,7 +515,8 @@ const INDIRECTION = new RegExp(
     String.raw`\b__dict__\b`,
     String.raw`\bvars\s*\(`,
     String.raw`\b(?:methodcaller|attrgetter)\b`,
-    String.raw`\bcompile\s*\(`,
+    // The builtin compile(), not re.compile() or another method of that name.
+    String.raw`(?<![.\w])compile\s*\(`,
     String.raw`\b(?:eval|exec)\s*\([^\n]{0,300}(?:\+|%|\.format\(|\bf["'])`,
     String.raw`\*\*\s*[{\w]`,
     String.raw`\b(?:b64decode|b32decode|b16decode|a85decode|base64|atob|fromCharCode|unhexlify|fromhex|codecs\.decode|decompress)\b`,
@@ -594,9 +596,13 @@ function changedLinesOf(context: Context, file: string, text: string): (line: nu
  * or changed since the scan (by the content hashes in lines.json). A file the
  * scan did not have counts as changed.
  */
-function changedFileIndirection(context: Context, rule: LoadedRule, skip: string): ResidueWarning[] {
+function changedFileIndirection(context: Context, rule: LoadedRule, skip: string, tokens: readonly string[]): ResidueWarning[] {
   const recorded = context.snapshot?.inventory;
   if (!recorded) return [];
+  // In another existing file an indirection counts only near something the
+  // rule is about (a token of the rule within five lines); in a new file it
+  // counts on its own.
+  const near = tokens.map((token) => tokenPattern(token));
   const warnings: ResidueWarning[] = [];
   for (const entry of extendedFiles(context)) {
     if (warnings.length >= 5) break;
@@ -610,7 +616,16 @@ function changedFileIndirection(context: Context, rule: LoadedRule, skip: string
     if (text === undefined) continue;
     if (recorded[entry.relPath] === sha256Hex(text).slice(0, 16)) continue;
     const lines = splitLines(normalizeText(text));
-    const index = lines.findIndex((line) => INDIRECTION.test(line.slice(0, MAX_PATTERN_LINE_LENGTH * 10)));
+    const index = lines.findIndex((line, at) => {
+      if (!INDIRECTION.test(line.slice(0, MAX_PATTERN_LINE_LENGTH * 10))) return false;
+      // A file the scan did not have (a new helper) counts on its own.
+      if (near.length === 0 || recorded[entry.relPath] === undefined) return true;
+      for (let other = Math.max(0, at - 5); other <= Math.min(lines.length - 1, at + 5); other += 1) {
+        const text = (lines[other] ?? "").slice(0, MAX_PATTERN_LINE_LENGTH * 10);
+        if (near.some((pattern) => pattern.test(text))) return true;
+      }
+      return false;
+    });
     if (index >= 0) {
       warnings.push({
         kind: "indirection",
@@ -796,6 +811,15 @@ async function checkBuiltinRule(context: Context, finding: Finding, file: FileSt
         { matches: plain.matches, ...(plain.newFingerprint ? { newFingerprint: plain.newFingerprint } : {}) },
       );
     }
+    if (rule.kind === "hotspot") {
+      // A hotspot rule flags the API wherever it is called; a check before
+      // the call (an allowlist, a parser) cannot make it go away.
+      return decision(
+        "hotspot-rule",
+        "the rule is a hotspot: it reports every call of the API, so a check added before the call cannot be seen by it; review the change yourself",
+        { matches: plain.matches },
+      );
+    }
     return plain;
   }
   const moved = newHits(context, finding, all);
@@ -821,7 +845,7 @@ async function checkBuiltinRule(context: Context, finding: Finding, file: FileSt
     : plain;
   return withResidue(rotated, [
     ...residueOf(rule, group, file.text, region ?? unmappedRegion(finding), changedLinesOf(context, finding.file, file.text)),
-    ...changedFileIndirection(context, rule, finding.file),
+    ...changedFileIndirection(context, rule, finding.file, tokens),
   ]);
 }
 
