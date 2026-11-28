@@ -13,6 +13,7 @@ export * from "./frontmatter.js";
 export * from "./redact.js";
 export * from "./secrets.js";
 export * from "./sca.js";
+export * from "./typosquat.js";
 export * from "./pypi.js";
 export * from "./toml.js";
 export * from "./coverage.js";

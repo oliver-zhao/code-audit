@@ -391,7 +391,7 @@ const MAX_INCLUDE_DEPTH = 32;
  * include or a sibling manifest). The target must resolve, after following
  * symbolic links, to a regular file inside the root.
  */
-function readJailedFile(
+export function readJailedFile(
   root: string,
   relPath: string,
 ): { rel: string; content: string } | { error: string } {
@@ -2524,6 +2524,12 @@ export interface ScaOptions {
   retryBaseMs?: number;
   /** Lockfile relative paths already covered by an external scanner. */
   skipLockfiles?: string[];
+  /**
+   * Still parse the `skipLockfiles` (without querying OSV.dev for them) and
+   * return their packages in `coveredPackages`, for checks that need every
+   * dependency name (the typosquatting check).
+   */
+  parseSkippedLockfiles?: boolean;
   /** Injectable delay so tests do not wait for real backoff. */
   sleep?: (ms: number) => Promise<void>;
   /** Injectable dependency-file parser (tests); defaults to `parseLockfile`. */
@@ -2591,6 +2597,11 @@ export interface ScaResult {
   unresolvedManifests: string[];
   /** True only when an OSV query or detail request failed (partial failure). */
   degraded: boolean;
+  /**
+   * With `parseSkippedLockfiles`: packages of the lockfiles another scanner
+   * covers. They are not queried and not in `packages`.
+   */
+  coveredPackages?: ScaPackage[];
 }
 
 function truncate(value: string, max = 300): string {
@@ -2932,8 +2943,10 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   const nugetCache: NuGetCache = new Map();
   const nugetLocks = nugetLockStates(options.root, options.inventory, nugetCache);
 
+  const coveredPackages: ScaPackage[] = [];
   for (const lockfile of options.inventory.lockfiles) {
-    if (skipLockfiles.has(lockfile.relPath)) continue;
+    const covered = skipLockfiles.has(lockfile.relPath);
+    if (covered && options.parseSkippedLockfiles !== true) continue;
     const base = path.basename(lockfile.relPath);
     if (base === "go.sum" || base === "yarn.lock") continue;
     // Directory.Build.props and friends are read through the projects.
@@ -2943,9 +2956,11 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
     try {
       content = fs.readFileSync(abs, "utf8");
     } catch (error) {
-      warnings.push(
-        `${lockfile.relPath}: cannot read lockfile (${error instanceof Error ? error.message : String(error)})`,
-      );
+      if (!covered) {
+        warnings.push(
+          `${lockfile.relPath}: cannot read lockfile (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
       continue;
     }
     // One hostile or broken dependency file must never abort the scan: any
@@ -2953,23 +2968,35 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
     let parsed: ParsedDependencies;
     try {
       const manifest = readSiblingManifest(options.root, lockfile.relPath, manifestPaths);
-      if (manifest?.warning && !seenWarnings.has(manifest.warning)) {
+      if (manifest?.warning && !covered && !seenWarnings.has(manifest.warning)) {
         seenWarnings.add(manifest.warning);
         warnings.push(manifest.warning);
       }
       parsed = (options.parseLockfile ?? parseLockfile)(lockfile.relPath, content, {
         root: options.root,
         directNames: manifest,
-        visitedRequirements,
+        // A covered file must not mark an `-r` include as read for the
+        // files that are queried.
+        visitedRequirements: covered ? new Set<string>() : visitedRequirements,
         nugetCache,
         nugetLocks,
       });
     } catch (error) {
+      if (covered) continue;
       warnings.push(
         `${lockfile.relPath}: dependency file could not be parsed and was skipped (${
           error instanceof Error ? error.message : String(error)
         })`,
       );
+      continue;
+    }
+    if (covered) {
+      // Names only (another scanner reports the advisories): same caps, no
+      // warnings, since that scanner reads the file itself.
+      for (const pkg of parsed.packages) {
+        if (coveredPackages.length >= MAX_DEPENDENCIES_PER_SCAN) break;
+        coveredPackages.push(pkg);
+      }
       continue;
     }
     // Caps are counted per declaring file (an `-r` include is its own file).
@@ -3023,6 +3050,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       vulnIds: [],
       unresolvedManifests,
       degraded: false,
+      ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
     };
   }
 
@@ -3038,6 +3066,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       vulnIds: [],
       unresolvedManifests,
       degraded: false,
+      ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
     };
   }
 
@@ -3172,5 +3201,6 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
     vulnIds,
     unresolvedManifests,
     degraded,
+    ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
   };
 }

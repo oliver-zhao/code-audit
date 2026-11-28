@@ -723,6 +723,13 @@ export const BUILTIN_FINDING_TEXT_ZH: Readonly<
     remediation:
       "提交锁文件（package-lock.json、pnpm-lock.yaml、yarn.lock、poetry.lock 或 requirements.txt），并按锁文件安装。",
   },
+  "dep-typosquat": {
+    title: "依赖名与热门包名相似（疑似仿冒包）",
+    message:
+      "该依赖名与同一生态的某个热门包名只差一处拼写、分隔符、形近字符、语言前后缀或命名空间；仿冒包正是靠这种名字被误装。证据中给出相似的热门包名和编辑距离。",
+    remediation:
+      "确认该依赖确实是你要的包（发布者、源码仓库、下载量）。如果本意是证据中的热门包，改正名字后重新安装；如果不是，在忽略文件中写明原因。",
+  },
 };
 
 /** Bilingual label table of the Markdown report; both languages have the same keys. */

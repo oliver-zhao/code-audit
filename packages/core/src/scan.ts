@@ -75,6 +75,7 @@ import {
   assertRunFilesFit,
 } from "./runstore.js";
 import { runSca, manifestLockfileIssues, type HttpClient, type ScaResult } from "./sca.js";
+import { runTyposquat } from "./typosquat.js";
 import { scanSecrets } from "./secrets.js";
 import {
   loadIgnoreFile,
@@ -238,6 +239,14 @@ export interface ScanOptions {
   importsInsideRoot?: boolean;
   /** Bytes of all imported SARIF files together (CLI `--max-sarif-mib`). */
   importMaxTotalBytes?: number;
+  /**
+   * Typosquatting check (`dep-typosquat`): also compare the transitive
+   * dependencies of lockfiles, not only the direct ones
+   * (`--typosquat-transitive`).
+   */
+  typosquatTransitive?: boolean;
+  /** Popular-packages list of the typosquatting check (testing); defaults to the bundled one. */
+  popularPackagesFile?: string;
 }
 
 /** True when `file` is `root` or lies below it (both absolute). */
@@ -1228,9 +1237,28 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           http: options.http,
           timeoutMs: 10_000,
           skipLockfiles: osvReportedFiles,
+          parseSkippedLockfiles: true,
         })
       : emptySca();
     for (const warning of scaResult.warnings) warnings.push(warning);
+    // ---- Typosquatting check over the same dependency names (offline) ----
+    const typosquatTransitive = options.typosquatTransitive === true;
+    const typosquat = builtinEnabled
+      ? runTyposquat({
+          root: validated.root,
+          inventory: inv,
+          packages: [...scaResult.packages, ...(scaResult.coveredPackages ?? [])],
+          transitive: typosquatTransitive,
+          dataFile: options.popularPackagesFile,
+        })
+      : undefined;
+    for (const warning of typosquat?.warnings ?? []) warnings.push(warning);
+    engines.push({
+      name: "typosquat",
+      enabled: builtinEnabled && typosquat?.status === "ok",
+      status: typosquat ? typosquat.status : "disabled",
+      detail: typosquat ? typosquat.detail : "builtin engine not selected",
+    });
     engines.push({
       name: "osv",
       enabled: builtinEnabled && !offline,
@@ -1365,6 +1393,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           disambiguateFingerprints([
             ...ruleHotspots,
             ...lockfileHotspots,
+            ...(typosquat?.hotspots ?? []),
             ...inlineSuppressedHotspots,
           ]),
         ).map(withPathContext),
@@ -1703,6 +1732,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         includeDev,
         includePlaceholders,
         untrusted,
+        ...(typosquatTransitive ? { typosquatTransitive: true } : {}),
         history: historyOption ? (historyOption.range ?? true) : false,
         // `--untrusted` with an operator's ignore file outside the repository.
         ...(operatorIgnoreFile && explicitIgnoreFile

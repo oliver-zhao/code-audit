@@ -10752,6 +10752,41 @@
       "ruleId": "agent-cloud-upload-secrets",
       "language": "markdown",
       "kind": "finding"
+    },
+    {
+      "file": "typosquat/package.json",
+      "line": 6,
+      "ruleId": "dep-typosquat",
+      "language": "json",
+      "kind": "hotspot"
+    },
+    {
+      "file": "typosquat/package.json",
+      "line": 7,
+      "ruleId": "dep-typosquat",
+      "language": "json",
+      "kind": "hotspot"
+    },
+    {
+      "file": "typosquat/package.json",
+      "line": 8,
+      "ruleId": "dep-typosquat",
+      "language": "json",
+      "kind": "hotspot"
+    },
+    {
+      "file": "typosquat/requirements.txt",
+      "line": 1,
+      "ruleId": "dep-typosquat",
+      "language": "requirements",
+      "kind": "hotspot"
+    },
+    {
+      "file": "typosquat/requirements.txt",
+      "line": 2,
+      "ruleId": "dep-typosquat",
+      "language": "requirements",
+      "kind": "hotspot"
     }
   ],
   "opengrep": [
