@@ -222,7 +222,7 @@ const EN = {
   lowBreakdown:
     "code {code} · secrets {secrets} · configuration/IaC {config} · dependency advisories {advisories}",
   lowPackages: "(vulnerable packages: {packages})",
-  hotspotLine: "Review hotspots (uses of dangerous APIs, not counted above): {n}",
+  hotspotLine: "Review hotspots (dangerous API uses and look-alike dependency names, not counted above): {n}",
   loweredLine: "Confidence lowered by the scan on {n} active findings",
   loweredLineOne: "Confidence lowered by the scan on 1 active finding",
   loweredReasons:
@@ -335,7 +335,7 @@ const EN = {
     "Low-confidence dependency advisories: {advisories} (vulnerable packages: {packages}). They are listed in the dependency section, marked in the Advisories column.",
   noneLowConfidence: "No low-confidence candidates.",
   hotspotsNote:
-    "These are uses of dangerous APIs, not confirmed vulnerabilities; a host agent or human should review them in context. Details are in the hotspots array of findings.json.",
+    "These are uses of dangerous APIs and dependency names that look like popular packages, not confirmed vulnerabilities; a host agent or human should review them in context. Details are in the hotspots array of findings.json.",
   noneHotspots: "No hotspots to review.",
   ruleId: "Rule ID",
   ruleTitle: "Title",
@@ -510,7 +510,7 @@ const ZH: Labels = {
   lowLine: "低置信度候选（置信度低于 {minConfidence}，不计入上表）：{n}",
   lowBreakdown: "代码 {code} · 密钥 {secrets} · 配置/IaC {config} · 依赖公告 {advisories}",
   lowPackages: "（涉及的包：{packages}）",
-  hotspotLine: "复核热点（危险 API 的使用位置，不计入上表）：{n}",
+  hotspotLine: "复核热点（危险 API 的使用位置与仿冒嫌疑依赖名，不计入上表）：{n}",
   loweredLine: "{n} 条有效发现的置信度被调低",
   loweredLineOne: "1 条有效发现的置信度被调低",
   loweredReasons: "路径上下文 {path} · 占位值 {placeholder} · 开发依赖 {dev}",
@@ -621,7 +621,7 @@ const ZH: Labels = {
     "低置信度依赖公告：{advisories}（涉及的包：{packages}）。它们列在依赖章节中，并在“公告数”一列标注。",
   noneLowConfidence: "无低置信度候选。",
   hotspotsNote:
-    "以下为危险 API 的使用位置，未确认存在漏洞；请由宿主 Agent 或人工结合上下文复核。明细见 findings.json 的 hotspots 数组。",
+    "以下为危险 API 的使用位置和与热门包名相似的依赖名，未确认存在漏洞；请由宿主 Agent 或人工结合上下文复核。明细见 findings.json 的 hotspots 数组。",
   noneHotspots: "无复核热点。",
   ruleId: "规则 ID",
   ruleTitle: "标题",
@@ -1075,7 +1075,7 @@ export const HEADLINE_CATEGORIES = [
 export type HeadlineCategory = (typeof HEADLINE_CATEGORIES)[number];
 
 export function headlineCategory(finding: Finding): HeadlineCategory {
-  if (finding.category === "sca") return "dependencies";
+  if (finding.category === "sca" || finding.ruleId === "dep-typosquat") return "dependencies";
   if (finding.category === "secrets") return "secrets";
   if (finding.category === "config") return "config";
   return "code";
@@ -3628,14 +3628,20 @@ export function renderMarkdown(input: ReportContext): string {
           ...(original && original !== finding.confidence ? [confidenceText(finding)] : []),
           ...(reviewed ? [`${l.status}: ${reviewed}`] : []),
         ];
-        return locationText(finding) + (notes.length > 0 ? ` (${notes.join(", ")})` : "");
+        // One rule, many packages: name each one (the title names one only).
+        const what = finding.ruleId === "dep-typosquat" ? ` ${escapeMarkdown(finding.evidence, 200)}` : "";
+        return locationText(finding) + what + (notes.length > 0 ? ` (${notes.join(", ")})` : "");
       });
       const more = group.findings.length - shown.length;
       lines.push(
         tableRow([
           first.severity,
           escapeMarkdown(group.ruleId),
-          escapeMarkdown(ruleText(first).title),
+          escapeMarkdown(
+            group.ruleId === "dep-typosquat" && context.lang !== "zh"
+              ? "Dependency name looks like a popular package"
+              : ruleText(first).title,
+          ),
           String(group.findings.length),
           shown.join("; ") +
             (more > 0 ? `; ${fmt(l.moreLocations, { n: more })}` : ""),

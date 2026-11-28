@@ -1493,7 +1493,7 @@ export function applyVex(findings: readonly Finding[], statements: readonly VexS
     }
     if (partialWarnings < 50) {
       warnings.push(
-        `VEX covers ${covered.join(", ") || "nothing"} but not ${uncovered.slice(0, 8).join(", ")} for ${label}; the finding stays active`,
+        `VEX covers ${covered.join(", ") || "nothing"} but not ${uncovered.slice(0, 8).join(", ")} for ${label}; the finding stays active. OSV groups these records as one advisory: add the missing ids (for example the CVE) to the statement to suppress it (docs/vex.md)`,
       );
     }
     partialWarnings += 1;

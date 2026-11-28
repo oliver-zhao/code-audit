@@ -82,6 +82,13 @@ left open.
   described in docs/sbom-licenses.md (`--include-dev`).
 - pnpm 11 lockfiles with a leading environment document are read.
 - Coverage lists the new engines `trivy`, `trufflehog` and `typosquat`.
+- Strict evidence: a `confirmed` or `likely` verdict on a dependency
+  advisory, license record or `dep-typosquat` hotspot needs one located
+  trace step (the manifest or lockfile entry), not a source and a sink.
+- A `confirmed` or `likely` verdict on a hotspot returns a notice that it
+  stays out of the counts until promoted with `audit_add_finding`.
+- The installed skills describe the supply-chain options (SBOM, license
+  policy, VEX, typosquatting).
 
 ### Known limits
 

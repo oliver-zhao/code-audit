@@ -1826,9 +1826,29 @@ function assertFieldsFitStatus(status: VerdictStatus, evidence: StructuredEviden
 }
 
 /** With strict evidence: what each status must carry. */
-function assertStrictEvidence(status: VerdictStatus, evidence: StructuredEvidence): void {
+function assertStrictEvidence(
+  status: VerdictStatus,
+  evidence: StructuredEvidence,
+  finding?: { category?: string; ruleId?: string },
+): void {
   const prefix = "strict evidence is on for this verdict: ";
   const roles = new Set((evidence.trace ?? []).map((step) => step.role));
+  // Dependency advisories, license records and typosquatting hotspots have no
+  // data flow: one located step (the manifest or lockfile entry, or a use of
+  // the package) is the evidence, in any role.
+  const dependencyRecord =
+    finding !== undefined &&
+    (finding.category === "sca" || finding.category === "license" || finding.ruleId === "dep-typosquat");
+  if (dependencyRecord && (status === "confirmed" || status === "likely")) {
+    if ((evidence.trace ?? []).length > 0) return;
+    throw new RunStoreError(
+      `${prefix}a ${status} verdict on a dependency record needs trace with at least one step: the manifest or lockfile ` +
+        `line that pulls the package in, or code that uses it, for example trace: ` +
+        `[{"file":"package-lock.json","line":12,"role":"source","note":"lodahs 1.0.0 resolved from the registry"}]. ` +
+        "If you cannot point at it, record proof_gap with missing set to what you could not establish",
+      "EVIDENCE_REQUIRED",
+    );
+  }
   if (status === "confirmed") {
     const absent = (["source", "sink"] as const).filter((role) => !roles.has(role));
     if (absent.length === 0) return;
@@ -2310,7 +2330,13 @@ export function recordVerdict(
     const run = loadRun(ref, options);
     const finding = findTarget(run, target);
     const strict = input.strictEvidence === true || run.verdictsDocument.strictEvidence === true;
-    if (strict) assertStrictEvidence(input.status, shaped);
+    if (strict) assertStrictEvidence(input.status, shaped, finding);
+    if (finding.kind === "hotspot" && (input.status === "confirmed" || input.status === "likely")) {
+      notices.push(
+        `${finding.id} is a hotspot: a ${input.status} verdict records your review but keeps it out of the counts; ` +
+          "promote it with audit_add_finding (hotspot_id) if it is a vulnerability",
+      );
+    }
     const evidence = checkEvidenceLocations(run, shaped);
     assertDismissalJustified(finding, input.status, rawRationale, input.evidenceLines, evidence.control !== undefined);
     const previous = run.verdicts[finding.fingerprint];

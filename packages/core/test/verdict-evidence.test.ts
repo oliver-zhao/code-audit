@@ -1246,3 +1246,28 @@ describe("round 4: takeover mutex, the gate in core, invalid human entries, labe
     }
   });
 });
+
+describe("strict evidence on dependency records (0.6.0 host test)", () => {
+  it("accepts one located step for a typosquat hotspot, and the report names every look-alike", async () => {
+    const project = path.join(temp, "strict-deps");
+    writeFile(
+      project,
+      "package.json",
+      JSON.stringify({ name: "app", dependencies: { lodahs: "^1.0.0", expresss: "^4.0.0" } }, null, 2) + "\n",
+    );
+    const ctx = await runOf(project);
+    const typos = ctx.run.hotspots.filter((item) => item.ruleId === "dep-typosquat");
+    expect(typos.map((item) => item.package).sort()).toEqual(["expresss", "lodahs"]);
+    const hotspot = typos.find((item) => item.package === "lodahs") as Finding;
+    const strict = { strictEvidence: true };
+    const error = ctx.refused(hotspot, { status: "likely", rationale: "look-alike of lodash", ...strict });
+    expect(error.code).toBe("EVIDENCE_REQUIRED");
+    expect(error.message).toMatch(/on a dependency record needs trace with at least one step/);
+    const at = { file: "package.json", line: hotspot.startLine, role: "source" as const, note: "declared here" };
+    expect(ctx.verdict(hotspot, { status: "likely", rationale: "look-alike of lodash", trace: [at], ...strict }).status).toBe("likely");
+    const md = fs.readFileSync(path.join(ctx.runDir, "report.md"), "utf8");
+    expect(md).toContain("Dependency name looks like a popular package");
+    expect(md).toContain("lodahs looks like lodash");
+    expect(md).toContain("expresss looks like express");
+  });
+});
