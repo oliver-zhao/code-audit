@@ -158,6 +158,7 @@ Starts a scan in the background and returns immediately.
 | `latestLink` | boolean | false | Also copy the reports to `<root>/.audit/latest/` (`--latest-link`). |
 | `history` | boolean \| string | none | Also scan the git history for secrets with Gitleaks (`--history[=<range>]`): `true` for every commit reachable from any ref, or a range `<ref>`, `<ref>..<ref>`, `<ref>...<ref>` (refs of `[A-Za-z0-9._/-]`, not starting with `-`; anything else is refused before the run starts). Skipped, not an error, when gitleaks is not installed. A shallow clone gives a `partial` history scan: fetch the full history first (`fetch-depth: 0` in GitHub Actions). See [security-model.md](security-model.md#git-history-scan---history). |
 | `strict_evidence` | boolean | false | Every `audit_verdict` of this run requires structured evidence (see [`audit_verdict`](#audit_verdict)). Stored in the run's `verdicts.json`; a later call cannot turn it off. No CLI flag. |
+| `import` | list of strings | none | SARIF 2.1.0 files of other scanners whose results are imported into the run (`--import`; at most 20). Every path must resolve inside the audit root, symbolic links followed (`PATH_OUTSIDE_ROOT` otherwise); a missing or oversized file is refused before the run starts (`SARIF_NOT_FOUND`, `SARIF_TOO_LARGE`), a file that is not SARIF makes the run fail with its code. There is no separate import tool. See [sarif-import.md](sarif-import.md). |
 
 Result:
 

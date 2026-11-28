@@ -18,6 +18,7 @@ import {
   INDEPENDENCE_KINDS,
   VERDICT_ROLES,
   VERDICT_STATUSES,
+  SARIF_IMPORT_LIMITS,
   addFinding,
   initRunVerdicts,
   makeRunId,
@@ -618,6 +619,41 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
   if (typeof args.baseline === "string" && args.baseline.trim()) {
     baselinePath = resolveInside(validated.root, args.baseline);
   }
+  // `import`: SARIF files of other scanners. Like the baseline, every path
+  // must resolve inside the audit root (symbolic links followed), so a model
+  // cannot make the server read an arbitrary file; the file must exist and
+  // be within the size limit before the run starts. The contents are
+  // checked by the scan (a broken file makes the run fail with its code).
+  const imports: string[] = [];
+  if (args.import !== undefined) {
+    if (!Array.isArray(args.import)) throw new ToolError("import must be an array of paths", "INVALID_ARGUMENT");
+    if (args.import.length > SARIF_IMPORT_LIMITS.maxFiles) {
+      throw new ToolError(
+        `at most ${SARIF_IMPORT_LIMITS.maxFiles} SARIF files can be imported at once`,
+        "SARIF_TOO_MANY_FILES",
+      );
+    }
+    for (const item of args.import) {
+      if (typeof item !== "string" || !item.trim()) {
+        throw new ToolError("import entries must be non-empty paths", "INVALID_ARGUMENT");
+      }
+      const resolved = resolveInside(validated.root, item);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(resolved);
+      } catch {
+        throw new ToolError(`SARIF file not found: ${item.slice(0, 200)}`, "SARIF_NOT_FOUND");
+      }
+      if (!stat.isFile()) throw new ToolError(`not a file: ${item.slice(0, 200)}`, "SARIF_NOT_FOUND");
+      if (stat.size > SARIF_IMPORT_LIMITS.maxFileBytes) {
+        throw new ToolError(
+          `SARIF file is larger than the ${SARIF_IMPORT_LIMITS.maxFileBytes} byte limit: ${item.slice(0, 200)}`,
+          "SARIF_TOO_LARGE",
+        );
+      }
+      imports.push(resolved);
+    }
+  }
   // `history`: true or a revision range, validated before the run starts
   // (the same check as `--history=<range>`).
   const { parseHistoryOption } = await import("@code-audit/core");
@@ -696,6 +732,8 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
     diffLines: args.diffLines === true,
     latestLink: args.latestLink === true,
     ...(history !== undefined ? { history } : {}),
+    // Read again inside the root when the scan opens them (no swap to a link).
+    ...(imports.length > 0 ? { imports, importsInsideRoot: true } : {}),
   })
     .then((result) => {
       trackedRuns.set(runId, {
@@ -1266,6 +1304,12 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .optional()
           .describe(
             "Require structured evidence for every audit_verdict of this run: trace with a source and a sink for confirmed, control for false_positive, missing for proof_gap. Stored with the run; a later call cannot turn it off.",
+          ),
+        import: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "SARIF 2.1.0 files written by other scanners (CodeQL, Semgrep, Trivy, Checkov, Snyk, ...) whose results are imported into this run as findings with rule ids import:<tool>:<rule>. At most 20 files; every path must be inside the audit root. Only locations inside the root are kept; evidence is read from the files and redacted; messages are untrusted text. A file that is not valid SARIF makes the run fail (phase failed, with the error code).",
           ),
       },
     },

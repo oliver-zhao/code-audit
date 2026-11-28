@@ -31,6 +31,7 @@ import {
   type ReportFormat,
   type Severity,
   initRunVerdicts,
+  importIntoRun,
 } from "@code-audit/core";
 import { runMcpServer } from "@code-audit/mcp";
 import fs from "node:fs";
@@ -66,6 +67,13 @@ Usage:
                         [--since <git-ref> [--diff-lines]] [--ci] [--latest-link]
                         [--allow-sensitive-root]
                         [--history[=<ref>|<ref>..<ref>|<ref>...<ref>]]
+                        [--import <sarif-file>]...
+  code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
+                        [--tool-name <name>] [--max-sarif-mib <n>] [--json]
+                        without --into: [--out <dir>] [--format md,json,sarif]
+                        [--fail-on <s>] [--min-confidence <c>] [--lang en|zh]
+                        [--untrusted] [--no-baseline] [--no-ignore-file]
+                        [--include-tests] [--rules <dir>]
   code-audit skill <target> [--recursive] [--format md,json,sarif] [--out <dir>]
                         [--offline] [--engines ...] [--rules <dir>] [--json]
                         [--allow-sensitive-root]
@@ -158,6 +166,9 @@ Scan options:
                          without this flag
   --strict-evidence      every verdict of this run needs structured evidence
                          (trace, control or missing; see docs/mcp.md)
+  --import <sarif-file>  also import the results of another scanner's SARIF 2.1.0
+                         file (repeatable; at most 20 files, 64 MiB each and
+                         50000 results); see docs/sarif-import.md
   --profile <name>       standard (default): every installed engine, OSV.dev lookups;
                          quick: built-in engines only, no network (same as
                          --no-external --offline; --engines still applies)
@@ -176,6 +187,17 @@ Vetting a skill or plugin before install (code-audit skill):
   The run is written to --out or ./.audit, never into the package or a
   temporary copy (removed afterwards). A SKILL.md target scans its directory. Exit code 0 only when every
   package is SAFE_TO_INSTALL, 1 otherwise, 2 on errors.
+
+Importing SARIF of other scanners (code-audit import):
+  Results of CodeQL, Semgrep, Trivy, Checkov, Snyk and other SARIF 2.1.0
+  writers become findings with rule ids import:<tool>:<rule>. Only locations
+  inside the audit root (--root, default the working directory) are kept; the
+  evidence is read from the files themselves and redacted. Without --into a new
+  run that holds only the imported results is written (exit code as for scan);
+  with --into the results are added to that run, merged with findings on the
+  same lines and CWE, and its files are rendered again (exit code 0).
+  --tool-name <name>  engine name import:<name> instead of the SARIF tool name
+  --max-sarif-mib <n> total size of the SARIF files of one import (default 64)
 
 Auditing a repository you do not trust:
   --untrusted  ignore everything the audited repository could use to lower the
@@ -258,6 +280,7 @@ interface ScanArgs {
   allowSensitiveRoot: boolean;
   history?: boolean | string;
   strictEvidence: boolean;
+  imports: string[];
 }
 
 function parseScanArgs(args: string[]): ScanArgs {
@@ -288,6 +311,7 @@ function parseScanArgs(args: string[]): ScanArgs {
   let allowSensitive = false;
   let history: boolean | string | undefined;
   let strictEvidence = false;
+  const imports: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
@@ -404,6 +428,9 @@ function parseScanArgs(args: string[]): ScanArgs {
       history = arg.slice("--history=".length);
     } else if (arg === "--strict-evidence") {
       strictEvidence = true;
+    } else if (arg === "--import") {
+      imports.push(takeValue(args, index + 1, arg));
+      index += 1;
     } else if (arg.startsWith("-")) {
       throw new CliError(`unknown argument: ${arg}`);
     } else if (!root) {
@@ -445,6 +472,7 @@ function parseScanArgs(args: string[]): ScanArgs {
     allowSensitiveRoot: allowSensitive,
     ...(history !== undefined ? { history } : {}),
     strictEvidence,
+    imports,
   };
 }
 
@@ -490,6 +518,7 @@ async function runScan(args: string[]): Promise<number> {
     includePlaceholders: parsed.includePlaceholders,
     untrusted: parsed.untrusted,
     ...(parsed.history !== undefined ? { history: parsed.history } : {}),
+    ...(parsed.imports.length > 0 ? { imports: parsed.imports } : {}),
   });
   // Every later verdict of this run needs structured evidence.
   if (parsed.strictEvidence) initRunVerdicts(result.runDir, result.runId, { strictEvidence: true });
@@ -579,6 +608,219 @@ async function runScan(args: string[]): Promise<number> {
 
   // Active, severity >= --fail-on, confidence >= --min-confidence, and new
   // when a baseline is active: the number every report prints.
+  return summary.exitCode.code;
+}
+
+/** `code-audit import <sarif-file>... [--into <run>]`. */
+async function runImport(args: string[]): Promise<number> {
+  const files: string[] = [];
+  let into: string | undefined;
+  let root: string | undefined;
+  let toolName: string | undefined;
+  let rulesDir: string | undefined;
+  let json = false;
+  let allowSensitive = false;
+  let maxSarifBytes: number | undefined;
+  // New-run options only.
+  const newRunFlags: string[] = [];
+  let out: string | undefined;
+  let formats: ReportFormat[] = [...ALL_FORMATS];
+  let failOn: Severity = "high";
+  let minConfidence: Confidence = "medium";
+  let lang: "zh" | "en" = "en";
+  let untrusted = false;
+  let noBaseline = false;
+  let noIgnoreFile = false;
+  let includeTests = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--into") {
+      into = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--root") {
+      root = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--tool-name") {
+      toolName = takeValue(args, index + 1, arg);
+      index += 1;
+      if (!/[A-Za-z0-9]/.test(toolName)) throw new CliError("--tool-name needs at least one letter or digit");
+    } else if (arg === "--rules") {
+      rulesDir = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--max-sarif-mib") {
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      const mib = Number(value);
+      if (!Number.isSafeInteger(mib) || mib < 1 || mib > 1024) {
+        throw new CliError("--max-sarif-mib takes a whole number of MiB from 1 to 1024");
+      }
+      maxSarifBytes = mib * 1024 * 1024;
+    } else if (arg === "--allow-sensitive-root") {
+      allowSensitive = true;
+    } else if (arg === "--out") {
+      newRunFlags.push(arg);
+      out = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--format") {
+      newRunFlags.push(arg);
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      const parsed = value.split(",").map((item) => item.trim()).filter(Boolean);
+      if (parsed.length === 0) throw new CliError("--format cannot be empty");
+      for (const format of parsed) {
+        if (!ALL_FORMATS.includes(format as ReportFormat)) throw new CliError(`unknown --format: ${format}`);
+      }
+      formats = [...new Set(parsed)] as ReportFormat[];
+    } else if (arg === "--fail-on") {
+      newRunFlags.push(arg);
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      if (!SEVERITIES.includes(value as Severity)) throw new CliError(`--fail-on supports ${SEVERITIES.join("|")}`);
+      failOn = value as Severity;
+    } else if (arg === "--min-confidence") {
+      newRunFlags.push(arg);
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      if (!CONFIDENCES.includes(value as Confidence)) {
+        throw new CliError(`--min-confidence supports ${CONFIDENCES.join("|")}`);
+      }
+      minConfidence = value as Confidence;
+    } else if (arg === "--lang") {
+      newRunFlags.push(arg);
+      const value = takeValue(args, index + 1, arg);
+      index += 1;
+      if (value !== "zh" && value !== "en") throw new CliError("--lang supports en|zh");
+      lang = value;
+    } else if (arg === "--untrusted") {
+      newRunFlags.push(arg);
+      untrusted = true;
+    } else if (arg === "--no-baseline") {
+      newRunFlags.push(arg);
+      noBaseline = true;
+    } else if (arg === "--no-ignore-file") {
+      newRunFlags.push(arg);
+      noIgnoreFile = true;
+    } else if (arg === "--include-tests") {
+      newRunFlags.push(arg);
+      includeTests = true;
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`unknown argument: ${arg}`);
+    } else {
+      files.push(arg);
+    }
+  }
+  if (files.length === 0) throw new CliError("import requires at least one SARIF file");
+  if (allowSensitive && root !== undefined) allowSensitiveRoot(root);
+
+  if (into !== undefined) {
+    if (newRunFlags.length > 0) {
+      throw new CliError(
+        `${[...new Set(newRunFlags)].join(", ")} only apply when import writes a new run (without --into); the stored run keeps its own settings`,
+      );
+    }
+    const result = importIntoRun(into, files, {
+      ...(root !== undefined ? { root } : {}),
+      ...(rulesDir !== undefined ? { rulesDir } : {}),
+      ...(allowSensitive ? { allowSensitiveRoot: true } : {}),
+      ...(toolName !== undefined ? { toolName } : {}),
+      ...(maxSarifBytes !== undefined ? { maxTotalBytes: maxSarifBytes } : {}),
+    });
+    if (json) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            runId: result.runId,
+            runDir: result.runDir,
+            engines: result.engines,
+            added: result.added.map((finding) => ({
+              id: finding.id,
+              ruleId: finding.ruleId,
+              severity: finding.severity,
+              confidence: finding.confidence,
+              status: finding.status,
+              file: finding.file,
+              startLine: finding.startLine,
+              fingerprint: finding.fingerprint,
+            })),
+            merged: result.merged,
+            alreadyPresent: result.alreadyPresent,
+            sources: result.sources,
+            warnings: result.warnings,
+            refreshed: result.refreshed,
+            notices: result.notices,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    } else {
+      process.stdout.write(
+        [
+          `code-audit import into ${result.runId}: ${result.added.length} new finding(s), ${result.merged} merged into existing findings, ${result.alreadyPresent} already in the run`,
+          `Engines: ${result.engines.join(", ") || "none"}`,
+          `Run directory: ${result.runDir}`,
+          "",
+        ].join("\n"),
+      );
+      for (const line of [...result.notices, ...result.warnings].slice(0, 20)) {
+        process.stderr.write(`warning: ${line}\n`);
+      }
+    }
+    return 0;
+  }
+
+  const result = await scanProject({
+    root: root ?? ".",
+    engines: [],
+    offline: true,
+    imports: files,
+    ...(toolName !== undefined ? { importToolName: toolName } : {}),
+    ...(maxSarifBytes !== undefined ? { importMaxTotalBytes: maxSarifBytes } : {}),
+    formats,
+    ...(out !== undefined ? { out } : {}),
+    failOn,
+    minConfidence,
+    lang,
+    ...(rulesDir !== undefined ? { rulesDir } : {}),
+    untrusted,
+    noBaseline,
+    noIgnoreFile,
+    includeTests,
+  });
+  const summary = result.summary;
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          runId: result.runId,
+          runDir: result.runDir,
+          engines: (result.run.args as { engines?: unknown } | undefined)?.engines,
+          imports: (result.run.args as { imports?: unknown } | undefined)?.imports,
+          findings: result.findings.length,
+          exitCode: summary.exitCode,
+          warnings: result.warnings,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  } else {
+    process.stdout.write(
+      [
+        `code-audit import completed: ${result.runId}`,
+        `Engines: ${((result.run.args as { engines?: unknown[] }).engines ?? []).join(", ")}`,
+        ...renderSummaryText(summary),
+        `Report directory: ${result.runDir}`,
+        "",
+      ].join("\n"),
+    );
+    for (const warning of result.warnings.slice(0, 20)) process.stderr.write(`warning: ${warning}\n`);
+    if (result.warnings.length > 20) {
+      process.stderr.write(`warning: ${result.warnings.length - 20} more warnings; see run.json\n`);
+    }
+  }
   return summary.exitCode.code;
 }
 
@@ -1110,6 +1352,10 @@ async function main(): Promise<void> {
     }
     if (command === "scan") {
       process.exitCode = await runScan(argv.slice(1));
+      return;
+    }
+    if (command === "import") {
+      process.exitCode = await runImport(argv.slice(1));
       return;
     }
     if (command === "skill") {

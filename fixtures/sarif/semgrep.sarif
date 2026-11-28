@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Semgrep OSS",
+          "version": "9.9.9",
+          "rules": [
+            {
+              "id": "javascript.express.xss.direct-response-write",
+              "name": "direct-response-write",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "shortDescription": {
+                "text": "Request data written to the response"
+              },
+              "properties": {
+                "tags": [
+                  "CWE-79: Improper Neutralization of Input During Web Page Generation",
+                  "security"
+                ],
+                "precision": "high"
+              }
+            },
+            {
+              "id": "javascript.lang.audit.unknown-location",
+              "name": "unknown-location",
+              "properties": {
+                "tags": [
+                  "CWE-20"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "javascript.express.xss.direct-response-write",
+          "message": {
+            "text": "Request data reaches res.send without escaping."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/render.js"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "javascript.express.xss.direct-response-write",
+          "message": {
+            "text": "Request data reaches res.send without escaping."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/render.js"
+                },
+                "region": {
+                  "startLine": 8
+                }
+              }
+            }
+          ],
+          "suppressions": [
+            {
+              "kind": "inSource",
+              "justification": "reviewed: farewell page is internal only"
+            }
+          ]
+        },
+        {
+          "ruleId": "javascript.lang.audit.unknown-location",
+          "message": {
+            "text": "A result that names no file."
+          },
+          "locations": []
+        }
+      ]
+    }
+  ]
+}

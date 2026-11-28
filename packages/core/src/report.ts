@@ -215,6 +215,8 @@ const EN = {
     "{n} of them dropped below the threshold: not counted above, listed under low-confidence candidates",
   loweredNoneOut: "none dropped below the threshold, so all of them are still counted above",
   excludedLine: "Excluded from all numbers above: {suppressed} suppressed (ignore file {file}, inline comments {inline}) · {fp} marked false positive",
+  excludedLineImported:
+    "Excluded from all numbers above: {suppressed} suppressed (ignore file {file}, inline comments {inline}, by the tool of an imported SARIF file {imported}) · {fp} marked false positive",
   // Reductions the audited repository controls; see `reductionWarnings`.
   warningWord: "WARNING",
   warnDemoted:
@@ -481,6 +483,8 @@ const ZH: Labels = {
   loweredNoneOut: "没有发现因此降到阈值以下，全部仍计入上表",
   excludedLine:
     "以上数字均不包含：{suppressed} 条被抑制（忽略文件 {file}，行内注释 {inline}） · {fp} 条标记为误报",
+  excludedLineImported:
+    "以上数字均不包含：{suppressed} 条被抑制（忽略文件 {file}，行内注释 {inline}，导入的 SARIF 文件中由原工具抑制 {imported}） · {fp} 条标记为误报",
   warningWord: "警告",
   warnDemoted:
     "{n} 条严重性 ≥ {failOn} 的发现因置信度被扫描调低到 {minConfidence} 以下而不计入退出码：{reasons}。使用 `--untrusted` 可关闭以上全部调整。",
@@ -706,6 +710,13 @@ function fmt(template: string, values: Record<string, string | number>): string 
   return template.replace(/\{(\w+)\}/g, (match, key: string) =>
     key in values ? String(values[key]) : match,
   );
+}
+
+/** Longest text of one finding in results.sarif (message, rule help). */
+const SARIF_TEXT_MAX = 2_500;
+
+function capSarifText(value: string): string {
+  return value.length > SARIF_TEXT_MAX ? `${value.slice(0, SARIF_TEXT_MAX)}…` : value;
 }
 
 /** Longest repository-derived string that reaches a report in one piece. */
@@ -1100,7 +1111,11 @@ export interface FindingSummary {
   };
   /** Active review hotspots; never part of the headline. */
   hotspots: number;
-  suppressed: { total: number; ignoreFile: number; inline: number };
+  /**
+   * `imported`: suppressed by the tool that wrote an imported SARIF file;
+   * present only when there are any.
+   */
+  suppressed: { total: number; ignoreFile: number; inline: number; imported?: number };
   falsePositives: number;
   /** Active findings whose confidence the scan lowered, by reason. */
   confidenceLowered: {
@@ -1463,7 +1478,10 @@ export function summarizeFindings(
   const existing = newOnly
     ? active.filter((finding) => finding.baselineState === "existing")
     : [];
-  const byIgnoreFile = suppressedAll.filter((finding) => finding.suppression?.source !== "inline");
+  const byIgnoreFile = suppressedAll.filter(
+    (finding) => finding.suppression?.source !== "inline" && finding.suppression?.source !== "sarif",
+  );
+  const bySarif = suppressedAll.filter((finding) => finding.suppression?.source === "sarif").length;
   const byInline = suppressedAll.filter((finding) => finding.suppression?.source === "inline");
 
   return {
@@ -1492,8 +1510,9 @@ export function summarizeFindings(
     hotspots: hotspots.filter(isActionable).length,
     suppressed: {
       total: suppressedAll.length,
-      ignoreFile: suppressedAll.length - inline,
+      ignoreFile: suppressedAll.length - inline - bySarif,
       inline,
+      ...(bySarif > 0 ? { imported: bySarif } : {}),
     },
     falsePositives: all.filter((finding) => finding.status === "false_positive")
       .length,
@@ -2177,10 +2196,11 @@ export function renderHeadlineMarkdown(
   }
   if (summary.suppressed.total > 0 || summary.falsePositives > 0) {
     lines.push(
-      `- ${fmt(l.excludedLine, {
+      `- ${fmt(summary.suppressed.imported ? l.excludedLineImported : l.excludedLine, {
         suppressed: summary.suppressed.total,
         file: summary.suppressed.ignoreFile,
         inline: summary.suppressed.inline,
+        imported: summary.suppressed.imported ?? 0,
         fp: summary.falsePositives,
       })}`,
     );
@@ -2250,7 +2270,9 @@ export function renderSummaryText(summary: FindingSummary): string[] {
   }
   if (summary.suppressed.total > 0) {
     lines.push(
-      `Suppressed: ${summary.suppressed.total} (ignore file ${summary.suppressed.ignoreFile}, inline comments ${summary.suppressed.inline}); listed in the report`,
+      `Suppressed: ${summary.suppressed.total} (ignore file ${summary.suppressed.ignoreFile}, inline comments ${summary.suppressed.inline}${
+        summary.suppressed.imported ? `, imported SARIF ${summary.suppressed.imported}` : ""
+      }); listed in the report`,
     );
   }
   if (summary.falsePositives > 0) {
@@ -3616,7 +3638,7 @@ export function renderSarif(input: ReportContext): string {
       finding.kind,
       finding.cwe,
       finding.owasp,
-      `${finding.message ?? finding.title}\n\n${finding.remediation}`,
+      capSarifText(`${finding.message ?? finding.title}\n\n${finding.remediation}`),
     );
   }
 
@@ -3634,7 +3656,7 @@ export function renderSarif(input: ReportContext): string {
         CONFIDENCE_ORDER[finding.confidence] * 5,
     ),
     message: {
-      text: `${finding.title}${finding.message ? `\n\n${finding.message}` : ""}`,
+      text: capSarifText(`${finding.title}${finding.message ? `\n\n${finding.message}` : ""}`),
     },
     locations: [
       {

@@ -12,6 +12,8 @@ version: 1
 ignore:
   - paths: ["fixtures/vulnerable/**"]
     reason: "Seeded vulnerabilities and fake credentials that the rule tests must find (fixtures/vulnerable/EXPECTED.json)."
+  - paths: ["fixtures/sarif/**"]
+    reason: "Hand-written SARIF samples of other scanners and the small vulnerable project they point at (the SARIF import tests)."
   - paths: ["fixtures/clean/**"]
     reason: "Safe counterparts of the seeds; the remaining low-confidence hotspots there are intended."
   - paths: ["packages/core/test/**", "packages/mcp/test/**"]
