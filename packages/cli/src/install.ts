@@ -186,6 +186,7 @@ const SKILL_HISTORY = [
   "b02361f1a60656cd01542de465b05cce7a8a35ff3ae66af6f361771f35fdabe2", // 0.4.0
   "92c9e8a705c8fb160e0ca8249635d7d0a094633b5f2d6c7768a85302c69eabb0", // 0.5.0
   "e65347c6c430ad82ddd8dfe4df2eac6bf8b8040705acb1cf978ce20d32e44866", // 0.6.0
+  "901930ecd1c2a6b048e7acf27aa14eb05f01c7c89b90aa880aada568f6965a8c", // 0.6.1
 ];
 
 function sha256(content: string): string {
