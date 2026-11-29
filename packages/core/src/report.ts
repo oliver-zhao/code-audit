@@ -6,6 +6,7 @@ import {
   SEVERITY_ORDER,
   confidenceAtLeast,
   isActionable,
+  suppressionOverridden,
   severityAtLeast,
   type Confidence,
   type Finding,
@@ -257,6 +258,10 @@ const EN = {
     "inline `code-audit:ignore` comments in the audited repository suppressed {n} finding(s) ({m} at severity ≥ {failOn}). Use `--no-inline-ignore` to report them.",
   warnVex:
     "VEX documents from the audited repository suppressed {n} dependency finding(s) ({m} at severity ≥ {failOn}). Use `--no-repo-vex` (or `--untrusted`) to report them.",
+  warnVexOverridden:
+    "VEX documents from the audited repository suppressed {n} dependency finding(s) ({m} at severity ≥ {failOn}); a confirmed review counted {k} of them again. Use `--no-repo-vex` (or `--untrusted`) to report them all.",
+  warnSuppressionOverridden:
+    "a confirmed review overrode the suppression of {n} finding(s), which count again: {ids}. The suppression stays on record (section \"Suppressed findings\"); check each one.",
   warnToolOutput:
     "{n} file(s) in the audited repository look like code-audit output (outside `.audit/`): they were scanned for secrets only, not matched against rules. `--untrusted` scans them in full.",
   warnExcluded:
@@ -293,6 +298,8 @@ const EN = {
   remediation: "Remediation",
   references: "References",
   engine: "Engine",
+  enginePromoted: "{engine} hotspot, promoted by the agent",
+  enginePromotedUnknown: "hotspot promoted by the agent",
   findingEngines: "Engines",
   adjustments: "adjusted",
   groupMeta: "{n} locations",
@@ -350,6 +357,14 @@ const EN = {
   reason: "Reason",
   noReason: "no reason given",
   expires: "Expires",
+  suppressionReview: "Review",
+  suppressionReviewNote:
+    "A verdict on a suppressed finding is the reviewer's assessment and leaves the suppression in place; only a confirmed verdict counts the finding again (\u201coverridden by review\u201d).",
+  suppressionOverriddenCell: "overridden by review: confirmed, counted again",
+  suppressionOverriddenHotspotCell: "overridden by review: confirmed, back in the hotspot list (hotspots are not counted)",
+  suppressedOverriddenNote:
+    "Rows marked \u201coverridden by review\u201d are the exception: a confirmed verdict counts them again (hotspots return to the hotspot list).",
+  suppressionOverriddenLabel: "Suppression overridden by review",
   fixedNote: "These baseline entries are no longer present in this run.",
   moreInBaseline: "{n} more fixed entries are omitted.",
   languages: "Languages",
@@ -543,6 +558,10 @@ const ZH: Labels = {
     "被审计仓库中的行内 `code-audit:ignore` 注释抑制了 {n} 条发现（其中 {m} 条严重性 ≥ {failOn}）。使用 `--no-inline-ignore` 可报告它们。",
   warnVex:
     "来自被审计仓库的 VEX 文档抑制了 {n} 条依赖发现（其中 {m} 条严重性 ≥ {failOn}）。使用 `--no-repo-vex`（或 `--untrusted`）可报告它们。",
+  warnVexOverridden:
+    "来自被审计仓库的 VEX 文档抑制了 {n} 条依赖发现（其中 {m} 条严重性 ≥ {failOn}）；其中 {k} 条已被 confirmed 复核重新计入。使用 `--no-repo-vex`（或 `--untrusted`）可报告全部。",
+  warnSuppressionOverridden:
+    "复核者以 confirmed 结论推翻了 {n} 条发现的抑制，它们重新计入统计：{ids}。抑制记录仍保留（见“被抑制的发现”一节），请逐条核对。",
   warnToolOutput:
     "被审计仓库中有 {n} 个文件看起来是 code-audit 的输出（位于 `.audit/` 之外）：仅做了密钥检测，未做规则匹配。使用 `--untrusted` 可完整扫描。",
   warnExcluded:
@@ -579,6 +598,8 @@ const ZH: Labels = {
   remediation: "修复建议",
   references: "参考",
   engine: "引擎",
+  enginePromoted: "{engine} 热点，由代理提升为发现",
+  enginePromotedUnknown: "由代理提升为发现的热点",
   findingEngines: "引擎",
   adjustments: "调整原因",
   groupMeta: "{n} 处",
@@ -636,6 +657,13 @@ const ZH: Labels = {
   reason: "原因",
   noReason: "未给出原因",
   expires: "过期",
+  suppressionReview: "复核",
+  suppressionReviewNote:
+    "对被抑制发现记录的复核结论只代表复核者的评估，抑制保持不变；只有 confirmed 结论会让该发现重新计入统计（“被复核推翻”）。",
+  suppressionOverriddenCell: "被复核推翻：confirmed，重新计入统计",
+  suppressionOverriddenHotspotCell: "被复核推翻：confirmed，回到热点列表（热点不计入统计）",
+  suppressedOverriddenNote: "标为“被复核推翻”的行例外：confirmed 结论让它们重新计入统计（热点则回到热点列表）。",
+  suppressionOverriddenLabel: "抑制已被复核推翻",
   fixedNote: "以下基线条目在本次运行中已不存在。",
   moreInBaseline: "另有 {n} 条已修复条目已省略。",
   languages: "语言",
@@ -1362,7 +1390,19 @@ export interface FindingSummary {
    * `imported`: suppressed by the tool that wrote an imported SARIF file;
    * present only when there are any.
    */
-  suppressed: { total: number; ignoreFile: number; inline: number; imported?: number; vex?: number };
+  suppressed: {
+    total: number;
+    ignoreFile: number;
+    inline: number;
+    imported?: number;
+    vex?: number;
+    /**
+     * Records the scan suppressed that a confirmed verdict counts again
+     * (`suppressionOverridden`); not part of `total`. Present only when there
+     * are any.
+     */
+    overridden?: number;
+  };
   falsePositives: number;
   /** Active findings whose confidence the scan lowered, by reason. */
   confidenceLowered: {
@@ -1406,7 +1446,21 @@ export interface FindingSummary {
      * counts those whose statement came from a VEX file of the audited
      * repository (only these are a cover WARNING).
      */
-    vex?: { suppressed: number; fromRepository: number; atFailOn: number };
+    vex?: {
+      suppressed: number;
+      fromRepository: number;
+      atFailOn: number;
+      /**
+       * Repository-VEX suppressions a confirmed verdict overrode: counted
+       * again, still part of the cover WARNING (present when any).
+       */
+      overriddenFromRepository?: number;
+    };
+    /**
+     * Records the scan suppressed (any mechanism) that a confirmed verdict
+     * counts again: ids for the cover WARNING. Present when there are any.
+     */
+    suppressionOverridden?: { total: number; ids: string[] };
     /**
      * Findings a reviewer marked false positive in this run. Not something
      * the repository controls directly, but a reviewing agent reads the
@@ -1467,6 +1521,8 @@ export interface ProofGapItem {
   ruleId: string;
   file: string;
   line: number;
+  /** A dependency version this engine resolved from the manifest: `line` is not its own. */
+  resolvedBy?: string;
   /** What the reviewer could not establish; absent when not stated. */
   missing?: string;
 }
@@ -1550,6 +1606,7 @@ export function triageCoverage(
         ruleId: finding.ruleId,
         file: finding.file,
         line: finding.startLine,
+        ...(finding.resolvedBy ? { resolvedBy: finding.resolvedBy } : {}),
         ...(finding.review?.missing ? { missing: finding.review.missing } : {}),
       })),
   };
@@ -1774,6 +1831,13 @@ export function summarizeFindings(
   const byVex = suppressedAll.filter((finding) => finding.suppression?.source === "vex");
   const byRepositoryVex = byVex.filter((finding) => finding.vex?.origin !== "operator");
   const byInline = suppressedAll.filter((finding) => finding.suppression?.source === "inline");
+  // Hotspots never count, so a hotspot whose suppression a review overrode
+  // is back in the hotspot list, not "counted again".
+  const overridden = findings.filter(suppressionOverridden);
+  const vexOverridden = overridden.filter(
+    (finding) => finding.suppression?.source === "vex" && finding.vex?.origin !== "operator",
+  );
+  const vexOverriddenFromRepository = vexOverridden.length;
 
   return {
     thresholds: { minConfidence, failOn, newOnly, ...(failOnLicense ? { failOnLicense: true } : {}) },
@@ -1806,6 +1870,7 @@ export function summarizeFindings(
       inline,
       ...(bySarif > 0 ? { imported: bySarif } : {}),
       ...(byVex.length > 0 ? { vex: byVex.length } : {}),
+      ...(overridden.length > 0 ? { overridden: overridden.length } : {}),
     },
     falsePositives: all.filter((finding) => finding.status === "false_positive")
       .length,
@@ -1826,14 +1891,20 @@ export function summarizeFindings(
         atFailOn: byIgnoreFile.filter(atFailOn).length,
       },
       inline: { suppressed: byInline.length, atFailOn: byInline.filter(atFailOn).length },
-      ...(byVex.length > 0
+      ...(byVex.length > 0 || vexOverriddenFromRepository > 0
         ? {
             vex: {
               suppressed: byVex.length,
               fromRepository: byRepositoryVex.length,
-              atFailOn: byRepositoryVex.filter(atFailOn).length,
+              // Of every record the repository's VEX tried to suppress,
+              // including those a confirmed review counted again.
+              atFailOn: byRepositoryVex.filter(atFailOn).length + vexOverridden.filter(atFailOn).length,
+              ...(vexOverriddenFromRepository > 0 ? { overriddenFromRepository: vexOverriddenFromRepository } : {}),
             },
           }
+        : {}),
+      ...(overridden.length > 0
+        ? { suppressionOverridden: { total: overridden.length, ids: overridden.map((finding) => finding.id) } }
         : {}),
       dismissed: dismissedSummary(all, atFailOn),
       toolOutputFiles: controls.toolOutputFiles ?? 0,
@@ -2380,8 +2451,24 @@ export function reductionWarnings(summary: FindingSummary, lang: ReportLang = "e
       fmt(l.warnInline, { n: reductions.inline.suppressed, m: reductions.inline.atFailOn, failOn }),
     );
   }
-  if (reductions.vex && reductions.vex.fromRepository > 0) {
-    lines.push(fmt(l.warnVex, { n: reductions.vex.fromRepository, m: reductions.vex.atFailOn, failOn }));
+  // A repository-VEX suppression a reviewer overrode is still named here:
+  // the repository did try to silence it.
+  const repositoryVex = (reductions.vex?.fromRepository ?? 0) + (reductions.vex?.overriddenFromRepository ?? 0);
+  if (reductions.vex && repositoryVex > 0) {
+    const overriddenVex = reductions.vex.overriddenFromRepository ?? 0;
+    lines.push(
+      fmt(overriddenVex > 0 ? l.warnVexOverridden : l.warnVex, { n: repositoryVex, m: reductions.vex.atFailOn, k: overriddenVex, failOn }),
+    );
+  }
+  if (reductions.suppressionOverridden && reductions.suppressionOverridden.total > 0) {
+    const shown = reductions.suppressionOverridden.ids.slice(0, 10).map((id) => escapeMarkdown(id, 40));
+    const more = reductions.suppressionOverridden.total - shown.length;
+    lines.push(
+      fmt(l.warnSuppressionOverridden, {
+        n: reductions.suppressionOverridden.total,
+        ids: shown.join(", ") + (more > 0 ? ` ${fmt(l.warnDismissedMore, { n: more })}` : ""),
+      }),
+    );
   }
   if (reductions.toolOutputFiles > 0) {
     lines.push(fmt(l.warnToolOutput, { n: reductions.toolOutputFiles }));
@@ -2698,7 +2785,19 @@ function contextTag(finding: Finding): string {
 }
 
 function locationText(finding: Finding): string {
+  // A version an engine resolved from a manifest has no line of its own.
+  if (finding.resolvedBy) return `${escapeMarkdown(finding.file, PATH_TEXT_MAX)} (${resolvedText(finding)})${contextTag(finding)}`;
   return `${escapeMarkdown(finding.file, PATH_TEXT_MAX)}:${finding.startLine}${contextTag(finding)}`;
+}
+
+/**
+ * "resolved by osv-scanner" (Maven: what the build would install) or
+ * "resolved by osv-scanner, not pinned in this project" (a floating version,
+ * low confidence). report.md, both languages share it.
+ */
+function resolvedText(finding: Finding): string {
+  const by = `resolved by ${escapeMarkdown(finding.resolvedBy ?? "", 40)}`;
+  return /not pinned/.test(finding.dependencyPath ?? "") ? `${by}, not pinned in this project` : by;
 }
 
 /** Statuses a reviewer (or `add-finding`) set; `candidate` is the scan's own. */
@@ -2749,16 +2848,49 @@ interface RuleGroup {
   findings: Finding[];
 }
 
-function groupByRule(findings: Finding[]): RuleGroup[] {
+/**
+ * Rules whose records each name one package (`dep-typosquat`, the license
+ * records): the title of one says nothing about the others.
+ */
+const PER_PACKAGE_RULES = new Set(["dep-typosquat", "license-denied", "license-review", "license-unknown"]);
+
+/**
+ * The group of a finding in report section 2 and the top risks: its rule,
+ * except for findings that carry their own title (added or promoted by an
+ * agent, or a per-package rule), which group by rule and title, so no title
+ * stands for another finding.
+ */
+function headlineGroupKey(finding: Finding): string {
+  return finding.provenance.engine === "agent" || PER_PACKAGE_RULES.has(finding.ruleId)
+    ? `${finding.ruleId}\u0000${finding.title}`
+    : finding.ruleId;
+}
+
+/**
+ * The engine of a finding for its detail line. A promoted hotspot is the
+ * agent's record, but the scan engine found it: "typosquat hotspot, promoted
+ * by the agent" rather than a bare "agent".
+ */
+function engineText(finding: Finding, l: Labels): string {
+  const engine = escapeMarkdown(finding.provenance.engine);
+  if (finding.provenance.engine !== "agent" || finding.source !== "hotspot promotion") return engine;
+  const from = (finding.provenance as { promotedFrom?: unknown }).promotedFrom;
+  return typeof from === "string" && from
+    ? fmt(l.enginePromoted, { engine: escapeMarkdown(from.replace(/^builtin-/, ""), 40) })
+    : l.enginePromotedUnknown;
+}
+
+function groupByRule(findings: Finding[], keyOf: (finding: Finding) => string = (finding) => finding.ruleId): RuleGroup[] {
   const groups = new Map<string, Finding[]>();
   for (const finding of findings) {
-    const list = groups.get(finding.ruleId);
+    const key = keyOf(finding);
+    const list = groups.get(key);
     if (list) list.push(finding);
-    else groups.set(finding.ruleId, [finding]);
+    else groups.set(key, [finding]);
   }
   const result: RuleGroup[] = [];
-  for (const [ruleId, list] of groups) {
-    result.push({ ruleId, findings: [...list].sort(compareRisk) });
+  for (const list of groups.values()) {
+    result.push({ ruleId: (list[0] as Finding).ruleId, findings: [...list].sort(compareRisk) });
   }
   return result.sort(
     (a, b) =>
@@ -2790,6 +2922,19 @@ function reviewText(value: string, max = PROOF_GAP_TEXT_MAX): string {
 /** Trace steps named per finding in report.md; the rest are counted. */
 const TRACE_STEPS_SHOWN = 3;
 
+/** The "Review" cell of a suppressed record in report.md: the verdict, by whom, why. */
+function suppressedReviewCell(finding: Finding, l: Labels): string {
+  const review = finding.review;
+  if (!review) return "—";
+  const who = review.reviewer ?? review.actor;
+  const head = suppressionOverridden(finding)
+    ? finding.kind === "hotspot"
+      ? l.suppressionOverriddenHotspotCell
+      : l.suppressionOverriddenCell
+    : escapeMarkdown(review.status, 20);
+  return `${head}${who ? ` (${neutralizeLinks(escapeMarkdown(redactText(who), 80))})` : ""}: ${reviewText(review.rationale, 200)}`;
+}
+
 /**
  * The structured evidence of a finding's verdict as one Markdown fragment,
  * appended to the finding's detail line (so reviewed reports stay as long
@@ -2799,6 +2944,12 @@ function reviewSummary(finding: Finding, l: Labels): string {
   const review = finding.review;
   if (!review) return "";
   const parts: string[] = [];
+  if (suppressionOverridden(finding)) {
+    parts.push(
+      `${l.suppressionOverriddenLabel}: ${escapeMarkdown(finding.suppression?.source ?? "", 20)}` +
+        (finding.suppression?.source === "vex" && finding.vex?.file ? ` (${escapeMarkdown(finding.vex.file, 120)})` : ""),
+    );
+  }
   if (review.trace && review.trace.length > 0) {
     const steps = review.trace.slice(0, TRACE_STEPS_SHOWN).map(
       (step) =>
@@ -2966,6 +3117,18 @@ export function renderMarkdown(input: ReportContext): string {
       remediation: finding.remediation,
     };
   };
+  /**
+   * The heading of a section-2 group (and a top-risk entry): the rule's
+   * title, and for a group keyed by its own title (`headlineGroupKey`) that
+   * title too when it differs, so an agent's title is never lost and two
+   * groups of one rule never share a heading.
+   */
+  const groupTitle = (first: Finding): string => {
+    const title = ruleText(first).title;
+    return headlineGroupKey(first) !== first.ruleId && first.title && first.title !== title
+      ? `${title}: ${first.title}`
+      : title;
+  };
   const allHotspots = context.hotspots ?? [];
   const summary = summarizeContext({ ...context, findings: allFindings });
   const active = context.findings.filter(isActionable);
@@ -3107,7 +3270,7 @@ export function renderMarkdown(input: ReportContext): string {
   const isCriticalHigh = (finding: Finding): boolean =>
     finding.severity === "critical" || finding.severity === "high";
   const risks: RiskItem[] = [];
-  for (const group of groupByRule(headlineCode)) {
+  for (const group of groupByRule(headlineCode, headlineGroupKey)) {
     const first = group.findings[0] as Finding;
     const more = group.findings.length - 1;
     risks.push({
@@ -3116,7 +3279,7 @@ export function renderMarkdown(input: ReportContext): string {
       dependency: false,
       criticalHigh: group.findings.filter(isCriticalHigh).length,
       text:
-        `${categoryLabel[headlineCategory(first)]} — ${escapeMarkdown(ruleText(first).title)} — ${locationText(first)}` +
+        `${categoryLabel[headlineCategory(first)]} — ${escapeMarkdown(groupTitle(first))} — ${locationText(first)}` +
         (more > 0 ? ` (${fmt(l.moreLocations, { n: more })})` : ""),
     });
   }
@@ -3304,7 +3467,7 @@ export function renderMarkdown(input: ReportContext): string {
     if (triage.proofGaps.length > 0) {
       const shown = triage.proofGaps.slice(0, PROOF_GAPS_SHOWN).map(
         (gap) =>
-          `**${escapeMarkdown(gap.id)}** ${gap.severity} ${escapeMarkdown(gap.file, 120)}:${gap.line} — ${l.missingLabel}: ` +
+          `**${escapeMarkdown(gap.id)}** ${gap.severity} ${escapeMarkdown(gap.file, 120)}${gap.resolvedBy ? ` (resolved by ${escapeMarkdown(gap.resolvedBy, 40)})` : `:${gap.line}`} — ${l.missingLabel}: ` +
           (gap.missing ? reviewText(gap.missing, PROOF_GAP_TEXT_MAX) : l.proofGapNotStated),
       );
       const more = triage.proofGaps.length - shown.length;
@@ -3338,11 +3501,11 @@ export function renderMarkdown(input: ReportContext): string {
   if (headlineCode.length === 0) {
     lines.push(noneText, "");
   }
-  for (const group of groupByRule(headlineCode)) {
+  for (const group of groupByRule(headlineCode, headlineGroupKey)) {
     const first = group.findings[0] as Finding;
     const text = ruleText(first);
     const hasRule = ruleById.has(group.ruleId);
-    heading(3, `${escapeMarkdown(text.title)} — \`${escapeMarkdown(group.ruleId)}\``);
+    heading(3, `${escapeMarkdown(groupTitle(first))} — \`${escapeMarkdown(group.ruleId)}\``);
     const nonProduction = group.findings.filter((finding) =>
       pathContextOf(finding),
     ).length;
@@ -3395,7 +3558,7 @@ export function renderMarkdown(input: ReportContext): string {
           `${l.status}: ${escapeMarkdown(finding.status)}` + independentText(finding.review, l),
           findingEngines(finding).length > 1
             ? `${l.findingEngines}: ${findingEngines(finding).map((engine) => escapeMarkdown(engine)).join(" + ")}`
-            : `${l.engine}: ${escapeMarkdown(finding.provenance.engine)}`,
+            : `${l.engine}: ${engineText(finding, l)}`,
         ].join(" · ") + reviewSummary(finding, l),
         "",
       );
@@ -3530,7 +3693,9 @@ export function renderMarkdown(input: ReportContext): string {
             pkg.maxSeverity,
             escapeMarkdown(pkg.recommendedUpgrade),
             ids + (moreIds > 0 ? ` ${fmt(l.moreLocations, { n: moreIds })}` : ""),
-            `${escapeMarkdown(pkg.file, PATH_TEXT_MAX)}:${pkg.line}${contextTag(pkg.advisories[0] as Finding)}`,
+            (pkg.advisories[0] as Finding).resolvedBy
+              ? locationText(pkg.advisories[0] as Finding)
+              : `${escapeMarkdown(pkg.file, PATH_TEXT_MAX)}:${pkg.line}${contextTag(pkg.advisories[0] as Finding)}`,
           ]),
         );
       }
@@ -3683,15 +3848,20 @@ export function renderMarkdown(input: ReportContext): string {
   // ---- 6. Suppressed -----------------------------------------------------
   section(l.suppressed);
   lines.push(`> ${l.suppressedNote}`, "");
+  // Records a confirmed verdict counted again are listed too: the
+  // suppression is still on record, and a reader sees that it was overridden.
   const allSuppressed = [...context.findings, ...allHotspots].filter(
-    (finding) => finding.status === "suppressed",
+    (finding) => finding.status === "suppressed" || suppressionOverridden(finding),
   );
   if (allSuppressed.length === 0) {
     lines.push(l.noItems, "");
   } else {
+    const reviewed = allSuppressed.some((finding) => finding.review !== undefined);
+    if (allSuppressed.some(suppressionOverridden)) lines.push(`> ${l.suppressedOverriddenNote}`, "");
+    if (reviewed) lines.push(`> ${l.suppressionReviewNote}`, "");
     lines.push(
-      tableRow(["ID", l.ruleId, l.file, l.line, l.source, l.reason, l.expires]),
-      tableRow(["---", "---", "---", "---", "---", "---", "---"]),
+      tableRow(["ID", l.ruleId, l.file, l.line, l.source, l.reason, l.expires, ...(reviewed ? [l.suppressionReview] : [])]),
+      tableRow(["---", "---", "---", "---", "---", "---", "---", ...(reviewed ? ["---"] : [])]),
     );
     for (const finding of allSuppressed) {
       lines.push(
@@ -3699,7 +3869,7 @@ export function renderMarkdown(input: ReportContext): string {
           escapeMarkdown(finding.id),
           escapeMarkdown(finding.ruleId),
           `${escapeMarkdown(finding.file, PATH_TEXT_MAX)}${contextTag(finding)}`,
-          String(finding.startLine),
+          finding.resolvedBy ? "—" : String(finding.startLine),
           // "inline" is a comment in the audited repository itself.
           finding.suppression?.source === "inline"
             ? l.sourceInline
@@ -3708,6 +3878,7 @@ export function renderMarkdown(input: ReportContext): string {
               : escapeMarkdown(finding.suppression?.source ?? "—"),
           escapeMarkdown(finding.suppression?.reason || l.noReason, 300),
           escapeMarkdown(finding.suppression?.expires ?? "—"),
+          ...(reviewed ? [suppressedReviewCell(finding, l)] : []),
         ]),
       );
     }
@@ -3767,7 +3938,7 @@ export function renderMarkdown(input: ReportContext): string {
             finding.severity,
             escapeMarkdown(finding.ruleId),
             `${escapeMarkdown(finding.file, PATH_TEXT_MAX)}${contextTag(finding)}`,
-            String(finding.startLine),
+            finding.resolvedBy ? "—" : String(finding.startLine),
             neutralizeLinks(escapeMarkdown(dismissedBy(finding) ?? l.dismissedUnnamed, 60)) +
               independentText(review, l),
             neutralizeLinks(escapeMarkdown(rationale, DISMISSED_RATIONALE_MAX + 300)) +
@@ -3800,7 +3971,7 @@ export function renderMarkdown(input: ReportContext): string {
           escapeMarkdown(finding.id),
           escapeMarkdown(finding.ruleId),
           escapeMarkdown(finding.file, PATH_TEXT_MAX),
-          String(finding.startLine),
+          finding.resolvedBy ? "—" : String(finding.startLine),
           `**${escapeMarkdown(check.result)}**${check.residue?.length ? ` (${l.fixResidue})` : ""}${check.stale ? ` (${l.fixStale})` : ""}`,
           escapeMarkdown(check.reason ?? "") + (check.notKept ? ` · ${fmt(l.fixNotKept, { n: check.notKept })}` : ""),
           escapeMarkdown(check.checkedAt.slice(0, 19).replace("T", " ")),
@@ -4123,11 +4294,16 @@ export function renderSarif(input: ReportContext): string {
             uri: encodeURI(finding.file).replace(/#/g, "%23"),
             uriBaseId: "%SRCROOT%",
           },
-          region: {
-            startLine: finding.startLine,
-            endLine: finding.endLine,
-            snippet: { text: finding.evidence },
-          },
+          // A resolved, unpinned version has no line: the result names the file only.
+          ...(finding.resolvedBy
+            ? {}
+            : {
+                region: {
+                  startLine: finding.startLine,
+                  endLine: finding.endLine,
+                  snippet: { text: finding.evidence },
+                },
+              }),
         },
       },
     ],
@@ -4256,6 +4432,15 @@ export function renderSarif(input: ReportContext): string {
               justification: finding.suppression?.reason || "no reason given",
             },
           ]
+        : suppressionOverridden(finding)
+          ? [
+              {
+                kind: finding.suppression?.source === "inline" ? "inSource" : "external",
+                // The suppression stays on record; a confirmed review rejected it.
+                status: "rejected",
+                justification: `${finding.suppression?.reason || "no reason given"} (rejected by a confirmed review)`,
+              },
+            ]
         : finding.status === "false_positive"
           ? [
               {

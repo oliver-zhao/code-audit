@@ -48,6 +48,14 @@ export interface InstallOptions {
    * comments, or replace an older backup. A backup is always kept.
    */
   force?: boolean;
+  /**
+   * OpenCode only: write `environment.PATH` (the absolute entries of this
+   * process's PATH) into the `code-audit` entry. `undefined`: written when the
+   * MCP command is an absolute path (`--absolute`, an absolute
+   * `--mcp-command`), which already makes the entry machine-specific.
+   * `true` (`--path-env`) always, `false` (`--no-path-env`) never.
+   */
+  pathEnv?: boolean;
   /** Environment used for PATH lookups (defaults to process.env). */
   env?: NodeJS.ProcessEnv;
   /** @internal Called before each file is changed; tests use it to inject a failure. */
@@ -172,6 +180,12 @@ const LEGACY_PLUGIN_JSON = `${JSON.stringify(
 const SKILL_HISTORY = [
   "a28e06365183786d0d9b4fa88ac98494bb8d4522f6de7a3aa7f3da526b792a4d",
   "46cb9be70900cc664978c04cc79b835ebe677ab3113811eac564f948eab70727",
+  // Released skills (git tags; every adapter copy was identical).
+  "657e4c35712e696d67c82cff8999b6e7aa7f25fa7f688892f7994b32a413c380", // 0.2.0
+  "9bae15a305eea6848e6342dee0af6c272685454b91d0cf035c1b8be7aca162d6", // 0.3.0
+  "b02361f1a60656cd01542de465b05cce7a8a35ff3ae66af6f361771f35fdabe2", // 0.4.0
+  "92c9e8a705c8fb160e0ca8249635d7d0a094633b5f2d6c7768a85302c69eabb0", // 0.5.0
+  "e65347c6c430ad82ddd8dfe4df2eac6bf8b8040705acb1cf978ce20d32e44866", // 0.6.0
 ];
 
 function sha256(content: string): string {
@@ -973,7 +987,10 @@ interface FileSpec {
   history?: () => string[];
   /** json: object path of the code-audit entry and its value. */
   jsonPath?: string[];
-  jsonValue?: (command: string) => unknown;
+  /** `keepPathEnv`: a user's own `environment.PATH` to keep in the entry (OpenCode). */
+  jsonValue?: (command: string, keepPathEnv?: string) => unknown;
+  /** json: the `environment.PATH` of an entry of the installer's shape (OpenCode). */
+  jsonPathEnv?: (entry: JsonNode) => string | undefined;
   /** json: the command of an entry that has exactly the installer's shape. */
   jsonCommand?: (entry: JsonNode) => string | undefined;
   /** block: managed text block and its markers. */
@@ -1015,14 +1032,111 @@ function soleMembers(entry: JsonNode, keys: string[]): Map<string, JsonNode> | u
   return keys.every((key) => found.has(key)) ? found : undefined;
 }
 
-function opencodeConfigSpec(target: string): FileSpec {
+export interface InstallPathEnv {
+  /** The PATH to write (absolute directories, in order, no duplicates). */
+  path: string;
+  /** Relative or unprintable entries left out (counted, not named). */
+  dropped: number;
+  /** Absolute entries left out because they are project or package-manager directories. */
+  droppedInside: string[];
+}
+
+/**
+ * The real path of `dir` (native, so the case of a case-insensitive file
+ * system is the one on disk). For a directory that does not exist (yet), the
+ * nearest existing ancestor is resolved and the rest appended, so a missing
+ * `<project>/bin` under a symlinked path still resolves into the project.
+ */
+function realDirectory(dir: string): string {
+  const resolved = path.resolve(dir);
+  const missing: string[] = [];
+  let current = resolved;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(current), ...missing.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** File systems of these platforms compare names without case by default. */
+const CASE_INSENSITIVE = process.platform === "darwin" || process.platform === "win32";
+
+/** True when `dir` is `root` (a real path) or below it, by real path. */
+function isInsideDirectory(dir: string, root: string): boolean {
+  const fold = (value: string): string => (CASE_INSENSITIVE ? value.toLowerCase() : value);
+  const relative = path.relative(fold(root), fold(realDirectory(dir)));
+  if (relative === "") return true;
+  return !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+}
+
+/**
+ * The PATH written into OpenCode's `environment`: the absolute directories of
+ * `value`, in order, without duplicates. Left out, because the audited
+ * repository could put a program there that code-audit would then run as a
+ * scanner in every later session:
+ * - relative entries (`.`, an empty one), which resolve against the
+ *   directory OpenCode starts the server in, the audited project;
+ * - directories inside the project (by real path), such as
+ *   `<project>/node_modules/.bin` or an activated `<project>/.venv/bin`;
+ * - any `node_modules/.bin` and npx cache directory (`_npx`), which `npx`,
+ *   `npm exec` and `pnpm exec` put first on PATH;
+ * - entries with control characters.
+ */
+export function installPathEnv(value: string | undefined, project?: string): InstallPathEnv {
+  const entries = (value ?? "").split(path.delimiter);
+  const kept: string[] = [];
+  const droppedInside: string[] = [];
+  let dropped = 0;
+  const root = project !== undefined ? realDirectory(project) : undefined;
+  for (const entry of entries) {
+    // eslint-disable-next-line no-control-regex
+    if (!path.isAbsolute(entry) || /[\u0000-\u001f\u007f]/.test(entry)) {
+      if (entry !== "") dropped += 1;
+      continue;
+    }
+    const parts = path.normalize(entry).split(path.sep);
+    const packageBin = parts.some((part, index) => part === "node_modules" && parts[index + 1] === ".bin") || parts.includes("_npx");
+    if (packageBin || (root !== undefined && isInsideDirectory(entry, root))) {
+      if (!droppedInside.includes(entry)) droppedInside.push(entry);
+      continue;
+    }
+    if (!kept.includes(entry)) kept.push(entry);
+  }
+  return { path: kept.join(path.delimiter), dropped, droppedInside };
+}
+
+/**
+ * The installer's entry in an OpenCode config: `{type, command}`, or with
+ * `environment: {PATH}` when the install wrote the PATH. OpenCode hands
+ * `opencode run` to its long-running `opencode serve`, which starts MCP
+ * servers with its own environment, not the shell's (0.6.1 B4).
+ */
+function opencodeConfigSpec(target: string, pathEnv?: string): FileSpec {
   return {
     target,
     kind: "json",
     jsonPath: ["mcp", "servers", "code-audit"],
-    jsonValue: (command) => ({ type: "local", command: [command] }),
+    jsonValue: (command, keepPathEnv) => {
+      const value = keepPathEnv ?? pathEnv;
+      return { type: "local", command: [command], ...(value ? { environment: { PATH: value } } : {}) };
+    },
+    jsonPathEnv: (entry) => {
+      const environment = soleMembers(entry, ["type", "command", "environment"])?.get("environment");
+      const value = environment ? soleMembers(environment, ["PATH"])?.get("PATH") : undefined;
+      return value?.type === "string" ? (value.value as string) : undefined;
+    },
     jsonCommand: (entry) => {
-      const members = soleMembers(entry, ["type", "command"]);
+      const withEnv = soleMembers(entry, ["type", "command", "environment"]);
+      if (withEnv) {
+        const environment = soleMembers(withEnv.get("environment") as JsonNode, ["PATH"]);
+        if (environment?.get("PATH")?.type !== "string") return undefined;
+      }
+      const members = withEnv ?? soleMembers(entry, ["type", "command"]);
       const command = members?.get("command");
       const first = command?.items?.[0];
       return members?.get("type")?.value === "local" &&
@@ -1058,11 +1172,11 @@ function skillSpec(target: string): FileSpec {
 }
 
 /** Files `install --host <host>` writes today. */
-function specsForHost(host: InstallHost, project: string): FileSpec[] {
+function specsForHost(host: InstallHost, project: string, pathEnv?: string): FileSpec[] {
   switch (host) {
     case "opencode":
       return [
-        opencodeConfigSpec(opencodeConfigTarget(project)),
+        opencodeConfigSpec(opencodeConfigTarget(project), pathEnv),
         skillSpec(".opencode/skills/code-audit/SKILL.md"),
         {
           target: ".opencode/commands/audit.md",
@@ -1124,7 +1238,7 @@ function knownSpecs(host: InstallHost, project: string): FileSpec[] {
   const specs = specsForHost(host, project);
   const extra: FileSpec[] = [];
   if (host === "opencode") {
-    extra.push(...OPENCODE_CONFIGS.map(opencodeConfigSpec));
+    extra.push(...OPENCODE_CONFIGS.map((target) => opencodeConfigSpec(target)));
   }
   if (host === "claude-code") {
     // Releases up to 0.1.0 wrote a plugin layout into the project root. These
@@ -1473,6 +1587,12 @@ interface ManifestFile {
   created: boolean;
   /** Read by the scanner: adapter plumbing that is not user code. */
   skip: boolean;
+  /**
+   * SHA-256 of the `environment.PATH` the installer wrote into this file's
+   * entry (OpenCode). A PATH with another value there is the user's: it is
+   * never replaced, stripped or removed.
+   */
+  pathEnvSha256?: string;
 }
 
 interface ManifestHost {
@@ -1531,11 +1651,14 @@ function readManifest(project: string): ManifestState {
       if (!spec || files.some((file) => file.path === spec.target)) continue;
       const created =
         typeof entry.created === "boolean" ? entry.created : entry.skip === true;
+      const pathHash =
+        typeof entry.pathEnvSha256 === "string" && /^[a-f0-9]{64}$/.test(entry.pathEnvSha256) ? entry.pathEnvSha256 : undefined;
       files.push({
         path: spec.target,
         kind: spec.kind,
         created,
         skip: spec.kind === "owned" ? true : created,
+        ...(pathHash ? { pathEnvSha256: pathHash } : {}),
       });
     }
     const stamp = value.installedAt ?? value.generatedAt;
@@ -1604,6 +1727,10 @@ interface FilePlan {
   restoreFrom?: string;
   /** MCP command found in the installer's own entry or block. */
   oldCommand?: string;
+  /** json: the entry keeps a user's own `environment.PATH` (not the installer's). */
+  userPathEnv?: string;
+  /** json: SHA-256 of the `environment.PATH` the installer writes, if any. */
+  pathEnvSha256?: string;
 }
 
 function splitBom(raw: string): { bom: string; body: string } {
@@ -1641,15 +1768,17 @@ function planJsonInstall(
   command: string,
   force: boolean,
   listed: boolean,
+  priorPathEnvSha256?: string,
 ): FilePlan {
   const relative = spec.target;
   const keys = spec.jsonPath ?? [];
-  const value = spec.jsonValue?.(command);
+  let value = spec.jsonValue?.(command);
+  const written = writtenPathEnvHash(value);
   const fresh = formatJson(nest(keys, value));
-  if (existing === undefined) return { action: "created", after: fresh };
+  if (existing === undefined) return { action: "created", after: fresh, ...written };
   const { bom, body: original } = splitBom(existing);
   // An empty file is an empty document.
-  if (original.trim() === "") return { action: "updated", after: `${bom}${fresh}` };
+  if (original.trim() === "") return { action: "updated", after: `${bom}${fresh}`, ...written };
 
   let body = original;
   let document = parseConfigObject(relative, body);
@@ -1657,13 +1786,24 @@ function planJsonInstall(
   if (lookup.state === "blocked") {
     throw new InstallError(`${relative} was not changed: ${lookup.reason}.`);
   }
+  // An `environment.PATH` the installer did not write (by the recorded hash)
+  // is the user's: it stays as it is, whatever --path-env says.
+  let userPathEnv: string | undefined;
+  if (lookup.state === "found") {
+    const current = spec.jsonPathEnv?.((lookup.chain[lookup.chain.length - 1] as EntryStep).member.value);
+    if (current !== undefined && sha256(current) !== priorPathEnvSha256) {
+      userPathEnv = current;
+      value = spec.jsonValue?.(command, current);
+    }
+  }
+  const ownership = userPathEnv !== undefined ? { userPathEnv } : writtenPathEnvHash(value);
   const parents = keyPath(keys.slice(0, -1));
   const entryText = `"${keys[keys.length - 1]}": ${JSON.stringify(value)}`;
   let oldCommand: string | undefined;
   let backup = false;
   if (lookup.state === "found") {
     const entry = (lookup.chain[lookup.chain.length - 1] as EntryStep).member.value;
-    if (jsonEquals(entry, value)) return { action: "unchanged" };
+    if (jsonEquals(entry, value)) return { action: "unchanged", ...ownership };
     oldCommand = spec.jsonCommand?.(entry);
     // Ours: the installer's exact shape, at a path an earlier install recorded.
     const ours = oldCommand !== undefined && listed;
@@ -1712,11 +1852,19 @@ function planJsonInstall(
     action: "updated",
     after: `${bom}${after}`,
     backup,
+    ...ownership,
     ...(oldCommand !== undefined ? { oldCommand } : {}),
     ...(body !== original
       ? { note: "rewritten as plain JSON without comments" }
       : {}),
   };
+}
+
+/** `{ pathEnvSha256 }` for an entry value that carries `environment.PATH`. */
+function writtenPathEnvHash(value: unknown): { pathEnvSha256?: string } {
+  const environment = isObject(value) ? value.environment : undefined;
+  const pathValue = isObject(environment) ? environment.PATH : undefined;
+  return typeof pathValue === "string" ? { pathEnvSha256: sha256(pathValue) } : {};
 }
 
 function planBlockInstall(
@@ -1811,6 +1959,13 @@ function planRemoval(
         note: 'its "code-audit" entry is not what the installer writes; left in place',
       };
     }
+    const userPath = spec.jsonPathEnv?.(member.value);
+    if (userPath !== undefined && sha256(userPath) !== entry.pathEnvSha256) {
+      return {
+        action: "kept",
+        note: 'its "code-audit" entry has an environment.PATH that was not written by code-audit; left in place, remove the entry by hand',
+      };
+    }
     if (document.comments || document.trailingCommas) {
       return {
         action: "kept",
@@ -1890,6 +2045,7 @@ function nextSteps(
   host: InstallHost,
   command: string,
   resolved: string | null,
+  pathEnvWritten = false,
 ): string[] {
   const absolute = resolved ?? bundledMcpCommand();
   switch (host) {
@@ -1897,6 +2053,11 @@ function nextSteps(
       return [
         "Start OpenCode in the project; `opencode mcp list` should show `code-audit` as connected.",
         "Run `/audit` (or ask for a security audit). Tools appear as `code-audit_audit_*`.",
+        ...(pathEnvWritten
+          ? []
+          : [
+              "OpenCode starts MCP servers from its background server (`opencode serve`) with that process's PATH, not your shell's: if the report lists the external scanners as \"not found on PATH\", re-run the install with --path-env (or --absolute), which writes this shell's PATH into the code-audit entry as environment.PATH.",
+            ]),
       ];
     case "dsh":
       return [
@@ -2007,12 +2168,20 @@ export function installAdapter(options: InstallOptions): InstallResult {
   const project = validateAuditRoot(options.project, { allowSensitive: true }).root;
   const command = chooseCommand(options);
   const force = options.force === true;
-  const specs = specsForHost(options.host, project);
+  const env = options.env ?? process.env;
+  const writePathEnv =
+    options.host === "opencode" && (options.pathEnv ?? path.isAbsolute(command));
+  const captured = writePathEnv ? installPathEnv(env.PATH, project) : undefined;
+  const pathEnv = captured?.path || undefined;
+  const specs = specsForHost(options.host, project, pathEnv);
   const known = knownSpecs(options.host, project);
   const planned: Planned = { actions: [], ops: [] };
   const commandChanges: CommandChange[] = [];
   const configFiles: string[] = [];
   const files: ManifestFile[] = [];
+  /** Config files whose `environment.PATH` code-audit did not write, kept as it is (with the value). */
+  const userPathFiles: string[] = [];
+  const userPathValues: string[] = [];
 
   // Phase 1: plan. Nothing is written before every target has been validated.
   let manifest: ManifestState = { hosts: {}, generatedAt: "", raw: undefined };
@@ -2028,7 +2197,7 @@ export function installAdapter(options: InstallOptions): InstallResult {
         spec.kind === "owned"
           ? planOwnedInstall(spec, existing)
           : spec.kind === "json"
-            ? planJsonInstall(spec, existing, command, force, prior !== undefined)
+            ? planJsonInstall(spec, existing, command, force, prior !== undefined, prior?.pathEnvSha256)
             : planBlockInstall(spec, existing, command);
       const ops: FileOp[] = [];
       const backup =
@@ -2036,7 +2205,18 @@ export function installAdapter(options: InstallOptions): InstallResult {
           ? planBackup(project, spec.target, existing, force, ops)
           : undefined;
       planned.ops.push(...ops);
-      pushPlan(planned, target, spec.target, existing, plan);
+      if (plan.userPathEnv !== undefined) {
+        userPathFiles.push(spec.target);
+        userPathValues.push(plan.userPathEnv);
+      }
+      pushPlan(
+        planned,
+        target,
+        spec.target,
+        existing,
+        plan,
+        plan.userPathEnv !== undefined ? "its environment.PATH was not written by code-audit: left as it is" : undefined,
+      );
       // Only the files that hold the command after the install (the MCP
       // configuration, not an instruction block such as AGENTS.md).
       if (spec.kind !== "owned" && containsCommand(contentAfter(plan, existing), command)) configFiles.push(spec.target);
@@ -2063,6 +2243,7 @@ export function installAdapter(options: InstallOptions): InstallResult {
         // files (a user's opencode.json, AGENTS.md, ...) are only skipped when
         // the installer created them; a user's own file stays auditable.
         skip: spec.kind === "owned" ? true : created,
+        ...(plan.pathEnvSha256 ? { pathEnvSha256: plan.pathEnvSha256 } : {}),
       });
     });
   }
@@ -2103,9 +2284,53 @@ export function installAdapter(options: InstallOptions): InstallResult {
     }
   }
 
-  const env = options.env ?? process.env;
   const resolved = resolveCommand(command, { cwd: project, env }) ?? null;
   const warnings: string[] = [];
+  if (userPathFiles.length > 0) {
+    warnings.push(
+      `${userPathFiles.join(", ")}: the code-audit entry has an environment.PATH that was not written by code-audit (by you, or it came with the repository); it was left as it is (--path-env and --no-path-env do not change it, uninstall leaves the entry in place).`,
+    );
+    // Kept, but checked like a PATH the installer writes.
+    userPathValues.forEach((value, index) => {
+      const checked = installPathEnv(value, project);
+      const risky = [
+        ...value.split(path.delimiter).filter((entry) => entry !== "" && !path.isAbsolute(entry)),
+        ...checked.droppedInside,
+      ];
+      if (risky.length > 0 || value.split(path.delimiter).includes("")) {
+        warnings.push(
+          `${userPathFiles[index]}: that environment.PATH has entries the audited repository can control, where code-audit would look for its scanners first: ${[
+            ...risky,
+            ...(value.split(path.delimiter).includes("") ? ["(empty entry)"] : []),
+          ]
+            .slice(0, 8)
+            .map((entry) => printable(entry))
+            .join(", ")}. Remove them, or let the installer write the PATH (remove the entry and install again).`,
+        );
+      }
+    });
+  } else if (pathEnv) {
+    const directories = pathEnv.split(path.delimiter).length;
+    const left: string[] = [];
+    if (captured && captured.dropped > 0) left.push(`${captured.dropped} relative entr${captured.dropped === 1 ? "y" : "ies"}`);
+    if (captured && captured.droppedInside.length > 0) {
+      left.push(
+        `${captured.droppedInside.length} director${captured.droppedInside.length === 1 ? "y" : "ies"} inside the project or of a package manager (${captured.droppedInside
+          .slice(0, 5)
+          .map((entry) => printable(entry))
+          .join(", ")}${captured.droppedInside.length > 5 ? `, ${captured.droppedInside.length - 5} more` : ""})`,
+      );
+    }
+    warnings.push(
+      `${configFiles.join(", ") || "the OpenCode config"}: environment.PATH of the code-audit entry is the PATH of this shell (${directories} director${directories === 1 ? "y" : "ies"}${
+        left.length > 0 ? `; left out: ${left.join(", ")}` : ""
+      }), because OpenCode starts MCP servers with the environment of its background server; the scanners code-audit runs are looked up there. Re-run the install after changing PATH; --no-path-env leaves it out.${
+        path.isAbsolute(command) ? "" : " The entry is now machine-specific; do not commit it."
+      }`,
+    );
+  } else if (writePathEnv) {
+    warnings.push("environment.PATH was not written: this shell's PATH has no absolute directory outside the project.");
+  }
   const bare = !command.includes("/") && !command.includes(path.sep);
   if (!resolved && bare) {
     warnings.push(
@@ -2142,7 +2367,7 @@ export function installAdapter(options: InstallOptions): InstallResult {
     mcpCommandResolved: resolved,
     commandChanges,
     warnings,
-    nextSteps: nextSteps(options.host, command, resolved),
+    nextSteps: nextSteps(options.host, command, resolved, pathEnv !== undefined || userPathFiles.length > 0),
   };
 }
 

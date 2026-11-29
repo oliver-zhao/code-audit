@@ -972,10 +972,14 @@ describe("recorded real outputs", () => {
     }
     const document = JSON.parse(
       fs.readFileSync(recorded("osv-scanner-vulnerable.json"), "utf8"),
-    ) as { results: Array<{ source: { path: string }; packages: RecordedPackage[] }> };
+    ) as { results: Array<{ source: { path: string; type?: string }; packages: RecordedPackage[] }> };
 
     // Independent count straight from the recorded JSON.
     const expectedGroups = new Set<string>();
+    // The "unknown" entry holds versions osv-scanner resolved for
+    // requirements.txt itself (certifi, idna, urllib3): reported, but marked
+    // as not pinned and low confidence (0.6.1 B2).
+    const pinned = new Set(["django", "requests", "lodash", "minimist"]);
     let vulnerabilityCount = 0;
     for (const entry of document.results) {
       for (const pkg of entry.packages) {
@@ -1008,6 +1012,12 @@ describe("recorded real outputs", () => {
     );
     const result = await runOsvScanner({ root: REPO_ROOT, toolPath: tool, timeoutMs: 10_000 });
     expect(result.findings).toHaveLength(expectedGroups.size);
+    for (const finding of result.findings) {
+      const isPinned = pinned.has(finding.package ?? "");
+      expect(finding.resolvedBy, finding.package).toBe(isPinned ? undefined : "osv-scanner");
+      if (!isPinned) expect(finding.confidence).toBe("low");
+    }
+    expect(result.warnings.join("\n")).toMatch(/osv-scanner resolved 3 package version\(s\) from fixtures\/vulnerable\/sca\/requirements\.txt that the project does not pin/);
     const keys = new Set(
       result.findings.map((f) => `${f.file}|${f.package}|${f.installedVersion}|${f.advisoryId}`),
     );
@@ -1058,5 +1068,154 @@ describe("recorded real outputs", () => {
     expect(finding?.evidence).not.toContain("BEGIN");
     // Gitleaks already redacts to "REDACTED"; our own redactSecret masks it again.
     expect(finding?.evidence).toBe("********");
+  });
+});
+// 0.6.1 B2: OSV-Scanner 2.x resolves requirements.txt and pom.xml through
+// deps.dev and reports sub-dependencies at versions it picked (certifi, idna):
+// kept, but never as installed versions of the project.
+describe("osv-scanner: versions it resolved from manifests", () => {
+  const advisory = (id: string) => ({
+    id,
+    summary: `advisory ${id}`,
+    database_specific: { severity: "CRITICAL" },
+    affected: [{ ranges: [{ events: [{ fixed: "9999.1.1" }] }] }],
+  });
+  /** The shape of real osv-scanner 2.7.1 output for flask/requests (k29). */
+  const report = (root: string) => ({
+    results: [
+      {
+        source: { path: path.join(root, "requirements.txt"), type: "lockfile" },
+        packages: [{ package: { name: "requests", version: "2.31.0", ecosystem: "PyPI" }, vulnerabilities: [advisory("GHSA-req-1")] }],
+      },
+      {
+        source: { path: path.join(root, "requirements.txt"), type: "unknown" },
+        packages: [
+          { package: { name: "certifi", version: "2026.7.22", ecosystem: "PyPI" }, vulnerabilities: [advisory("GHSA-cert-1")] },
+          { package: { name: "idna", version: "3.9.0", ecosystem: "PyPI" }, vulnerabilities: [advisory("GHSA-idna-1")] },
+        ],
+      },
+    ],
+  });
+  /** A fake that writes its argv next to itself and prints the report. */
+  function recordingTool(name: string, root: string): { tool: string; argv: () => string[][] } {
+    const dir = path.join(temp, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report(root)));
+    const tool = fakeCjs(
+      dir,
+      "osv-scanner",
+      [
+        "const fs = require('fs');",
+        "const path = require('path');",
+        "fs.appendFileSync(path.join(__dirname, 'argv.jsonl'), JSON.stringify(process.argv.slice(2)) + '\\n');",
+        "fs.writeSync(1, fs.readFileSync(path.join(__dirname, 'report.json')));",
+        "process.exit(1);",
+      ].join("\n"),
+    );
+    const argv = () =>
+      fs
+        .readFileSync(path.join(dir, "argv.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+    return { tool, argv };
+  }
+
+  it("keeps resolution on (Maven transitive coverage) and reports resolved versions as not pinned, low confidence", async () => {
+    const root = path.join(temp, "osv-resolved");
+    writeFile(root, "requirements.txt", "flask==3.0.3\nrequests==2.31.0\n");
+    const { tool, argv } = recordingTool("osv-resolved-bin", root);
+    const result = await runOsvScanner({ root, toolPath: tool, timeoutMs: 10_000 });
+    expect(argv()).toHaveLength(1);
+    expect(argv()[0]).not.toContain("--no-resolve");
+    expect(result.ok).toBe(true);
+    const byPackage = new Map(result.findings.map((finding) => [finding.package, finding]));
+    // The pinned package: its own line, the scan's confidence.
+    expect(byPackage.get("requests")).toMatchObject({ startLine: 2, confidence: "high" });
+    expect(byPackage.get("requests")?.resolvedBy).toBeUndefined();
+    for (const name of ["certifi", "idna"]) {
+      const finding = byPackage.get(name);
+      expect(finding, name).toMatchObject({
+        file: "requirements.txt",
+        confidence: "low",
+        resolvedBy: "osv-scanner",
+        dependencyPath: "transitive, resolved by osv-scanner from requirements.txt, not pinned in this project",
+      });
+    }
+    expect(result.findings.some((finding) => finding.dependencyPath === "osv-scanner")).toBe(false);
+    expect(result.warnings.join("\n")).toMatch(
+      /osv-scanner resolved 2 package version\(s\) from requirements\.txt that the project does not pin \(certifi@2026\.7\.22, idna@3\.9\.0\): the newest release at scan time/,
+    );
+    expect(result.detail).toBe("2 package version(s) resolved from manifests, not pinned (low confidence)");
+  });
+
+  // Maven resolves from the POM itself (nearest-wins, dependencyManagement):
+  // the version is what Maven installs, so it counts like a pinned one.
+  it("counts Maven transitives it resolved from pom.xml at medium confidence, without a line", async () => {
+    const root = path.join(temp, "osv-maven");
+    writeFile(
+      root,
+      "pom.xml",
+      '<project xmlns="http://maven.apache.org/POM/4.0.0">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.example</groupId>\n  <artifactId>demo</artifactId>\n  <version>1.0.0</version>\n  <dependencies>\n    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>spring-boot-starter-web</artifactId>\n      <version>2.5.0</version>\n    </dependency>\n  </dependencies>\n</project>\n',
+    );
+    const tool = fakeOsvScanner("osv-maven-bin", {
+      results: [
+        {
+          source: { path: path.join(root, "pom.xml"), type: "lockfile" },
+          packages: [{ package: { name: "org.springframework.boot:spring-boot-starter-web", version: "2.5.0", ecosystem: "Maven" }, vulnerabilities: [advisory("GHSA-boot-1")] }],
+        },
+        {
+          source: { path: path.join(root, "pom.xml"), type: "unknown" },
+          packages: [{ package: { name: "org.apache.tomcat.embed:tomcat-embed-core", version: "9.0.46", ecosystem: "Maven" }, vulnerabilities: [advisory("GHSA-tomcat-1")] }],
+        },
+      ],
+    });
+    const result = await runOsvScanner({ root, toolPath: tool, timeoutMs: 10_000 });
+    const tomcat = result.findings.find((finding) => finding.package === "org.apache.tomcat.embed:tomcat-embed-core");
+    expect(tomcat).toMatchObject({
+      confidence: "medium",
+      resolvedBy: "osv-scanner",
+      dependencyPath: "transitive, resolved by osv-scanner from pom.xml",
+    });
+    const direct = result.findings.find((finding) => finding.package === "org.springframework.boot:spring-boot-starter-web");
+    expect(direct?.resolvedBy).toBeUndefined();
+    expect(direct?.startLine).toBeGreaterThan(1);
+    expect(result.warnings.join("\n")).toMatch(/resolved 1 transitive package version\(s\) from pom\.xml .*counted like other dependency findings/);
+    expect(result.detail).toBe("1 transitive package version(s) resolved from manifests");
+  });
+
+  it("keeps resolved versions out of the headline, shows no line for them, and leaves them out of the SBOM", async () => {
+    const { scanProject } = await import("../src/scan.js");
+    const root = path.join(temp, "osv-resolved-scan");
+    writeFile(root, "requirements.txt", "flask==3.0.3\nrequests==2.31.0\n");
+    const { tool } = recordingTool("osv-resolved-scan-bin", root);
+    const bin = path.dirname(tool);
+    // The scan finds the tool by name on PATH; the fake itself is CommonJS.
+    fs.writeFileSync(path.join(bin, "osv-scanner"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(tool)} "$@"\n`, { mode: 0o755 });
+    const result = await scanProject({
+      root,
+      engines: ["builtin", "osv-scanner"],
+      formats: ["md", "json", "sarif"],
+      offline: true,
+      sbom: "cyclonedx",
+      pathEnv: `${bin}${path.delimiter}${path.dirname(process.execPath)}`,
+    } as Parameters<typeof scanProject>[0]);
+    expect(result.coverage.engines.find((engine) => engine.name === "osv-scanner"), JSON.stringify(result.warnings)).toMatchObject({ status: "ok" });
+    const resolved = result.findings.filter((finding) => finding.resolvedBy);
+    expect(resolved.map((finding) => finding.package).sort()).toEqual(["certifi", "idna"]);
+    // Critical advisories of resolved versions never reach the headline.
+    expect(result.summary.headline.bySeverity.critical).toBe(1);
+    expect(result.summary.lowConfidence.dependencies.advisories).toBe(2);
+    const md = fs.readFileSync(path.join(result.runDir, "report.md"), "utf8");
+    expect(md).toContain("requirements.txt (resolved by osv-scanner, not pinned in this project)");
+    expect(md).not.toMatch(/certifi[^\n]*requirements\.txt:1/);
+    const sarif = JSON.parse(fs.readFileSync(path.join(result.runDir, "results.sarif"), "utf8")) as {
+      runs: Array<{ results: Array<{ message: { text: string }; locations: Array<{ physicalLocation: { region?: unknown } }> }> }>;
+    };
+    const certifi = sarif.runs[0]?.results.find((item) => item.message.text.startsWith("certifi@"));
+    expect(certifi?.locations[0]?.physicalLocation.region).toBeUndefined();
+    const sbom = fs.readFileSync(path.join(result.runDir, "sbom.cdx.json"), "utf8");
+    expect(sbom).not.toContain("certifi");
+    expect(sbom).toContain("requests");
   });
 });

@@ -144,6 +144,9 @@ Usage:
                                         working directory, or CODE_AUDIT_MCP_BASE)
   code-audit install --host opencode|dsh|claude-code|codex [--project <dir>]
                         [--mcp-command <path> | --absolute] [--force] [--dry-run]
+                        [--path-env | --no-path-env]  (opencode: write this
+                        shell's PATH as environment.PATH of the server entry;
+                        default: with an absolute MCP command)
   code-audit install --uninstall --host <host> [--project <dir>] [--dry-run]
   code-audit doctor [--project <dir>] [--json]
   code-audit --help | -h                (also after any command)
@@ -1441,6 +1444,8 @@ interface InstallArgs {
   mcpCommand?: string;
   absolute: boolean;
   force: boolean;
+  /** OpenCode: --path-env (true) / --no-path-env (false); default by command. */
+  pathEnv?: boolean;
 }
 
 function parseInstallArgs(args: string[]): InstallArgs {
@@ -1451,6 +1456,7 @@ function parseInstallArgs(args: string[]): InstallArgs {
   let absolute = false;
   let force = false;
   let mcpCommand: string | undefined;
+  let pathEnv: boolean | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
     if (arg === "--help" || arg === "-h") {
@@ -1473,6 +1479,11 @@ function parseInstallArgs(args: string[]): InstallArgs {
       index += 1;
     } else if (arg === "--absolute") {
       absolute = true;
+    } else if (arg === "--path-env" || arg === "--no-path-env") {
+      if (pathEnv !== undefined && pathEnv !== (arg === "--path-env")) {
+        throw new CliError("--path-env and --no-path-env are mutually exclusive");
+      }
+      pathEnv = arg === "--path-env";
     } else if (arg === "--force") {
       force = true;
     } else if (arg === "--uninstall") {
@@ -1495,6 +1506,12 @@ function parseInstallArgs(args: string[]): InstallArgs {
   if (uninstall && force) {
     throw new CliError("--uninstall does not accept --force");
   }
+  if (pathEnv !== undefined && uninstall) {
+    throw new CliError("--uninstall does not accept --path-env or --no-path-env");
+  }
+  if (pathEnv !== undefined && host !== "opencode") {
+    throw new CliError("--path-env and --no-path-env apply to --host opencode only");
+  }
   return {
     host,
     project,
@@ -1503,6 +1520,7 @@ function parseInstallArgs(args: string[]): InstallArgs {
     absolute,
     force,
     ...(mcpCommand !== undefined ? { mcpCommand } : {}),
+    ...(pathEnv !== undefined ? { pathEnv } : {}),
   };
 }
 

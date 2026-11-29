@@ -9,9 +9,9 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [0.6.1] - 2026-11-29
 
-Engine fixes found by running the real Trivy 0.76.2 and TruffleHog 3.100.1
-binaries (Linux x86_64) for the first time; until now both were tested with
-recorded output only.
+Fixes found by running the real Trivy 0.76.2 and TruffleHog 3.100.1
+binaries (Linux x86_64) for the first time (until now both were tested with
+recorded output only), and by the 0.6.0 host test with OpenCode and DSH.
 
 ### Fixed
 
@@ -70,6 +70,81 @@ recorded output only.
 - `--trivy-terraform` without the trivy engine warns that it has no effect.
 - OSV-Scanner with `--offline` and no local vulnerability database (exit
   127) gets a warning that says so and how to download one.
+
+<!-- host fixes (OpenCode/DSH host test): B1-B5 -->
+- **A verdict on a suppressed finding no longer removes the suppression.**
+  In 0.6.0 any verdict replaced the `suppressed` status of a finding
+  suppressed by a VEX statement, the ignore file, an inline comment or an
+  imported SARIF suppression: `false_positive` turned it into the reviewer's
+  own dismissal (the report said "0 suppressed", "Suppressed findings" was
+  empty and the WARNING that the repository's own VEX suppressed an advisory
+  was gone), and `likely`, `needs_review` and `proof_gap` made it active and
+  counted again. **Behaviour change:** now only `confirmed` overrides a
+  suppression; every other verdict is kept as the reviewer's assessment and
+  shown in a `Review` column of "Suppressed findings", and the finding stays
+  `suppressed` and counted as such. A reviewer who only suspects that a
+  repository's VEX claim is wrong can no longer bring the advisory back
+  without proving it (`confirmed`; under strict evidence, with a trace).
+  An overridden finding is listed as "overridden by review", keeps its
+  `suppression` record, gets a cover WARNING naming it, stays in the
+  repository-VEX WARNING (with its severity counted and "a confirmed review
+  counted K of them again"), and is written to SARIF with a `rejected`
+  suppression. A suppressed hotspot that is confirmed goes back to the
+  hotspot list (hotspots never count). `audit_verdict` and
+  `code-audit verdict` say which case applied; MCP `audit_findings` marks an
+  overridden suppression with `overridden_by_review`.
+- **OSV-Scanner's own guesses are no longer reported as installed
+  versions.** OSV-Scanner 2.x resolves `requirements.txt` and `pom.xml`
+  through deps.dev and reported sub-dependencies at versions no project file
+  pins (`certifi 2026.7.22`, `idna 3.9.0`) as if installed, on line 1 (the
+  first pin), with `dependencyPath: "osv-scanner"`, missing from the SBOM and
+  driving the headline. Resolution stays on (for Maven it is the only
+  transitive coverage). Such a package is now marked `resolvedBy:
+  "osv-scanner"` and shown without a line (no SARIF region; MCP
+  `resolved_by`, `pinned: false`). Maven transitives, which the POM
+  determines, keep medium confidence and count as before ("transitive,
+  resolved by osv-scanner from pom.xml"); a floating PyPI version is a
+  low-confidence record ("..., not pinned in this project"), outside the
+  headline and the exit code. Neither is in the SBOM (documented). A warning
+  per manifest names the packages. A version pinned in another project file
+  is reported there, not as resolved. Every output prints such a record as
+  `<manifest> (resolved by osv-scanner)` without a line (CLI `findings` and
+  `verify-fix`, report tables, file-level `--ci` annotations, no MCP
+  `start_line`). `verify-fix` resolves the manifests again with one
+  osv-scanner run per call (`--all-packages`, so a manifest with nothing
+  vulnerable left is still listed) instead of reporting "no longer listed"
+  (`not_detected` only for Maven when osv-scanner no longer reports it;
+  otherwise `inconclusive`). `verify-fix` of a run scanned offline (or with
+  `--profile quick`) now runs offline too; a flag can only make a check
+  stricter. The built-in "Maven results are partial" warning
+  says when osv-scanner resolved the transitives.
+- **Promoted `dep-typosquat` findings each get their own heading** in report
+  section 2 (and the top risks) instead of being grouped under the first
+  one's title; findings added or promoted by an agent and license records
+  group by rule and title, and a group of a known rule shows "rule title:
+  agent title". A promoted hotspot's engine line reads "typosquat hotspot,
+  promoted by the agent" (new `provenance.promotedFrom`) instead of "agent".
+- **OpenCode: the MCP server gets the scanners' PATH.** `opencode run` hands
+  the work to `opencode serve`, whose PATH may lack the external scanners.
+  `install --host opencode` writes the absolute directories of the current
+  PATH into the `code-audit` entry as `environment.PATH` when the MCP command
+  is an absolute path (`--absolute`, an absolute `--mcp-command`), always
+  with the new `--path-env`, never with the new `--no-path-env`, and says so
+  in its output; otherwise the next steps explain it. Directories inside the
+  project (by real path), `node_modules/.bin` and npx directories are never
+  written and are named in the output (by native real path, case-insensitive
+  on macOS and Windows, also for directories that do not exist yet). A PATH
+  not written by code-audit (it records a hash in `.code-audit/installed.json`)
+  is never replaced, stripped or removed by uninstall; install warns about
+  its relative and in-project entries.
+- **The skill's description names supply-chain requests** (typosquat,
+  malicious or look-alike package, SBOM, license compliance, VEX), so hosts
+  load it for "is anything in my dependencies a typosquat?". The installer
+  recognises the skill of every release (0.2.0 to 0.6.0) as its own on
+  upgrade, so an upgrade no longer backs up an old skill as user content (the
+  released files are kept in `packages/core/test/recorded/released-skills/`
+  for the test).
+<!-- end host fixes -->
 
 ### Documentation
 

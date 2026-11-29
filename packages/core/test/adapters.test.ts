@@ -18,6 +18,13 @@ describe("shared skill", () => {
     expect(skill).toMatch(/^name: code-audit$/m);
     const description = /^description: (.+)$/m.exec(skill)?.[1] ?? "";
     expect(description).toContain("security audit");
+    // 0.6.1 B5: supply-chain requests trigger the skill too (OpenCode skipped
+    // it for "is anything in my dependencies a typosquat?").
+    for (const word of ["typosquat", "malicious", "look-alike package", "SBOM", "license", "VEX"]) {
+      expect(description, word).toContain(word);
+    }
+    // Agent Skills hosts cap the description at 1024 characters.
+    expect(description.length).toBeLessThanOrEqual(1024);
     for (const tool of [
       "audit_start",
       "audit_status",

@@ -331,7 +331,16 @@ A suppressed item has `suppression`: `source` (`ignore-file`,
 VEX file of the audited repository, `operator` for a `--vex` file outside it,
 `imported` for a SARIF suppression, `unknown` for the ignore file) and
 `justification` (the stated reason, redacted, cut at 300 characters and
-wrapped like repository content). An item with a
+wrapped like repository content). A suppressed item keeps `status:
+"suppressed"` whatever verdict it gets, except `confirmed`: then its status
+is `confirmed` and `suppression` has `overridden_by_review: true` (a blind
+listing shows it as `suppressed`, without that flag). See
+[docs/vex.md](vex.md#verdicts-on-suppressed-findings). A dependency version
+that OSV-Scanner resolved from a manifest and the project does not pin has
+`resolved_by: "osv-scanner"` and `pinned: false`, and no `start_line` /
+`end_line`: it has no line of its own (the same in `audit_verify_fix` checks;
+`audit_read` of the file without a line reads it from the top; see
+[docs/engines.md](engines.md#osv-scanner)). An item with a
 verdict also has `independently_reviewed` (boolean), when it is true
 `independent_status` (the agreeing independent reviewer's own status, which
 can be weaker than the decision: `likely` for a `confirmed` finding) and, for `proof_gap`,
@@ -475,7 +484,9 @@ false positives forward).
 
 **Dismissals stay visible.** A reviewing agent can be talked into dismissing
 findings by text in the repository it reads, so a `false_positive` verdict
-never just disappears:
+never just disappears (a verdict on a suppressed finding is not a dismissal:
+the finding stays suppressed, see
+[docs/vex.md](vex.md#verdicts-on-suppressed-findings)):
 
 - the Markdown report lists every dismissed finding and hotspot in the
   section "Dismissed by review" (id, kind, severity, rule, file, line,

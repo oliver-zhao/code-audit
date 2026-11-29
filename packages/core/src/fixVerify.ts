@@ -78,6 +78,7 @@ import { findTool } from "./external/discover.js";
 import { runGitleaks, secretHash } from "./external/gitleaks.js";
 import { isHistoryEngine } from "./external/gitleaksHistory.js";
 import { runTrufflehog } from "./external/trufflehog.js";
+import { runOsvScanner } from "./external/osvScanner.js";
 import { defaultOpengrepRulesDir } from "./external/opengrepRules.js";
 import { runSemgrep } from "./external/semgrep.js";
 
@@ -139,7 +140,10 @@ export interface FixCheck {
   fingerprint: string;
   ruleId: string;
   file: string;
+  /** For a `resolvedBy` record only the manifest's first line: print the file alone. */
   startLine: number;
+  /** The record is a dependency version this engine resolved from the manifest (no line of its own). */
+  resolvedBy?: string;
   engine: string;
   result: FixResult;
   reason: FixReason;
@@ -232,7 +236,16 @@ interface Context {
   /** Fingerprints of every record of the run (any status). */
   reported: Set<string>;
   notices: string[];
+  /**
+   * The one osv-scanner run of this verify-fix call, shared by every
+   * resolved record (started by the first one that needs it).
+   */
+  osvScan?: Promise<OsvRerun>;
 }
+
+type OsvRerun =
+  | { kind: "unavailable" }
+  | { kind: "done"; result: Awaited<ReturnType<typeof runOsvScanner>> };
 
 function decision(reason: FixReason, detail: string, extra: Partial<Decision> = {}): Decision {
   return { result: FIX_REASONS[reason], reason, detail, ...extra };
@@ -1222,7 +1235,78 @@ function pinnedOutsideManifests(context: Context, name: string, ecosystem: strin
   return undefined;
 }
 
+/**
+ * A transitive version osv-scanner resolved from a manifest (`resolvedBy`):
+ * no project file lists it, so "no longer listed" proves nothing. The
+ * manifest is resolved again with osv-scanner; only its answer decides. A fix
+ * through dependencyManagement, a parent or BOM version, or an exclusion is
+ * detected that way. Without osv-scanner, offline, or when it does not
+ * resolve the manifest again, the check is inconclusive. A floating
+ * resolution (PyPI) is never `not_detected`: the next resolution may pick
+ * another version without any change in the project.
+ */
+async function checkResolvedDependency(context: Context, finding: Finding): Promise<Decision> {
+  const name = finding.package ?? "";
+  const manifest = printable(finding.file, 200);
+  const what = `${printable(name, 100)}@${printable(finding.installedVersion ?? "", 60)} was resolved by osv-scanner from ${manifest}, not listed in a project file`;
+  if (context.options.offline) {
+    return decision("offline", `${what}; checking it needs osv-scanner to resolve ${manifest} again, which needs the network`);
+  }
+  // One osv-scanner run per verify-fix call decides every resolved record.
+  context.osvScan ??= (async (): Promise<OsvRerun> => {
+    const info = await findTool("osv-scanner", { pathEnv: context.options.pathEnv });
+    if (!info) return { kind: "unavailable" };
+    return {
+      kind: "done",
+      result: await runOsvScanner({
+        root: context.root,
+        toolPath: info.path,
+        version: info.version,
+        timeoutMs: context.options.timeoutMs ?? 120_000,
+        // Without it osv-scanner leaves a manifest with nothing vulnerable
+        // out of its report: a complete fix would look like a failed run.
+        allPackages: true,
+      }),
+    };
+  })();
+  const rerun = await context.osvScan;
+  if (rerun.kind === "unavailable") {
+    return decision("engine-unavailable", `${what}; osv-scanner is not installed (not found on PATH), so the resolution cannot be checked: change the manifest and re-scan`);
+  }
+  const result = rerun.result;
+  if (!result.ok) return decision("engine-failed", `${what}; osv-scanner did not complete (${printable(result.warnings[0] ?? "no report", 200)})`);
+  if (!result.reportedFiles.includes(finding.file)) {
+    return decision("engine-failed", `${what}; osv-scanner (--all-packages) did not list ${manifest}, so the resolution cannot be checked`);
+  }
+  const normalized = normalizePackageName(name, finding.ecosystem);
+  const still = result.findings.find(
+    (candidate) =>
+      normalizePackageName(candidate.package ?? "", candidate.ecosystem) === normalized &&
+      (candidate.advisoryId === finding.advisoryId || candidate.ruleId === finding.ruleId),
+  );
+  if (still) {
+    return decision(
+      "dependency-still-affected",
+      `osv-scanner still resolves ${printable(name, 100)}@${printable(still.installedVersion ?? "", 60)} from ${printable(still.file, 200)}, affected by ${printable(finding.advisoryId ?? finding.ruleId, 60)}`,
+    );
+  }
+  if (/not pinned/.test(finding.dependencyPath ?? "")) {
+    return decision(
+      "unpinned",
+      `osv-scanner no longer resolves an affected ${printable(name, 100)} from ${manifest}, but the version floats with the newest release (not pinned in this project); pin it in a lockfile to verify the fix`,
+    );
+  }
+  const vulnerableLeft = result.findings.some((candidate) => candidate.file === finding.file);
+  return decision(
+    "no-match",
+    vulnerableLeft
+      ? `osv-scanner resolved ${manifest} again and no longer reports ${printable(finding.advisoryId ?? finding.ruleId, 60)} for ${printable(name, 100)}`
+      : `osv-scanner resolved ${manifest} again and reports nothing vulnerable`,
+  );
+}
+
 async function checkDependency(context: Context, finding: Finding): Promise<Decision> {
+  if (finding.resolvedBy) return checkResolvedDependency(context, finding);
   const name = finding.package;
   if (!name) return decision("no-engine", "the dependency finding names no package");
   const ecosystem = finding.ecosystem;
@@ -1465,6 +1549,13 @@ export async function verifyFix(
   }
   const root = requireAuditRoot(run);
   const notices = [...run.notices];
+  // A run scanned offline (`--offline`, `--profile quick`) is verified
+  // offline: the call may only make it stricter, never turn the network on.
+  const args = (run.run as { args?: { offline?: unknown; profile?: unknown } }).args ?? {};
+  if (options.offline !== true && (args.offline === true || args.profile === "quick")) {
+    options = { ...options, offline: true };
+    notices.push("the run was scanned offline, so this check runs offline too (no OSV.dev query, no osv-scanner resolution); re-scan online to check online");
+  }
   const context: Context = {
     run,
     root,
@@ -1505,6 +1596,7 @@ export async function verifyFix(
       ruleId: finding.ruleId,
       file: finding.file,
       startLine: finding.startLine,
+      ...(finding.resolvedBy ? { resolvedBy: finding.resolvedBy } : {}),
       engine: finding.provenance.engine,
       result: outcome.result,
       reason: outcome.reason,

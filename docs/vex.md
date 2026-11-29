@@ -129,6 +129,42 @@ VEX files of the audited repository suppressed anything, the report cover,
 the terminal and the CI summary carry a `WARNING` naming the count and
 `--no-repo-vex`.
 
+### Verdicts on suppressed findings
+
+A reviewer (a host agent with `audit_verdict`, or a person with
+`code-audit verdict`) may record a verdict on a suppressed finding, for
+example after checking that the VEX claim holds. The verdict never removes
+the suppression from view:
+
+- `false_positive`, `likely`, `needs_review` and `proof_gap` are kept as the
+  reviewer's assessment. The finding stays `suppressed`: it is still counted
+  in `summary.suppressed` (not as "marked false positive"), still listed in
+  "Suppressed findings", where a `Review` column shows the verdict, reviewer
+  and rationale, and the repository-VEX `WARNING` stays on the cover.
+  Agreeing with a VEX statement needs no verdict at all.
+- `confirmed` means the reviewer proved the advisory real against the
+  suppression (under strict evidence, with a trace). Decision: this is the
+  one verdict that counts the finding again, because a VEX file of the
+  audited repository is untrusted input and a proven disagreement should not
+  stay hidden. The finding keeps its `suppression` and `vex` records, is
+  shown in "Suppressed findings" as "overridden by review", carries
+  "Suppression overridden by review" in its detail line, is still part of the
+  repository-VEX `WARNING` count, and gets its own cover `WARNING` naming the
+  ids (`summary.reductions.suppressionOverridden`). SARIF writes its
+  suppression with `status: "rejected"`. A later verdict of another status
+  puts it back to suppressed. The repository-VEX `WARNING` then reads
+  "suppressed N ... (M at severity ≥ fail-on); a confirmed review counted K
+  of them again", and section "Suppressed findings" says that its overridden
+  rows are counted.
+- A suppressed **hotspot** (ignore file, inline comment) that gets
+  `confirmed` goes back to the hotspot list; hotspots never count, so it is
+  not "counted again" and gets no cover `WARNING`. Promote it with
+  `audit_add_finding` to count it.
+
+The same applies to findings suppressed by the ignore file, an inline
+comment or an imported SARIF suppression. `audit_verdict` returns a notice
+saying which of the two cases applied.
+
 `coverage.json` has a `vex` block: every file read (format, valid, invalid,
 stale and future-dated statements, or the error), the number of statements,
 and how many findings were suppressed, annotated and under investigation.

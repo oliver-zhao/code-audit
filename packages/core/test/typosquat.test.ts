@@ -426,6 +426,65 @@ describe("scan integration", () => {
     expect(md).toContain("依赖名与热门包名相似");
     expect(md).toContain("dep-typosquat");
   });
+
+  // 0.6.1 B3: two promoted typosquats keep their own headings in section 2.
+  it("gives every promoted dep-typosquat finding its own heading and names the scan engine", async () => {
+    const { addFinding, loadRun, renderRunReport } = await import("../src/runstore.js");
+    const root = path.join(temp, "scan-promote");
+    writeFile(root, "package.json", JSON.stringify({ name: "app", dependencies: { lodahs: "^1.0.0" } }, null, 2));
+    writeFile(root, "package-lock.json", JSON.stringify({
+      name: "app",
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "app", dependencies: { lodahs: "^1.0.0" } },
+        "node_modules/lodahs": { version: "1.0.0" },
+        "node_modules/expresss": { version: "4.0.0" },
+      },
+    }, null, 2));
+    writeFile(root, "app.py", "import subprocess\n\ndef run(name):\n    return subprocess.check_output(\"cat reports/\" + name, shell=True)\n");
+    const result = await scanProject({
+      root,
+      offline: true,
+      engines: ["builtin"],
+      formats: ["md"],
+      popularPackagesFile: sampleFile,
+      typosquatTransitive: true,
+    });
+    const typos = result.hotspots.filter((h) => h.ruleId === "dep-typosquat");
+    expect(typos).toHaveLength(2);
+    const titles: Record<string, string> = {
+      lodahs: "lodahs is a typosquat of lodash",
+      expresss: "expresss is a fabricated transitive look-alike of express",
+    };
+    for (const hotspot of typos) {
+      const promoted = addFinding(
+        result.runId,
+        { hotspotId: hotspot.id, title: titles[hotspot.package as string], severity: "high", rationale: "look-alike name, checked the lockfile entry" },
+        { cwd: root },
+      );
+      expect(promoted.finding.provenance).toMatchObject({ engine: "agent", promotedFrom: "builtin-typosquat" });
+    }
+    // Review round 1, L5: an agent finding that reuses a known rule id keeps
+    // its own title, and the two groups of that rule have different headings.
+    const scanner = loadRun(result.runId, { cwd: root }).findings.find((f) => f.ruleId === "py-subprocess-shell");
+    expect(scanner).toBeDefined();
+    addFinding(
+      result.runId,
+      { file: "app.py", startLine: 3, title: "Second shell command built from the request", severity: "high", cwe: "CWE-78", ruleId: "py-subprocess-shell", rationale: "request data reaches the shell" },
+      { cwd: root },
+    );
+    renderRunReport(result.runId, "md", { cwd: root });
+    const md = fs.readFileSync(path.join(loadRun(result.runId, { cwd: root }).runDir, "report.md"), "utf8");
+    const findings = md.slice(md.indexOf("## 2."), md.indexOf("## 3."));
+    expect(findings).toContain(`### ${titles.lodahs} — \`dep-typosquat\``);
+    expect(findings).toContain(`### ${titles.expresss} — \`dep-typosquat\``);
+    const shellHeadings = findings.match(/^### .* — `py-subprocess-shell`$/gm) ?? [];
+    expect(shellHeadings).toHaveLength(2);
+    expect(new Set(shellHeadings).size).toBe(2);
+    expect(shellHeadings.some((line) => line.includes(": Second shell command built from the request"))).toBe(true);
+    expect(findings.match(/^### .* — `dep-typosquat`$/gm)).toHaveLength(2);
+    expect(findings.match(/Engine: typosquat hotspot, promoted by the agent/g)).toHaveLength(2);
+  });
 });
 
 describe("review fixes (F12 round 1)", () => {

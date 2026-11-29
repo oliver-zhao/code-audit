@@ -105,6 +105,8 @@ export const ProvenanceSchema = z
     version: z.string().optional(),
     /** All engines that reported this finding after cross-engine dedupe. */
     engines: z.array(z.string()).optional(),
+    /** A promoted hotspot (engine `agent`): the scan engine that reported the hotspot. */
+    promotedFrom: z.string().optional(),
   })
   .loose();
 
@@ -240,6 +242,14 @@ export const FindingSchema = z
     /** Present when a baseline was used: whether this finding is new or existing. */
     baselineState: z.enum(["new", "existing"]).optional(),
     // SCA-specific fields.
+    /**
+     * A dependency version the project does not pin: the named engine
+     * resolved it from a manifest (osv-scanner from requirements.txt or
+     * pom.xml). `startLine` is then only the manifest's first line, which the
+     * reports do not show. Maven records keep medium confidence (the POM
+     * determines the version); floating ones (PyPI) have low confidence.
+     */
+    resolvedBy: z.string().optional(),
     package: z.string().optional(),
     ecosystem: z.string().optional(),
     installedVersion: z.string().optional(),
@@ -582,4 +592,14 @@ export function confidenceAtLeast(
 
 export function isActionable(finding: Finding): boolean {
   return finding.status !== "false_positive" && finding.status !== "suppressed";
+}
+
+/**
+ * A record the scan suppressed (it carries `suppression`) that a confirmed
+ * verdict counts again: the reviewer proved it real against the ignore file,
+ * inline comment, SARIF suppression or VEX statement. Any other verdict on a
+ * suppressed record leaves it suppressed (see runstore `statusWithVerdict`).
+ */
+export function suppressionOverridden(finding: Finding): boolean {
+  return finding.suppression !== undefined && finding.status !== "suppressed";
 }

@@ -1465,6 +1465,37 @@ function withVerdict(run: LoadedRun, finding: Finding): Finding {
   return withFixVerification(run, withReview(run, finding));
 }
 
+/** "a VEX statement of the audited repository (vex.json)" and the like, for notices. */
+function suppressionSourceText(finding: Finding): string {
+  switch (finding.suppression?.source) {
+    case "vex":
+      return finding.vex?.origin === "operator"
+        ? "a VEX statement given with --vex"
+        : `a VEX statement of the audited repository${finding.vex?.file ? ` (${printable(finding.vex.file, 120)})` : ""}`;
+    case "inline":
+      return "an inline code-audit:ignore comment";
+    case "sarif":
+      return "the tool that wrote the imported SARIF file";
+    default:
+      return "the ignore file";
+  }
+}
+
+/**
+ * The status a record has with its current verdict applied. A record the scan
+ * suppressed (ignore file, inline comment, imported SARIF suppression or a VEX
+ * statement: it carries `suppression`) stays suppressed whatever the verdict
+ * says, so the suppression stays visible and counted as one (report section
+ * "Suppressed findings", the repository-VEX warning); the verdict is kept as the
+ * reviewer's assessment next to it. Only `confirmed` - a reviewer who proved
+ * the finding real, against the suppression - counts it again; the report then
+ * shows it as "suppression overridden by review" (see `suppressionOverridden`).
+ */
+function statusWithVerdict(stored: Finding, verdict: VerdictStatus): Finding["status"] {
+  if (stored.suppression && verdict !== "confirmed") return "suppressed";
+  return verdict;
+}
+
 function withReview(run: LoadedRun, finding: Finding): Finding {
   const verdict = run.verdicts[finding.fingerprint];
   // `review` and `fixVerification` always come from verdicts.json, never
@@ -1473,7 +1504,7 @@ function withReview(run: LoadedRun, finding: Finding): Finding {
   if (!verdict) return applyVerdictConfidence(stored);
   return applyVerdictConfidence({
     ...stored,
-    status: verdict.status,
+    status: statusWithVerdict(stored, verdict.status),
     review: {
       status: verdict.status,
       // Written redacted since schemaVersion 2; older files are redacted here.
@@ -2347,7 +2378,21 @@ export function recordVerdict(
     const finding = findTarget(run, target);
     const strict = input.strictEvidence === true || run.verdictsDocument.strictEvidence === true;
     if (strict) assertStrictEvidence(input.status, shaped, finding);
-    if (finding.kind === "hotspot" && (input.status === "confirmed" || input.status === "likely")) {
+    if (finding.suppression) {
+      const by = suppressionSourceText(finding);
+      notices.push(
+        input.status !== "confirmed"
+          ? `${finding.id} is suppressed by ${by}; your ${input.status} verdict is recorded as your assessment and shown ` +
+              "next to the suppression, which stays (still counted as suppressed, still listed under \"Suppressed findings\"). " +
+              "Only a confirmed verdict overrides a suppression"
+          : finding.kind === "hotspot"
+            ? `${finding.id} was suppressed by ${by}; your confirmed verdict overrides the suppression and puts the hotspot back in ` +
+                "the hotspot list (the suppression stays on record). Hotspots never count: promote it with audit_add_finding " +
+                "(hotspot_id) if it is a vulnerability"
+            : `${finding.id} was suppressed by ${by}; your confirmed verdict overrides the suppression: it counts again and ` +
+                "the report lists it as a suppression overridden by review (the suppression stays on record)",
+      );
+    } else if (finding.kind === "hotspot" && (input.status === "confirmed" || input.status === "likely")) {
       notices.push(
         `${finding.id} is a hotspot: a ${input.status} verdict records your review but keeps it out of the counts; ` +
           "promote it with audit_add_finding (hotspot_id) if it is a vulnerability",
@@ -3095,6 +3140,8 @@ function addFindingLocked(
         rule: hotspot.ruleId,
         version: TOOL_VERSION,
         ...(input.reviewer ? { reviewer: input.reviewer } : {}),
+        // The scan engine that found the hotspot, for the report's engine line.
+        ...(hotspot.provenance.engine !== "agent" ? { promotedFrom: hotspot.provenance.engine } : {}),
       },
       ...(hotspot.cvss === undefined ? {} : { cvss: hotspot.cvss }),
     });
@@ -3294,17 +3341,20 @@ export function reviewStats(run: LoadedRun): ReviewStats {
   const all = [...run.findings, ...run.hotspots];
   const verdicts = all.map((finding) => run.verdicts[finding.fingerprint]);
   const reviewed = verdicts.filter((verdict) => verdict !== undefined).length;
+  // A suppressed record stays suppressed under any verdict but confirmed
+  // (`statusWithVerdict`): it is neither a dismissal nor an open question.
   const falsePositive = run.findings.filter(
-    (finding) => run.verdicts[finding.fingerprint]?.status === "false_positive",
+    (finding) => !finding.suppression && run.verdicts[finding.fingerprint]?.status === "false_positive",
   ).length;
   return {
     reviewed,
     unreviewed: all.length - reviewed,
     total: all.length,
     falsePositive,
-    open: verdicts.filter(
-      (verdict) => verdict?.status === "needs_review" || verdict?.status === "proof_gap",
-    ).length,
+    open: all.filter((finding) => {
+      const verdict = run.verdicts[finding.fingerprint];
+      return !finding.suppression && (verdict?.status === "needs_review" || verdict?.status === "proof_gap");
+    }).length,
     proofGaps: verdicts.filter((verdict) => verdict?.status === "proof_gap").length,
     independentlyReviewed: verdicts.filter(isIndependentlyReviewed).length,
   };
@@ -3350,7 +3400,7 @@ export function triageSummary(run: LoadedRun) {
     // ledger cannot push the counts out of a size-capped response.
     proofGaps: triage.proofGaps.slice(0, TRIAGE_SUMMARY_GAPS).map((gap) => ({
       id: printable(gap.id, 40),
-      location: `${printable(gap.file, 140)}:${gap.line}`,
+      location: gap.resolvedBy ? `${printable(gap.file, 140)} (resolved by ${printable(gap.resolvedBy, 40)})` : `${printable(gap.file, 140)}:${gap.line}`,
       ...(gap.missing ? { missing: printable(redactText(gap.missing), 160) } : {}),
     })),
     ...(triage.proofGaps.length > TRIAGE_SUMMARY_GAPS

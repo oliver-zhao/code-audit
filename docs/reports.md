@@ -406,6 +406,29 @@ Per engine:
   `go get`, ...); a hit is `inconclusive` (`pinned-outside-manifests`).
   Offline, a pin below a known fixed version or without one is
   `inconclusive` (`offline`).
+  A version osv-scanner resolved from a manifest (`resolvedBy`, a transitive
+  of `pom.xml` or `requirements.txt`) is in no project file, so its absence
+  proves nothing: osv-scanner resolves the manifest again and decides. Still
+  reported: `still_vulnerable`. No longer reported for a Maven record (a fix
+  through `dependencyManagement`, a parent or BOM version, an exclusion):
+  `not_detected`. No longer reported for a floating PyPI record: `inconclusive`
+  (`unpinned`), since the next resolution may pick another version. Offline,
+  without osv-scanner, or when it no longer reports on the manifest:
+  `inconclusive` (`offline`, `engine-unavailable`, `engine-failed`). Such a
+  record is printed as `<manifest> (resolved by osv-scanner)`, without a line
+  (GitHub annotations of `--ci` are file-level for it). One osv-scanner run
+  per `verify-fix` call checks every resolved record; it sends the project's
+  manifests to deps.dev. It runs with `--all-packages`, because osv-scanner
+  otherwise leaves a manifest with nothing vulnerable out of its report (a
+  complete fix): with it, the manifest is listed and the record is
+  `not_detected` ("reports nothing vulnerable"); a manifest osv-scanner does
+  not list at all is `inconclusive` (`engine-failed`).
+- **Offline runs stay offline.** A run scanned with `--offline` (or
+  `--profile quick`) is verified offline whatever the call says, with a
+  notice: no OSV.dev query and no osv-scanner resolution. `--offline` (MCP
+  `offline: true`) can make a check of an online run offline; nothing turns
+  the network on for an offline run. A run scanned online is verified online
+  unless the call says `--offline`.
 - **Git history results**, findings added by an agent without a rule of the
   rule set, and findings of any other engine (imported results, Trivy
   results that did not merge into a built-in finding): `inconclusive`

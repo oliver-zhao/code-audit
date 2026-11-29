@@ -421,6 +421,11 @@ output shows the same numbers. A `false_positive` is never just dropped: the
 report lists every one under "Dismissed by review" with reviewer and
 rationale, SARIF records it as a suppression, and when a dismissed finding is
 at severity ≥ `--fail-on` the cover and every summary carry a `WARNING`.
+A verdict on a suppressed finding (ignore file, inline comment, VEX) leaves
+the suppression in place and is shown next to it under "Suppressed
+findings"; only `confirmed` counts such a finding again, listed as
+"overridden by review" with its own `WARNING` (see
+[docs/vex.md](docs/vex.md#verdicts-on-suppressed-findings)).
 Dismissing a `high` or `critical` finding needs a rationale of at least 40
 characters and evidence (`--evidence-line`, or a `file:line` reference in the
 rationale). `search` takes literal text; with `--regex` the search is
@@ -444,7 +449,7 @@ credential and configuration directories (`~/.ssh`, `~/.aws`, `~/.config`,
 | Dependency advisories | Node only, network | Parses `package-lock.json`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml`, `go.mod`, `pom.xml` (direct dependencies with literal versions), `packages.lock.json`, NuGet project files (`*.csproj`, `*.fsproj`, `*.vbproj`, `Directory.Build.props` / `.targets`, `Directory.Packages.props`, `packages.config`), `Cargo.lock` (with `Cargo.toml`) and queries OSV.dev. Only package names and versions are sent. `--offline` skips the queries and the report says so. |
 | Opengrep (optional) | `opengrep` on `PATH` | Runs the 47 bundled Opengrep-syntax rules, including 37 taint rules (Python, JavaScript/TypeScript, Java, Go, C#, C) that follow request data to a sink inside one file. Every bundled rule was executed for real with Opengrep 1.33.1 on Linux during development; the test suite replays recorded output. |
 | Semgrep (optional) | `semgrep` on `PATH` | Fallback for the same rules when Opengrep is not installed. **Never executed in our testing.** |
-| OSV-Scanner (optional) | `osv-scanner` on `PATH` | A second dependency scan with its own lockfile parsers; results are merged with the built-in ones. Executed for real with 2.7.1. |
+| OSV-Scanner (optional) | `osv-scanner` on `PATH` | A second dependency scan with its own lockfile parsers; results are merged with the built-in ones. Transitive versions it resolves itself are marked "resolved by osv-scanner" and shown without a line: Maven ones (from `pom.xml`) count like other dependency findings; floating PyPI ones (from an unlocked `requirements.txt`) are low-confidence, outside the headline. Neither is in the SBOM (see [docs/engines.md](docs/engines.md#osv-scanner)). Executed for real with 2.7.1. |
 | Gitleaks (optional) | `gitleaks` on `PATH` | Additional secret rules. Executed for real with 8.30.1. |
 | Trivy (optional) | `trivy` on `PATH` | Misconfigurations of Dockerfiles, Kubernetes and Helm, Terraform, CloudFormation and ARM templates, and package licenses for the license policy; results at the place of a built-in IaC finding are merged into it. Offline and untrusted runs keep it off the network. Helm results are moved from the rendered manifest to the template line. Tested with Trivy 0.76.2 on Linux x86_64. See [docs/engines.md](docs/engines.md). |
 | TruffleHog (optional) | `trufflehog` on `PATH` | Additional secret detectors (AGPL-3.0, run as a separate process, not bundled); merged with the built-in and Gitleaks results by value. Never verifies secrets unless `scan --verify-secrets` (CLI only). Tested with TruffleHog 3.100.1 on Linux x86_64. See [docs/engines.md](docs/engines.md#trufflehog). |
@@ -492,6 +497,17 @@ also a standalone Claude Code plugin.
   `--mcp-command <path>` for any other command, and
   `code-audit doctor --project <dir>` to check what is installed and whether
   the commands resolve.
+- **OpenCode** starts MCP servers from its background server (`opencode
+  serve`), with that process's environment, not your shell's, so external
+  scanners on your shell's `PATH` can be "not found on PATH" in the report.
+  `install --host opencode` writes the absolute directories of the current
+  `PATH` into the `code-audit` entry as `environment.PATH` when the command is
+  an absolute path (`--absolute`, an absolute `--mcp-command`), and always with
+  `--path-env`; `--no-path-env` leaves it out. Directories inside the project
+  and `node_modules/.bin` / npx directories are never written. A `PATH` not
+  written by code-audit is left alone, with a warning about any entry inside
+  the project or relative. Re-run the install after changing `PATH`, and
+  do not commit that file.
 - **Codex** reads a project `.codex/config.toml` only for projects you have
   marked as trusted, and `codex exec` rejects MCP tool calls that are not
   pre-approved. `install --host codex` prints the three ways to make the
@@ -624,7 +640,7 @@ Other commands (`code-audit --help` prints the full synopsis):
 | `verify-fix <run> <finding-id>\|--all [--root <dir>] [--json]` | After a change, re-run the engine that reported a finding: `still_vulnerable`, `not_detected` (the scanner no longer finds it, which is not proof of a fix; residue of the dangerous API is reported) or `inconclusive`. Also MCP `audit_verify_fix`. |
 | `sbom <path> [--format cyclonedx\|spdx] [--output <file>]` | Write a CycloneDX 1.6 or SPDX 2.3 bill of materials of the parsed dependencies, with no scan. See [docs/sbom-licenses.md](docs/sbom-licenses.md). |
 | `status`, `findings`, `read`, `search`, `verdict`, `add-finding`, `report` | Review a run (see [Reviewing findings](#reviewing-findings)). All accept `--json`, `--root <dir>`, `--rules <dir>` and `--allow-sensitive-root`; `search` also `--glob`, `--regex`, `--max-results`, `--timeout-ms`. |
-| `install --host <host> [--project <dir>] [--mcp-command <path> \| --absolute] [--force] [--dry-run] [--uninstall]` | Install or remove a host adapter. |
+| `install --host <host> [--project <dir>] [--mcp-command <path> \| --absolute] [--path-env \| --no-path-env] [--force] [--dry-run] [--uninstall]` | Install or remove a host adapter. `--path-env` / `--no-path-env`: OpenCode only, write (or leave out) this shell's `PATH` as `environment.PATH` of the server entry; default: written with an absolute MCP command. |
 | `doctor [--project <dir>] [--json]` | Environment report; exit 1 when Node is older than 22. |
 | `mcp [--base <dir>]` | Start the stdio MCP server (same as `code-audit-mcp`); it audits only inside `<dir>` (default: the working directory, or `CODE_AUDIT_MCP_BASE`). |
 | `--version`, `--help` | Version; usage. |

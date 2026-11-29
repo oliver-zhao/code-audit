@@ -135,7 +135,7 @@ code-audit report <run> --format md            # report.md 现在带上了判定
 
 ### 在 agent 里使用
 
-把适配器装进要审计的项目，然后让 agent 干活。`--absolute` 会写入本机 MCP 服务器的完整路径，不受 agent 启动时 `PATH` 的影响（生成的配置文件不要提交；不加这个参数时写入的是不带路径的 `code-audit-mcp`，适合提交）。
+把适配器装进要审计的项目，然后让 agent 干活。`--absolute` 会写入本机 MCP 服务器的完整路径，不受 agent 启动时 `PATH` 的影响（生成的配置文件不要提交；不加这个参数时写入的是不带路径的 `code-audit-mcp`，适合提交）。OpenCode 由后台的 `opencode serve` 启动 MCP 服务器，用的是该进程的环境而不是你的 shell，外部扫描器可能因此“not found on PATH”：`install --host opencode` 在命令为绝对路径时（`--absolute` 或绝对路径的 `--mcp-command`）把当前 `PATH` 中的绝对目录写入 `code-audit` 条目的 `environment.PATH`，`--path-env` 总是写入，`--no-path-env` 不写。修改 `PATH` 后请重新安装，该文件不要提交。
 
 ```sh
 cd /path/to/project
@@ -244,7 +244,7 @@ Exit code: 0 - 0 findings count toward the exit code (severity >= high, confiden
 | **结果**（头条数字） | 置信度不低于 `--min-confidence`（默认 `medium`）的有效结果 |
 | **低置信度候选** | 置信度低于该阈值的有效结果，单独列出，不计入退出码 |
 | **热点** | 用了危险 API 但看不出攻击者能控制输入，供复核者阅读，从不计数 |
-| **被抑制 / 误报** | 不计入上面的数字，但都会列在报告里 |
+| **被抑制 / 误报** | 不计入上面的数字，但都会列在报告里。对被抑制的结果记录的判定只作为复核意见显示在抑制旁边，抑制保持不变；只有 `confirmed` 会让它重新计入（标为“被复核推翻”，封面另有 `WARNING`） |
 
 ## 退出码
 

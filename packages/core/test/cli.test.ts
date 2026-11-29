@@ -15,6 +15,7 @@ import {
   JsoncError,
   inspectInstall,
   installAdapter,
+  installPathEnv,
   parseJsonc,
   scanManagedBlocks,
   stripJsonComments,
@@ -505,6 +506,199 @@ describe("CLI install command", () => {
     run(["install", "--host", host, "--project", project, ...extra]);
   const uninstall = (host: string, project: string, ...extra: string[]) =>
     install(host, project, "--uninstall", ...extra);
+
+  // 0.6.1 B4: OpenCode starts MCP servers from `opencode serve` with its own
+  // PATH; the install can write the shell's PATH into the entry.
+  it("writes environment.PATH into the OpenCode entry with an absolute command, --path-env, and never with --no-path-env", () => {
+    const tools = path.join(temp, "pathenv-tools");
+    fs.mkdirSync(tools, { recursive: true });
+    const pathValue = [tools, "relative/bin", "", ".", "/usr/bin", tools, "/bin"].join(path.delimiter);
+    const command = path.join(temp, "pathenv-mcp");
+    fs.writeFileSync(command, "#!/bin/sh\n", { mode: 0o755 });
+    const entryOf = (project: string) => json(project, "opencode.json").mcp.servers["code-audit"];
+
+    // An absolute command: written, absolute directories only, no duplicates.
+    const absolute = makeProject("install-pathenv-abs", { "opencode.json": '{"theme":"dark"}\n' });
+    const first = installAdapter({ host: "opencode", project: absolute, dryRun: false, mcpCommand: command, env: { PATH: pathValue } });
+    expect(first.refused).toEqual([]);
+    expect(entryOf(absolute)).toEqual({ type: "local", command: [command], environment: { PATH: [tools, "/usr/bin", "/bin"].join(path.delimiter) } });
+    expect(first.warnings.join("\n")).toMatch(/environment\.PATH of the code-audit entry is the PATH of this shell \(3 directories; left out: 2 relative entries\)/);
+    expect(first.nextSteps.join("\n")).not.toMatch(/--path-env/);
+    // Re-install: unchanged; uninstall recognises the entry as the installer's.
+    const again = installAdapter({ host: "opencode", project: absolute, dryRun: false, mcpCommand: command, env: { PATH: pathValue } });
+    expect(again.actions.find((action) => action.path.endsWith("opencode.json"))?.action).toBe("unchanged");
+    uninstallAdapter({ host: "opencode", project: absolute, dryRun: false });
+    expect(json(absolute, "opencode.json")).toEqual({ theme: "dark" });
+
+    // The bare default command: not written, the next steps say how.
+    const bare = makeProject("install-pathenv-bare");
+    const plain = installAdapter({ host: "opencode", project: bare, dryRun: false, env: { PATH: pathValue } });
+    expect(entryOf(bare)).toEqual({ type: "local", command: ["code-audit-mcp"] });
+    expect(plain.nextSteps.join("\n")).toMatch(/opencode serve.*re-run the install with --path-env/);
+    // --path-env (CLI): written, with the machine-specific warning.
+    const cli = runEnv(["install", "--host", "opencode", "--project", bare, "--path-env"], [BIN_DIR, "/usr/bin", "/bin"].join(path.delimiter));
+    expect(cli.status, cli.stderr).toBe(0);
+    expect(entryOf(bare).environment).toEqual({ PATH: [BIN_DIR, "/usr/bin", "/bin"].join(path.delimiter) });
+    expect(cli.stderr).toMatch(/environment\.PATH .* do not commit it/);
+    // --no-path-env takes it out again, also with an absolute command.
+    const off = run(["install", "--host", "opencode", "--project", bare, "--absolute", "--no-path-env"]);
+    expect(off.status, off.stderr).toBe(0);
+    expect(entryOf(bare).environment).toBeUndefined();
+    expect(off.stdout).toMatch(/--path-env/);
+
+    // Flags: opencode only, not with --uninstall, not both.
+    expect(install("dsh", bare, "--path-env").status).toBe(2);
+    expect(install("opencode", bare, "--uninstall", "--no-path-env").status).toBe(2);
+    expect(install("opencode", bare, "--path-env", "--no-path-env").status).toBe(2);
+  });
+
+  // Review round 1, L6 / round 2, L5: the skill of every release is the
+  // installer's own, so an upgrade neither backs it up nor restores it on
+  // uninstall. The released files are checked in (test/recorded/released-skills),
+  // so this runs in a shallow CI clone too; with tags, every tag must have one.
+  const RELEASED_SKILLS = path.join(REPO_ROOT, "packages/core/test/recorded/released-skills");
+  it("recognises the skill of every release as its own", () => {
+    const files = fs.readdirSync(RELEASED_SKILLS).filter((name) => /^v\d+\.\d+\.\d+\.SKILL\.md$/.test(name)).sort();
+    expect(files.length).toBeGreaterThanOrEqual(5);
+    const current = fs.readFileSync(path.join(REPO_ROOT, "skills/code-audit/SKILL.md"), "utf8");
+    for (const name of files) {
+      const content = fs.readFileSync(path.join(RELEASED_SKILLS, name), "utf8");
+      if (content === current) continue;
+      const project = makeProject(`install-skill-${name}`, { ".opencode/skills/code-audit/SKILL.md": content });
+      const result = installAdapter({ host: "opencode", project, dryRun: false });
+      const action = result.actions.find((item) => item.path.endsWith(".opencode/skills/code-audit/SKILL.md"));
+      expect(action, name).toMatchObject({ action: "updated" });
+      expect(action?.backup, name).toBeUndefined();
+    }
+  });
+
+  const tags = (() => {
+    const listed = spawnSync("git", ["tag", "--list", "v*"], { cwd: REPO_ROOT, encoding: "utf8" });
+    return listed.status === 0 ? listed.stdout.split("\n").filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag)) : [];
+  })();
+  it.skipIf(tags.length === 0)("has a checked-in copy of the skill of every release tag (and every adapter copy matched it)", () => {
+    for (const tag of tags) {
+      const fixture = path.join(RELEASED_SKILLS, `${tag}.SKILL.md`);
+      expect(fs.existsSync(fixture), `${tag}: add ${path.relative(REPO_ROOT, fixture)} and its hash to SKILL_HISTORY`).toBe(true);
+      const recorded = fs.readFileSync(fixture, "utf8");
+      for (const file of [
+        "skills/code-audit/SKILL.md",
+        "adapters/opencode/skills/code-audit/SKILL.md",
+        "adapters/claude-code/skills/code-audit/SKILL.md",
+        "adapters/dsh/skills/code-audit/SKILL.md",
+        "adapters/codex/.agents/skills/code-audit/SKILL.md",
+      ]) {
+        const shown = spawnSync("git", ["show", `${tag}:${file}`], { cwd: REPO_ROOT, encoding: "utf8" });
+        if (shown.status === 0) expect(shown.stdout.replaceAll("\r\n", "\n"), `${tag} ${file}`).toBe(recorded.replaceAll("\r\n", "\n"));
+      }
+    }
+  });
+
+  // Review round 1, M1: directories inside the project (or of a package
+  // manager) are never baked into environment.PATH.
+  it("leaves project and package-manager directories out of environment.PATH and names them", () => {
+    const project = makeProject("install-pathenv-inside");
+    for (const dir of ["node_modules/.bin", ".venv/bin", "tools"]) fs.mkdirSync(path.join(project, dir), { recursive: true });
+    // The project reached through a symbolic link counts as the project.
+    const link = path.join(temp, "install-pathenv-inside-link");
+    fs.symlinkSync(project, link, "dir");
+    const npx = path.join(temp, "home/.npm/_npx/abc/node_modules/.bin");
+    const pathValue = [
+      path.join(project, "node_modules/.bin"),
+      path.join(project, ".venv/bin"),
+      path.join(link, "tools"),
+      project,
+      npx,
+      "/opt/other/node_modules/.bin",
+      "/usr/bin",
+      "/bin",
+    ].join(path.delimiter);
+    const command = path.join(temp, "pathenv-mcp-inside");
+    fs.writeFileSync(command, "#!/bin/sh\n", { mode: 0o755 });
+    const result = installAdapter({ host: "opencode", project, dryRun: false, mcpCommand: command, env: { PATH: pathValue } });
+    expect(json(project, "opencode.json").mcp.servers["code-audit"].environment).toEqual({ PATH: ["/usr/bin", "/bin"].join(path.delimiter) });
+    const warning = result.warnings.join("\n");
+    expect(warning).toMatch(/left out: 6 directories inside the project or of a package manager/);
+    expect(warning).toContain(path.join(project, "node_modules/.bin"));
+    expect(warning).toContain(path.join(project, ".venv/bin"));
+  });
+
+  // Review round 2, M2 (probe CaseProj): case variants, `..x` directories and
+  // missing directories under a symlinked path are inside the project too.
+  it("treats case variants, ..-named and not-yet-existing project directories as inside the project", () => {
+    const base = fs.realpathSync(makeProject("install-pathenv-case-base"));
+    const project = path.join(base, "CaseProj");
+    fs.mkdirSync(path.join(project, "tools"), { recursive: true });
+    fs.mkdirSync(path.join(project, "..x"), { recursive: true });
+    const link = path.join(base, "link");
+    fs.symlinkSync(project, link, "dir");
+    const sibling = path.join(base, "CaseProjOther", "bin");
+    fs.mkdirSync(sibling, { recursive: true });
+    const entries = [
+      path.join(project, "..x"),
+      path.join(link, "notyet", "bin"),
+      path.join(project, "notyet2"),
+      sibling,
+      "/usr/bin",
+    ];
+    const caseInsensitive = process.platform === "darwin" || process.platform === "win32";
+    if (caseInsensitive) entries.unshift(path.join(base, "caseproj", "tools"));
+    const result = installPathEnv(entries.join(path.delimiter), project);
+    expect(result.path.split(path.delimiter)).toEqual([sibling, "/usr/bin"]);
+    expect(result.droppedInside).toHaveLength(caseInsensitive ? 4 : 3);
+    // Through the link as the project path, the same.
+    expect(installPathEnv(entries.join(path.delimiter), link).path.split(path.delimiter)).toEqual([sibling, "/usr/bin"]);
+  });
+
+  // Review round 2, L4: a PATH not written by code-audit is kept but checked.
+  it("warns about relative and in-project entries of an environment.PATH it did not write", () => {
+    const project = makeProject("install-pathenv-user-check");
+    const command = path.join(temp, "pathenv-mcp-user-check");
+    fs.writeFileSync(command, "#!/bin/sh\n", { mode: 0o755 });
+    installAdapter({ host: "opencode", project, dryRun: false, mcpCommand: command, env: { PATH: "/usr/bin" } });
+    const config = json(project, "opencode.json");
+    const inside = path.join(project, "node_modules", ".bin");
+    config.mcp.servers["code-audit"].environment.PATH = [".", "bin", inside, "/usr/bin"].join(path.delimiter);
+    fs.writeFileSync(path.join(project, "opencode.json"), `${JSON.stringify(config, null, 2)}\n`);
+    const again = installAdapter({ host: "opencode", project, dryRun: false, mcpCommand: command, env: { PATH: "/usr/bin" } });
+    expect(json(project, "opencode.json").mcp.servers["code-audit"].environment.PATH).toBe([".", "bin", inside, "/usr/bin"].join(path.delimiter));
+    const warning = again.warnings.find((item) => item.includes("entries the audited repository can control")) ?? "";
+    expect(warning).toContain(".");
+    expect(warning).toContain("bin");
+    expect(warning).toContain(inside);
+    expect(again.warnings.join("\n")).not.toMatch(/\byours\b/);
+  });
+
+  // Review round 1, L8: a PATH the installer did not write is the user's.
+  it("never replaces, strips or removes an environment.PATH the installer did not write", () => {
+    const project = makeProject("install-pathenv-user");
+    const command = path.join(temp, "pathenv-mcp-user");
+    fs.writeFileSync(command, "#!/bin/sh\n", { mode: 0o755 });
+    const entryOf = () => json(project, "opencode.json").mcp.servers["code-audit"];
+    installAdapter({ host: "opencode", project, dryRun: false, mcpCommand: command, env: { PATH: "/usr/bin:/bin" } });
+    expect(entryOf().environment).toEqual({ PATH: "/usr/bin:/bin" });
+    // The user edits the PATH by hand.
+    const config = json(project, "opencode.json");
+    config.mcp.servers["code-audit"].environment.PATH = "/my/custom/tools:/usr/bin";
+    fs.writeFileSync(path.join(project, "opencode.json"), `${JSON.stringify(config, null, 2)}\n`);
+    for (const pathEnv of [undefined, true, false]) {
+      const again = installAdapter({ host: "opencode", project, dryRun: false, mcpCommand: command, env: { PATH: "/usr/local/bin:/usr/bin" }, ...(pathEnv === undefined ? {} : { pathEnv }) });
+      expect(entryOf().environment, String(pathEnv)).toEqual({ PATH: "/my/custom/tools:/usr/bin" });
+      expect(again.warnings.join("\n")).toMatch(/environment\.PATH that was not written by code-audit .*it was left as it is/);
+      expect(again.actions.find((action) => action.path.endsWith("opencode.json"))?.note).toMatch(/environment\.PATH was not written by code-audit/);
+    }
+    const removed = uninstallAdapter({ host: "opencode", project, dryRun: false });
+    expect(removed.actions.find((action) => action.path.endsWith("opencode.json"))).toMatchObject({ action: "kept" });
+    expect(entryOf().environment).toEqual({ PATH: "/my/custom/tools:/usr/bin" });
+
+    // The installer's own PATH is replaced and stripped as before.
+    const own = makeProject("install-pathenv-own");
+    installAdapter({ host: "opencode", project: own, dryRun: false, mcpCommand: command, env: { PATH: "/usr/bin:/bin" } });
+    installAdapter({ host: "opencode", project: own, dryRun: false, mcpCommand: command, env: { PATH: "/usr/local/bin:/bin" } });
+    expect(json(own, "opencode.json").mcp.servers["code-audit"].environment).toEqual({ PATH: "/usr/local/bin:/bin" });
+    installAdapter({ host: "opencode", project: own, dryRun: false, mcpCommand: command, pathEnv: false });
+    expect(json(own, "opencode.json").mcp.servers["code-audit"].environment).toBeUndefined();
+  });
 
   it("creates project-local OpenCode files and never drops JSONC comments silently", () => {
     const original = '{\n  // keep me\n  "theme": "dark",\n}\n';

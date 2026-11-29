@@ -528,7 +528,8 @@ describe("suppression data", () => {
     expect(check([...envelope.findings, ...envelope.hotspots])).toHaveLength(inMemory.length);
 
     // ... and the run store, which the report commands render from. A verdict
-    // changes the status, the suppression record stays.
+    // other than confirmed leaves a suppressed record suppressed (0.6.1 B1);
+    // the verdict is its review, the suppression record stays.
     const target = inMemory[0] as Finding;
     recordVerdict(result.runDir, target.fingerprint, { status: "false_positive", rationale: "the value is a constant and never user input; see python/app.py:12 for the assignment" });
     const loaded = loadRun(result.runDir);
@@ -536,7 +537,8 @@ describe("suppression data", () => {
     const withRecord = effective.filter((item) => item.suppression !== undefined);
     expect(withRecord).toHaveLength(inMemory.length);
     const reviewed = effective.find((item) => item.fingerprint === target.fingerprint);
-    expect(reviewed?.status).toBe("false_positive");
+    expect(reviewed?.status).toBe("suppressed");
+    expect(reviewed?.review?.status).toBe("false_positive");
     expect(reviewed?.suppression).toEqual(target.suppression);
   });
 });

@@ -1,6 +1,6 @@
 ---
 name: code-audit
-description: Review a repository with the deterministic code-audit scan, or vet a skill or plugin before install. Use when the user asks for a security audit, vulnerability review, dependency check, asks to triage/verify findings in a local project, or asks whether a skill, plugin or MCP package is safe to install (audit_skill). Starts a scan, reads evidence, records verdicts, adds agent findings, and renders a report.
+description: Review a repository with the deterministic code-audit scan, or vet a skill or plugin before install. Use when the user asks for a security audit, vulnerability review, dependency check or supply-chain check (typosquat, malicious or look-alike package, SBOM, license compliance, VEX), asks to triage/verify findings in a local project, or asks whether a skill, plugin or MCP package is safe to install (audit_skill). Starts a scan, reads evidence, records verdicts, adds agent findings, and renders a report.
 ---
 
 # Code Audit
@@ -61,7 +61,10 @@ your tool list whose name ends with the bare name.
      `dep-typosquat` hotspot is a name that looks like a popular package:
      check the publisher and the lockfile entry, never install or run the
      package to find out. Advisories suppressed by VEX are listed as
-     suppressed; say so, and say when the repository's own VEX did it.
+     suppressed; say so, and say when the repository's own VEX did it. If
+     you check a VEX claim and agree, you need no verdict (one stays an
+     assessment next to the suppression); record `confirmed` only if you
+     proved the advisory applies after all, which counts it again.
    If a scan without `untrusted` returns a summary with `WARNING` lines (or
    `summary.reductions` with non-zero counts), tell the user what they say:
    each one names something in the repository that took findings out of the

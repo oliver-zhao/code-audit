@@ -87,6 +87,26 @@ describe("annotations", () => {
     expect(lines[0]).toMatch(/^::error file=python\/app\.py,line=15,title=py-command-injection::/);
   });
 
+  // Host-fix review round 3, L2: a version osv-scanner resolved from a
+  // manifest has no line: a file-level annotation that says so.
+  it("annotates a resolved dependency at file level, without line=", () => {
+    const resolved = advisory("org.apache.tomcat.embed:tomcat-embed-core", "GHSA-aaaa-bbbb-cccc", {
+      file: "pom.xml",
+      startLine: 1,
+      endLine: 1,
+      ecosystem: "Maven",
+      confidence: "medium",
+      resolvedBy: "osv-scanner",
+      dependencyPath: "transitive, resolved by osv-scanner from pom.xml",
+    });
+    const lines = renderAnnotations([resolved, advisory("requests", "GHSA-1111-2222-3333")], { env: GITHUB });
+    const tomcat = lines.find((line) => line.includes("tomcat"));
+    expect(tomcat).toMatch(/^::error file=pom\.xml,title=/);
+    expect(tomcat).not.toMatch(/line=/);
+    expect(tomcat).toContain("Resolved by osv-scanner from pom.xml, not a line of the file.");
+    expect(lines.find((line) => line.includes("requests"))).toMatch(/file=uv\.lock,line=40,/);
+  });
+
   it("uses ::warning for medium and below", () => {
     const lines = renderAnnotations([finding({ severity: "medium" })], {
       env: GITHUB,
