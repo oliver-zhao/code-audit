@@ -608,9 +608,11 @@ trufflehog filesystem <root> --json --no-update --no-verification [--no-ignore-t
   too, but only on overlapping lines; the same value on another line, or a
   different value on the same line, stays a separate finding. When the other
   finding's value is unknown (a private-key block, a built-in rule about a
-  hard-coded credential), overlapping lines decide. A verification state is
-  only carried into a finding of the identical value: a verified result
-  whose value differs stays a finding of its own.
+  hard-coded credential), overlapping lines decide. `verified` is only
+  carried into a finding of the identical value: a verified result whose
+  value differs stays a finding of its own. `unverified` (checked, not
+  confirmed) is carried into a merge of a related value too, so the report
+  still shows that the credential was checked.
 
 `--verify-secrets` sends every credential TruffleHog finds to the service it
 belongs to (and, for some detectors, to TruffleHog's own endpoints). It is

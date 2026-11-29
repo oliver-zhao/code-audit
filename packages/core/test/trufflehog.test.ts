@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
   historyCandidatesFromReport,
@@ -14,6 +15,8 @@ import {
   trufflehogExcludePatterns,
   trufflehogFindings,
   holdsSecretWindow,
+  connectionPassword,
+  isLockfileHash,
   trufflehogRangeArgs,
   trufflehogRuleSlug,
   verifySecretsRefusal,
@@ -282,9 +285,10 @@ describe("merging TruffleHog with the other secret engines by value", () => {
     expect(merged.provenance.engines?.sort()).toEqual(["builtin-secrets", "trufflehog"]);
     expect(merged.secretVerification).toBe("verified");
     expect(merged.confidence).toBe("high");
-    // Containment: merged, but no verification state carried over.
+    // Containment: merged; only "unverified" (checked, not confirmed) is
+    // carried over (0.6.1 LOW-6), never "verified".
     expect(result.findings[1]?.provenance.engines?.sort()).toEqual(["gitleaks", "trufflehog"]);
-    expect(result.findings[1]?.secretVerification).toBeUndefined();
+    expect(result.findings[1]?.secretVerification).toBe("unverified");
     expect(result.findings[2]?.provenance.engines?.sort()).toEqual(["builtin-secrets", "trufflehog"]);
   });
 
@@ -962,4 +966,255 @@ describe("re-verification NEW-M2: exclude patterns are anchored at the scan root
     expect(dotted.some((pattern) => goRegex(pattern).test("/x/aXb11/proj/node_modules/a.js"))).toBe(false);
     expect(dotted.some((pattern) => goRegex(pattern).test("/x/a.b[1]/proj/node_modules/a.js"))).toBe(true);
   });
+});
+
+describe("0.6.1: TruffleHog against the real 3.100.1 binary", () => {
+  // Synthetic values in the shape of what TruffleHog 3.100.1 reported on
+  // wrongsecrets, terragoat and kubernetes-goat (never one string in the source).
+  const PASSWORD = ["Fake", "Passw0rd", "2024", "!"].join("");
+  const HOST = ["db", "example", "invalid"].join(".");
+  const PG_URL = `postgresql://dbadmin:${PASSWORD}@${HOST}:5432`;
+  const JDBC_URL = `jdbc:postgresql://${HOST}:5432/userdb?user=dbadmin&password=${PASSWORD}&ssl=true`;
+  const INTEGRITY = ["sha512-", "Qm9ndXNJbnRlZ3JpdHlIYXNo", "Rm9yQ29kZUF1ZGl0VGVzdHMw", "MTIzNDU2Nzg5MGFiY2RlZmdo", "aWprbG1ub3BxcnN0dXZ3eHl6", "QUJDREVGR0g=="].join("");
+  const BOX_KEY = INTEGRITY.slice(20, 52);
+  const URI_PASSWORD = ["not", "-re", "%40l"].join("");
+  const URI_RAW = `https://deploybot:${URI_PASSWORD}@git.acme-corp.lan`;
+  const SECRETS = [PASSWORD, PG_URL, JDBC_URL, BOX_KEY, URI_PASSWORD];
+
+  function project(name: string): string {
+    const root = path.join(temp, name);
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.mkdirSync(path.join(root, "registry"), { recursive: true });
+    fs.writeFileSync(path.join(root, "src", "Db.java"), `class Db {\n  String url = "${JDBC_URL}";\n}\n`);
+    const lock = [
+      "{",
+      '  "name": "demo",',
+      '  "version": "1.0.0",',
+      '  "lockfileVersion": 3,',
+      '  "requires": true,',
+      '  "packages": {',
+      '    "": { "name": "demo", "version": "1.0.0", "dependencies": { "left-pad": "1.3.0" } },',
+      '    "node_modules/left-pad": {',
+      '      "version": "1.3.0",',
+      '      "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",',
+      `      "integrity": "${INTEGRITY}"`,
+      "    }",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    fs.writeFileSync(path.join(root, "package-lock.json"), lock);
+    fs.writeFileSync(path.join(root, "registry", "v2.tar.gz"), zlib.gzipSync(Buffer.from(`${"x\n".repeat(300)}url = ${URI_RAW}\n`)));
+    return fs.realpathSync(root);
+  }
+
+  function recorded(root: string): string {
+    return fs
+      .readFileSync(path.join(RECORDED, "trufflehog-filesystem-3.100.jsonl"), "utf8")
+      .split("@@ROOT@@").join(root)
+      .split("@@PG_URL@@").join(PG_URL)
+      .split("@@JDBC_URL@@").join(JDBC_URL)
+      .split("@@BOX_KEY@@").join(BOX_KEY)
+      .split("@@URI_RAW@@").join(URI_RAW)
+      .split("@@URI_RAWV2@@").join(`${URI_RAW}/repo.git`)
+      .split("@@URI_PASSWORD@@").join(URI_PASSWORD)
+      .split("@@HOST@@").join(HOST);
+  }
+
+  function shellTool(dir: string, body: string): string {
+    fs.mkdirSync(dir, { recursive: true });
+    const exe = path.join(dir, "trufflehog");
+    fs.writeFileSync(
+      exe,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "trufflehog 3.100.1"; exit 0; fi\necho "${PASSWORD} printed on stderr" >&2\n${body}\n`,
+    );
+    fs.chmodSync(exe, 0o755);
+    return exe;
+  }
+
+  it("MEDIUM-2: a failing, crashing or slow TruffleHog gives a warning, without quoting its output", async () => {
+    const root = project("th-fail");
+    const failed = await runTrufflehog({ root, toolPath: shellTool(path.join(temp, "th-exit1"), "exit 1") });
+    expect(failed).toMatchObject({ status: "failed", detail: "exit code 1" });
+    expect(failed.warnings).toEqual(["trufflehog exited with code 1; its results were not used"]);
+    const crashed = await runTrufflehog({ root, toolPath: shellTool(path.join(temp, "th-segv"), "kill -SEGV $$") });
+    expect(crashed).toMatchObject({ status: "failed", detail: "killed by signal SIGSEGV" });
+    expect(crashed.warnings).toEqual(["trufflehog was killed by signal SIGSEGV; its results were not used"]);
+    const slow = await runTrufflehog({ root, toolPath: shellTool(path.join(temp, "th-slow"), "sleep 20"), timeoutMs: 500 });
+    expect(slow).toMatchObject({ status: "timeout" });
+    expect(slow.warnings).toEqual(["trufflehog timed out; its results were not used"]);
+    for (const result of [failed, crashed, slow]) expect(result.warnings.join("\n")).not.toContain(PASSWORD);
+  }, 30_000);
+
+  it("MEDIUM-2: the warning reaches the scan's warnings and run.json", async () => {
+    const root = project("th-fail-scan");
+    const dir = path.join(temp, "th-exit1-scan");
+    shellTool(dir, "exit 1");
+    const result = await scanProject({
+      root,
+      offline: true,
+      engines: ["builtin", "trufflehog"],
+      pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter),
+    });
+    expect(result.coverage.engines.find((entry) => entry.name === "trufflehog")).toMatchObject({ status: "failed", detail: "exit code 1" });
+    expect(result.coverage.warnings).toContain("trufflehog exited with code 1; its results were not used");
+    const run = JSON.parse(fs.readFileSync(path.join(result.runDir, "run.json"), "utf8")) as { warnings: string[] };
+    expect(run.warnings).toContain("trufflehog exited with code 1; its results were not used");
+    expect(readAllOutputFiles(result.runDir)).not.toContain(PASSWORD);
+  }, 60_000);
+
+  it("LOW-1/LOW-2/LOW-3: lockfile hashes go to low, archive results to line 1, JDBC and Postgres of one URL are one finding", async () => {
+    const root = project("th-lows");
+    const dir = path.join(temp, "th-lows-bin");
+    fakeTrufflehog(dir, { output: writeOutput("th-lows", recorded(root)) });
+    const result = await scanProject({
+      root,
+      offline: true,
+      engines: ["trufflehog"],
+      pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter),
+    });
+    expect(result.coverage.engines.find((entry) => entry.name === "trufflehog")?.detail).toMatch(/^3 results, version 3\.90\.0,/);
+    const db = result.findings.filter((finding) => finding.file === "src/Db.java");
+    expect(db).toHaveLength(1);
+    expect((db[0]?.provenance as { rules?: string[] }).rules?.sort()).toEqual(["jdbc", "postgres"]);
+    expect(db[0]?.startLine).toBe(2);
+    const lock = result.findings.find((finding) => finding.file === "package-lock.json") as Finding;
+    expect(lock).toMatchObject({ ruleId: "trufflehog-box", startLine: 11, confidence: "low", confidenceOriginal: "medium" });
+    expect(lock.adjustments).toContain("generated-lockfile");
+    const archive = result.findings.find((finding) => finding.file === "registry/v2.tar.gz") as Finding;
+    // TruffleHog said line 287 (of the decompressed member).
+    // Only the line moves; the confidence stays (review round 1, MEDIUM-2).
+    expect(archive).toMatchObject({ ruleId: "trufflehog-uri", startLine: 1, endLine: 1, confidence: "medium", evidence: "[redacted secret]" });
+    expect(archive.adjustments).toBeUndefined();
+    expect(archive.message).toContain("inside an archive or binary file");
+    const outputs = readAllOutputFiles(result.runDir);
+    for (const secret of SECRETS) expect(outputs.includes(secret), secret.length.toString()).toBe(false);
+  }, 60_000);
+
+  it("LOW-3: one password, two forms; different passwords on one line stay apart; never with a verified result", () => {
+    expect(connectionPassword(PG_URL)).toBe(PASSWORD);
+    expect(connectionPassword(JDBC_URL)).toBe(PASSWORD);
+    expect(connectionPassword(`${JDBC_URL}\``)).toBe(PASSWORD);
+    expect(connectionPassword("https://example.invalid/x")).toBeUndefined();
+    const root = project("th-low3");
+    const file = path.join(root, "src", "Db.java");
+    const record = (detector: string, secret: string, verified = false): TrufflehogRecord => ({
+      detector, decoder: "PLAIN", file, line: 2, verified, verificationError: false, secret,
+    });
+    const other = PG_URL.replace(PASSWORD, "AnotherFakePassw0rd");
+    fs.writeFileSync(file, `class Db {\n  String url = "${JDBC_URL}"; String b = "${other}";\n}\n`);
+    const apart = trufflehogFindings([record("JDBC", JDBC_URL), record("Postgres", other)], { root, verify: false });
+    expect(apart.findings).toHaveLength(2);
+    const verified = trufflehogFindings([record("JDBC", JDBC_URL), record("Postgres", PG_URL, true)], { root, verify: true });
+    expect(verified.findings).toHaveLength(2);
+    const one = trufflehogFindings([record("Postgres", PG_URL), record("JDBC", JDBC_URL)], { root, verify: false });
+    expect(one.findings).toHaveLength(1);
+    // The longer value is kept for the merge with the other engines.
+    expect(one.secretValues.get(one.findings[0] as Finding)).toBe(JDBC_URL);
+  });
+});
+
+describe("0.6.1 review round 1: TruffleHog", () => {
+  const KEY = ["sk", "_live_", "51Hq8Zr2Lm4Xk9Tn3Vv7Pq2", "Wb6Yc1Ud5Ae0Rf"].join("");
+  const record = (file: string, line: number, verified = false, detector = "Stripe"): string =>
+    JSON.stringify({
+      SourceMetadata: { Data: { Filesystem: { file, line } } },
+      DetectorName: detector,
+      DecoderName: "PLAIN",
+      Verified: verified,
+      Raw: KEY,
+    });
+
+  it("MEDIUM-2: a secret in a file with a NUL byte, a binary name, or over the size limit with binary content still counts", async () => {
+    for (const untrusted of [false, true]) {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(temp, "th-nul-")));
+      fs.writeFileSync(path.join(root, "settings.env"), `\0\nA=1\nSTRIPE_KEY=${KEY}\n`);
+      fs.writeFileSync(path.join(root, "notes.png"), `STRIPE_KEY=${KEY}\n`);
+      // Over the inventory's 1 MiB limit, starting with a NUL byte: only the
+      // binary check of the scan looks into it (review round 1, LOW-3).
+      fs.writeFileSync(path.join(root, "tool.bin"), Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0]), Buffer.alloc(1_100_000, 0x41), Buffer.from(`\nK=${KEY}\n`)]));
+      fs.writeFileSync(path.join(root, "clean.env"), `A=1\nSTRIPE_KEY=${KEY}\n`);
+      const output = writeOutput(
+        `th-nul-${untrusted}`,
+        [record(path.join(root, "settings.env"), 3), record(path.join(root, "notes.png"), 1), record(path.join(root, "tool.bin"), 2), record(path.join(root, "clean.env"), 2)].join("\n"),
+      );
+      const dir = path.join(temp, `th-nul-bin-${untrusted}`);
+      fakeTrufflehog(dir, { output });
+      const result = await scanProject({ root, offline: true, untrusted, engines: ["trufflehog"], pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter) });
+      const byFile = new Map(result.findings.map((finding) => [finding.file, finding]));
+      expect(byFile.get("clean.env")).toMatchObject({ startLine: 2, confidence: "medium" });
+      for (const file of ["settings.env", "notes.png", "tool.bin"]) {
+        const finding = byFile.get(file) as Finding;
+        expect(finding, `${file} ${untrusted}`).toMatchObject({ startLine: 1, confidence: "medium" });
+        expect(finding.adjustments).toBeUndefined();
+        expect(finding.message).toContain("inside an archive or binary file");
+      }
+      // All four count at the default --min-confidence medium.
+      expect(result.findings.filter((finding) => finding.confidence !== "low")).toHaveLength(4);
+      expectNoSecret(readAllOutputFiles(result.runDir));
+      expect(readAllOutputFiles(result.runDir).includes(KEY)).toBe(false);
+    }
+  }, 60_000);
+
+  it("LOW-1 narrowed: only an unverified package hash in a generated lockfile is lowered", () => {
+    const integrity = ["sha512-", "Qm9ndXNJbnRlZ3JpdHlIYXNo", "Rm9yQ29kZUF1ZGl0VGVzdHMw", "MTIzNDU2Nzg5MGFiY2RlZmdo"].join("");
+    const hashPart = integrity.slice(10, 42);
+    expect(isLockfileHash(`      "integrity": "${integrity}"`, hashPart)).toBe(true);
+    expect(isLockfileHash(`  checksum ${"ab12".repeat(16)}`, "ab12".repeat(8))).toBe(true);
+    expect(isLockfileHash(`      "resolved": "https://u:${KEY}@registry.example/x.tgz"`, KEY)).toBe(false);
+    expect(isLockfileHash(`      "integrity": "${integrity}"`, KEY)).toBe(false);
+    // Review round 2 (probe8): a 40-hex token in URL userinfo is never a hash,
+    // with or without a password, even beside a `#<sha>` fragment.
+    const token = ["4f9c1e2b7a6d", "3c8e0f1a2b3c", "4d5e6f7a8b9c0d1e"].join("");
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(isLockfileHash(`      "resolved": "git+https://${token}@github.com/acme/private.git#${sha}",`, token)).toBe(false);
+    expect(isLockfileHash(`      "resolved": "git+https://${token}:x-oauth-basic@github.com/acme/private.git#${sha}",`, token)).toBe(false);
+    expect(isLockfileHash(`      "resolved": "https://codeload.github.com/acme/p/tar.gz/${sha}#${sha}",`, sha)).toBe(true);
+    expect(isLockfileHash(`      "note": "${sha}",`, sha)).toBe(false);
+    // The anchored forms of the other lockfiles.
+    expect(isLockfileHash(`  checksum: ${"ab12".repeat(32)}`, "ab12".repeat(8))).toBe(true);
+    expect(isLockfileHash(`checksum = "${"cd34".repeat(16)}"`, "cd34".repeat(8))).toBe(true);
+    expect(isLockfileHash(`    {file = "x-1.0.whl", hash = "sha256:${"ef56".repeat(16)}"},`, "ef56".repeat(8))).toBe(true);
+    expect(isLockfileHash(`                "sha256:${"ef56".repeat(16)}",`, "ef56".repeat(8))).toBe(true);
+    expect(isLockfileHash(`golang.org/x/net v0.1.0 h1:${"Ab3d".repeat(10)}=`, "Ab3d".repeat(6))).toBe(true);
+    expect(isLockfileHash(`  resolution: {integrity: ${integrity}}`, hashPart)).toBe(true);
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(temp, "th-lock-")));
+    const lock = path.join(root, "package-lock.json");
+    fs.writeFileSync(lock, `{\n  "integrity": "${integrity}",\n  "resolved": "https://u:${KEY}@registry.example/x.tgz"\n}\n`);
+    const rec = (secret: string, line: number, verified: boolean): TrufflehogRecord => ({
+      detector: "Box", decoder: "PLAIN", file: lock, line, verified, verificationError: false, secret,
+    });
+    const fileKind = (relative: string) => (relative === "package-lock.json" ? ("lockfile" as const) : undefined);
+    const result = trufflehogFindings([rec(hashPart, 2, false), rec(KEY, 3, false)], { root, verify: false, fileKind });
+    expect(result.findings.find((finding) => finding.startLine === 2)).toMatchObject({ confidence: "low", adjustments: ["generated-lockfile"] });
+    expect(result.findings.find((finding) => finding.startLine === 3)).toMatchObject({ confidence: "medium" });
+    expect(result.findings.find((finding) => finding.startLine === 3)?.adjustments).toBeUndefined();
+    // A verified result is never lowered, not even a hash-shaped one.
+    const verified = trufflehogFindings([rec(hashPart, 2, true)], { root, verify: true, fileKind });
+    expect(verified.findings[0]).toMatchObject({ confidence: "high", secretVerification: "verified" });
+    expect(verified.findings[0]?.adjustments).toBeUndefined();
+  });
+});
+
+describe("0.6.1 review round 2: TruffleHog", () => {
+  it("MEDIUM-R2-2 (probe8): a token in a lockfile URL is never lowered and counts", async () => {
+    const token = ["4f9c1e2b7a6d", "3c8e0f1a2b3c", "4d5e6f7a8b9c0d1e"].join("");
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(temp, "th-lock-url-")));
+    fs.writeFileSync(
+      path.join(root, "package-lock.json"),
+      `{\n  "name": "d",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/p": {\n      "version": "1.0.0",\n      "resolved": "git+https://${token}@github.com/acme/private.git#${sha}",\n      "integrity": "sha512-AAAA"\n    }\n  }\n}\n`,
+    );
+    const output = writeOutput(
+      "th-lock-url",
+      JSON.stringify({ SourceMetadata: { Data: { Filesystem: { file: path.join(root, "package-lock.json"), line: 7 } } }, DetectorName: "Github", DecoderName: "PLAIN", Verified: false, Raw: token }),
+    );
+    const dir = path.join(temp, "th-lock-url-bin");
+    fakeTrufflehog(dir, { output });
+    const result = await scanProject({ root, offline: true, engines: ["builtin", "trufflehog"], pathEnv: [dir, process.env.PATH ?? ""].join(path.delimiter) });
+    const github = result.findings.find((finding) => finding.ruleId === "trufflehog-github") as Finding;
+    expect(github).toMatchObject({ startLine: 7, confidence: "medium" });
+    expect(github.adjustments).toBeUndefined();
+    expect(readAllOutputFiles(result.runDir).includes(token)).toBe(false);
+  }, 60_000);
 });

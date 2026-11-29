@@ -446,14 +446,16 @@ credential and configuration directories (`~/.ssh`, `~/.aws`, `~/.config`,
 | Semgrep (optional) | `semgrep` on `PATH` | Fallback for the same rules when Opengrep is not installed. **Never executed in our testing.** |
 | OSV-Scanner (optional) | `osv-scanner` on `PATH` | A second dependency scan with its own lockfile parsers; results are merged with the built-in ones. Executed for real with 2.7.1. |
 | Gitleaks (optional) | `gitleaks` on `PATH` | Additional secret rules. Executed for real with 8.30.1. |
-| Trivy (optional) | `trivy` on `PATH` | Misconfigurations of Dockerfiles, Kubernetes and Helm, Terraform, CloudFormation and ARM templates, and package licenses for the license policy; results at the place of a built-in IaC finding are merged into it. Offline and untrusted runs keep it off the network. Tested with recorded output only. See [docs/engines.md](docs/engines.md). |
-| TruffleHog (optional) | `trufflehog` on `PATH` | Additional secret detectors (AGPL-3.0, run as a separate process, not bundled); merged with the built-in and Gitleaks results by value. Never verifies secrets unless `scan --verify-secrets` (CLI only). Tested with recorded output only. |
+| Trivy (optional) | `trivy` on `PATH` | Misconfigurations of Dockerfiles, Kubernetes and Helm, Terraform, CloudFormation and ARM templates, and package licenses for the license policy; results at the place of a built-in IaC finding are merged into it. Offline and untrusted runs keep it off the network. Helm results are moved from the rendered manifest to the template line. Tested with Trivy 0.76.2 on Linux x86_64. See [docs/engines.md](docs/engines.md). |
+| TruffleHog (optional) | `trufflehog` on `PATH` | Additional secret detectors (AGPL-3.0, run as a separate process, not bundled); merged with the built-in and Gitleaks results by value. Never verifies secrets unless `scan --verify-secrets` (CLI only). Tested with TruffleHog 3.100.1 on Linux x86_64. See [docs/engines.md](docs/engines.md#trufflehog). |
 
 `code-audit doctor` calls the three Node-only engines "Tier 0" and the
 optional scanners "Tier 1". A missing, failing or timed-out external tool
-never fails the scan; it is recorded as a warning. `--no-external` runs the
-built-in engines only; `--engines builtin,opengrep,osv-scanner,gitleaks`
-selects explicitly. Only bundled, self-written rules are used: no registry
+never fails the scan; it is recorded as a warning (on stderr and in
+`run.json`), and the engine's row in the report says `failed` or `timeout`.
+`--no-external` runs the built-in engines only;
+`--engines builtin,opengrep,osv-scanner,gitleaks,trivy,trufflehog` selects
+explicitly. Only bundled, self-written rules are used: no registry
 rule packs are downloaded.
 
 ## Agent host details
@@ -578,7 +580,7 @@ guarantees are in [docs/security-model.md](docs/security-model.md).
 | `--format md,json,sarif` | all three | Report files to write. |
 | `--offline` | off | No OSV.dev queries; dependencies are listed but not checked. |
 | `--no-external` | off | Built-in engines only (same as `--engines builtin`). |
-| `--engines <list>` | builtin + installed tools | Any of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks`. |
+| `--engines <list>` | builtin + installed tools | Any of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks`, `trivy`, `trufflehog`. |
 | `--fail-on <severity>` | `high` | Lowest severity (`info`, `low`, `medium`, `high`, `critical`) that makes the exit code 1. |
 | `--min-confidence <c>` | `medium` | Lowest confidence (`low`, `medium`, `high`) counted in the headline and the exit code. |
 | `--lang en\|zh` | `en` | Report language. |

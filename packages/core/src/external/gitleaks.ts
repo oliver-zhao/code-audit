@@ -24,6 +24,8 @@ export interface ExternalRunOutcome {
   truncated: boolean;
   stdout: string;
   stderr: string;
+  /** The signal that killed the tool (not by the time limit), if any. */
+  signal?: string;
 }
 
 export interface GitleaksResult {

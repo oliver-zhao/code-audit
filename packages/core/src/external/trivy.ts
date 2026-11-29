@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createFinding, type Confidence, type Finding, type Severity } from "../finding.js";
+import { computeFingerprint, createFinding, type Confidence, type Finding, type Severity } from "../finding.js";
 import { PathJailError, resolveInside, toPosixRelative, validateAuditRoot } from "../pathJail.js";
-import { redactText } from "../redact.js";
+import { redactText, splitLines } from "../redact.js";
 import { normalizePackageName, parseLockfile } from "../sca.js";
 import { registerCleanup } from "./cleanup.js";
 import { safeLine, safeLineRange } from "./lines.js";
-import { runTool } from "./run.js";
+import { exitDescription, runTool } from "./run.js";
 import type { ExternalRunOutcome } from "./gitleaks.js";
 
 /*
@@ -53,6 +53,8 @@ const MAX_LICENSES_PER_RECORD = 32;
 /** Lockfiles re-read to find package versions, at most. */
 const MAX_VERSION_LOOKUP_FILES = 200;
 const MAX_LOOKUP_FILE_BYTES = 32 * 1024 * 1024;
+/** Files larger than this are not read to check or move a reported line. */
+const MAX_LINE_LOOKUP_BYTES = 8 * 1024 * 1024;
 /** Default time limit of a Trivy run (milliseconds). */
 export const TRIVY_TIMEOUT_MS = 330_000;
 
@@ -400,6 +402,27 @@ function samePlace(hit: Finding, trivy: Finding, resourceAt: TrivyFoldOptions["r
   );
 }
 
+/** Lines before Trivy's range a hit that does not count may start on and still be named as the related rule. */
+const RELATED_LEAD_LINES = 3;
+
+/**
+ * True when uncounted hit `hit` sits just before Trivy's range: a built-in
+ * hotspot on the `containers:` line or on a resource's opening line, a Trivy
+ * range on the list item or the attribute below it. Only used to name
+ * `relatedRule`, never to fold. The resource must be the same when both can
+ * be told.
+ */
+function justBefore(hit: Finding, trivy: Finding, resourceAt: TrivyFoldOptions["resourceAt"]): boolean {
+  if (hit.startLine >= trivy.startLine || trivy.startLine - hit.startLine > RELATED_LEAD_LINES) return false;
+  if (trivy.endLine - trivy.startLine + 1 > TRIVY_FOLD_MAX_RANGE) return false;
+  const resource = (trivy.provenance as { resource?: unknown }).resource;
+  if (typeof resource === "string" && resource && resourceAt) {
+    const own = resourceAt(hit.file, hit.startLine);
+    if (own !== undefined && own !== resource) return false;
+  }
+  return true;
+}
+
 /**
  * Fold Trivy results into the built-in findings the map pairs them with,
  * after every other merge and after path context: a Trivy result folds into
@@ -410,7 +433,8 @@ function samePlace(hit: Finding, trivy: Finding, resourceAt: TrivyFoldOptions["r
  *
  * Every other result stays a finding of its own (`trivy:<ID>`) and is never
  * merged with anything. When it has a partner that does not count (a hotspot,
- * a low-confidence hit), the partner's rule id is recorded in
+ * a low-confidence hit) at the same place or just above it (`justBefore`),
+ * the partner's rule id is recorded in
  * `provenance.relatedRule`; it takes the partner's CWE when that partner is a
  * finding, else it keeps CWE-16. A result that is folded cannot be demoted by
  * it: only counted findings take results in.
@@ -447,7 +471,14 @@ export function mergeTrivyIntoBuiltin(
     for (const candidate of candidates) {
       const existing = (candidate.hotspot ? hotspots[candidate.index] : result[candidate.index]) as Finding;
       if (!partners.includes(existing.ruleId)) continue;
-      if (!samePlace(existing, finding, options.resourceAt)) continue;
+      if (!samePlace(existing, finding, options.resourceAt)) {
+        // Not at the same place, but just above it: named as related only.
+        if (!(!candidate.hotspot && counted(existing)) && justBefore(existing, finding, options.resourceAt)) {
+          if (candidate.hotspot || existing.kind === "hotspot") uncountedHotspot ??= existing;
+          else uncountedFinding ??= existing;
+        }
+        continue;
+      }
       if (!candidate.hotspot && counted(existing)) {
         target = candidate.index;
         break;
@@ -562,6 +593,12 @@ export interface TrivyParseResult {
   configFiles: number;
   /** Results Trivy reported but code-audit did not keep, by reason. */
   dropped: Record<string, number>;
+  /**
+   * Set when the document is not a Trivy report of a known shape (not an
+   * object, `Results` not an array, or no `Results` in a document that does
+   * not look like a Trivy report): the run counts as failed, not as empty.
+   */
+  formatError?: string;
 }
 
 /** One line of plain text: control characters replaced, whitespace collapsed, capped. */
@@ -639,6 +676,389 @@ function evidenceOf(misconf: TrivyMisconfiguration, fallback: string): string {
   return fallback;
 }
 
+/** The cause lines Trivy quoted (`Code.Lines` with `IsCause`), in order. */
+function causeLines(misconf: TrivyMisconfiguration): Array<{ number: number; content: string }> {
+  const lines = misconf.CauseMetadata?.Code?.Lines;
+  const out: Array<{ number: number; content: string }> = [];
+  if (!Array.isArray(lines)) return out;
+  for (const entry of lines.slice(0, 200) as TrivyCodeLine[]) {
+    if (!entry || typeof entry !== "object" || entry.IsCause !== true) continue;
+    const number = safeLine(entry.Number);
+    if (number === undefined || typeof entry.Content !== "string") continue;
+    out.push({ number, content: entry.Content.slice(0, 2000) });
+  }
+  return out;
+}
+
+/** The YAML key a line starts with (`image:`, `- name:`), or undefined. */
+function yamlKey(line: string): string | undefined {
+  const match = /^(-\s+)?([A-Za-z0-9_./-]{1,100}):(?:\s|$)/.exec(line.trim());
+  return match ? `${match[1] ? "- " : ""}${match[2]}:` : undefined;
+}
+
+/** Leading spaces of a line. */
+function indentOf(line: string): number {
+  return line.length - line.trimStart().length;
+}
+
+/** One YAML document (`---` block) of a Helm template, by 0-based line indexes. */
+export interface HelmTemplateDocument {
+  start: number;
+  end: number;
+  /** First line with content (not `---`, not a comment, not only a template expression). */
+  first: number;
+  /** The literal `kind:` of the document, when it has one. */
+  kind?: string;
+  /** `metadata.name`, as written (it may hold a template expression). */
+  name?: string;
+}
+
+/** A Helm template, indexed once per file and run (see `helmTemplatePlace`). */
+export interface HelmTemplateIndex {
+  lines: readonly string[];
+  trimmed: string[];
+  indent: number[];
+  keys: Array<string | undefined>;
+  /** Lines without a template expression, by trimmed text. */
+  byText: Map<string, number[]>;
+  /** Lines by YAML key. */
+  byKey: Map<string, number[]>;
+  documents: HelmTemplateDocument[];
+}
+
+/**
+ * A literal YAML scalar as written after `key:`: the text inside quotes
+ * (a `#` there is part of the value), else the text before a ` #` comment.
+ */
+function yamlScalar(raw: string): string {
+  const value = raw.trim();
+  const quote = value[0];
+  if (quote === '"' || quote === "'") {
+    const end = value.indexOf(quote, 1);
+    return end > 0 ? value.slice(1, end) : value.slice(1);
+  }
+  return value.replace(/\s+#.*$/, "").trim();
+}
+
+export function indexHelmTemplate(lines: readonly string[]): HelmTemplateIndex {
+  const trimmed: string[] = [];
+  const indent: number[] = [];
+  const keys: Array<string | undefined> = [];
+  const byText = new Map<string, number[]>();
+  const byKey = new Map<string, number[]>();
+  const documents: HelmTemplateDocument[] = [];
+  let document: HelmTemplateDocument | undefined;
+  let firstFound = false;
+  const withContent = new Set<HelmTemplateDocument>();
+  let inMetadata = false;
+  // Inside a template comment over several lines (`{{- /*` ... `*/}}`, the
+  // licence header of Bitnami charts): directive lines, not YAML.
+  let inComment = false;
+  const limit = Math.min(lines.length, 500_000);
+  for (let index = 0; index < limit; index += 1) {
+    const line = lines[index] as string;
+    const text = line.trim();
+    trimmed.push(text);
+    indent.push(indentOf(line));
+    const opens = /^\{\{-?\s*\/\*/.test(text);
+    const directive = inComment || opens;
+    if (opens && !/\*\/\s*-?\}\}/.test(text)) inComment = true;
+    else if (inComment && /\*\/\s*-?\}\}/.test(text)) inComment = false;
+    const key = directive ? undefined : yamlKey(text);
+    keys.push(key);
+    if (directive) {
+      if (!document) {
+        document = { start: index, end: limit - 1, first: index };
+        documents.push(document);
+        firstFound = false;
+        inMetadata = false;
+      }
+      continue;
+    }
+    if (/^---(?:\s|$)/.test(line)) {
+      if (document) document.end = index - 1;
+      document = undefined;
+      continue;
+    }
+    if (!document) {
+      document = { start: index, end: limit - 1, first: index };
+      documents.push(document);
+      firstFound = false;
+      inMetadata = false;
+    }
+    if (text && !line.includes("{{")) {
+      const list = byText.get(text) ?? [];
+      list.push(index);
+      byText.set(text, list);
+    }
+    if (key) {
+      const list = byKey.get(key) ?? [];
+      list.push(index);
+      byKey.set(key, list);
+    }
+    if (!firstFound && text !== "" && !text.startsWith("#") && !/^\{\{.*\}\}$/.test(text)) {
+      document.first = index;
+      firstFound = true;
+      withContent.add(document);
+    }
+    if (indentOf(line) === 0 && text) {
+      inMetadata = text === "metadata:";
+      const kind = /^kind:(.*)$/.exec(text);
+      if (kind && document.kind === undefined) {
+        const value = yamlScalar(kind[1] as string);
+        if (/^[A-Za-z][A-Za-z0-9]{0,62}$/.test(value)) document.kind = value;
+      }
+    } else if (inMetadata && indentOf(line) === 2 && document.name === undefined) {
+      const name = /^name:(.*)$/.exec(text);
+      if (name) {
+        const value = yamlScalar(name[1] as string);
+        if (value) document.name = value;
+      }
+    }
+  }
+  // A "document" of template directives, comments and blank lines only (a
+  // `{{- if }}` or a licence header before the first `---`) holds no
+  // resource: it is not a document.
+  const contentful = documents.filter((entry) => withContent.has(entry));
+  return { lines, trimmed, indent, keys, byText, byKey, documents: contentful };
+}
+
+/** Template lines a Helm result's first cause line is compared at, at most. */
+const MAX_HELM_CANDIDATES = 64;
+
+/**
+ * Up to `limit` entries of the ascending list `sorted` nearest to `near`
+ * that `keep` accepts, found by binary search and walking outwards (a
+ * template with 100,000 lines of the same key costs no more than one).
+ */
+function nearestOf(sorted: readonly number[], near: number, limit: number, keep: (line: number) => unknown): number[] {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((sorted[middle] as number) < near) low = middle + 1;
+    else high = middle;
+  }
+  const out: number[] = [];
+  let left = low - 1;
+  let right = low;
+  let looked = 0;
+  while (out.length < limit && (left >= 0 || right < sorted.length) && looked < limit * 64) {
+    looked += 1;
+    const takeRight =
+      right < sorted.length && (left < 0 || (sorted[right] as number) - near <= near - (sorted[left] as number));
+    const line = takeRight ? (sorted[right++] as number) : (sorted[left--] as number);
+    if (keep(line)) out.push(line);
+  }
+  return out;
+}
+
+/** The kind and name of the rendered resource a Helm result is about, as far as Trivy says. */
+export interface HelmResourceHint {
+  kind?: string;
+  name?: string;
+  namespace?: string;
+}
+
+/** Kubernetes kinds a Trivy message may name (a `Container 'x'` is not a resource). */
+const KUBERNETES_KINDS = new Set(
+  [
+    "Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job", "CronJob",
+    "Service", "ConfigMap", "Secret", "ServiceAccount", "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding",
+    "Ingress", "IngressClass", "NetworkPolicy", "PersistentVolume", "PersistentVolumeClaim", "StorageClass", "Namespace",
+    "HorizontalPodAutoscaler", "PodDisruptionBudget", "LimitRange", "ResourceQuota", "PodSecurityPolicy",
+    "CustomResourceDefinition", "MutatingWebhookConfiguration", "ValidatingWebhookConfiguration", "PriorityClass",
+    "Endpoints", "EndpointSlice", "Gateway", "HTTPRoute",
+  ].map((kind) => kind.toLowerCase()),
+);
+
+/**
+ * The resources a Trivy result may be about: `CauseMetadata.Resource` when
+ * it is `Kind/name` (or `Kind/namespace/name`), then every `Kind 'name'` of
+ * the message in the forms Trivy 0.76.2 writes: `Container 'c' of Pod
+ * 'demo-pod'`, `of 'deployment' 'api' in 'default' namespace`, `container
+ * "api" of deployment "api"`, `deployment api in default namespace`. Kinds
+ * that are not Kubernetes resources (`Container`) are kept here and skipped
+ * by `helmTemplatePlace` unless a document of the template has that kind.
+ */
+export function helmResourceHints(resource: unknown, message: unknown): HelmResourceHint[] {
+  const hints: HelmResourceHint[] = [];
+  let namespace: string | undefined;
+  if (typeof message === "string") {
+    const inNamespace = /\bin\s+['"]?([a-z0-9][a-z0-9-]{0,62})['"]?\s+namespace\b/i.exec(message.slice(0, 1000));
+    if (inNamespace) namespace = (inNamespace[1] as string).toLowerCase();
+  }
+  const push = (kind: string, name: string, ns = namespace): void => {
+    hints.push({ kind, name, ...(ns ? { namespace: ns } : {}) });
+  };
+  if (typeof resource === "string") {
+    const match = /^([A-Za-z][A-Za-z0-9]{0,62})\/(?:([^/\s]{1,253})\/)?([^/\s]{1,253})$/.exec(resource.trim());
+    if (match) push(match[1] as string, match[3] as string, match[2] ?? namespace);
+  }
+  if (typeof message === "string") {
+    const text = message.slice(0, 1000);
+    // The name is matched ahead without consuming it, so `of 'deployment'
+    // 'api'` yields `of/deployment` (no kind, skipped) and `deployment/api`.
+    for (const match of text.matchAll(/(?:^|[\s(])['"]?([A-Za-z][A-Za-z0-9]{1,62})['"]?(?=\s+(['"])([^'"\s]{1,253})\2)/g)) {
+      push(match[1] as string, match[3] as string);
+    }
+    const plain = /^([A-Za-z][A-Za-z0-9]{1,62}) ([a-z0-9][a-z0-9.-]{0,252}) in /i.exec(text);
+    if (plain) push(plain[1] as string, plain[2] as string);
+  }
+  return hints;
+}
+
+/**
+ * A stable identity of the rendered resource of a Helm result
+ * (`deployment/default/api`): the first hint whose kind is a Kubernetes
+ * kind; undefined when Trivy names none.
+ */
+export function helmResourceIdentity(hints: readonly HelmResourceHint[]): string | undefined {
+  const hint = hints.find((entry) => entry.kind && entry.name && KUBERNETES_KINDS.has(entry.kind.toLowerCase()));
+  if (!hint) return undefined;
+  return `${(hint.kind as string).toLowerCase()}/${hint.namespace ?? ""}/${hint.name}`;
+}
+
+/**
+ * Where a Helm result belongs in its template. Trivy renders the chart and
+ * reports lines of the rendered manifest, whose text and numbering differ
+ * from the template's: values are substituted, a `# Source:` line comes
+ * first, every `include ... | nindent` expands into several lines and
+ * `{{ if }}` blocks disappear, so the offset grows down the file.
+ *
+ * 1. The documents searched: the `---` blocks whose literal `kind:` is the
+ *    rendered resource's (and, when both are literal, whose name is too);
+ *    every document when that cannot be told.
+ * 2. Candidates: lines of those documents with the first cause line's text
+ *    (without a template expression) or its YAML key.
+ * 3. Each candidate is scored by how much of the cause block follows it in
+ *    order, at the same relative indentation within a few lines (2 for the
+ *    same text, 1 for the same key); the reported number only breaks ties.
+ *
+ * Precision:
+ *   - `exact`: the first cause line's text, one best candidate, in the one
+ *     document of the rendered resource;
+ *   - `inferred`: a best candidate otherwise (by key, or in a document that
+ *     could not be confirmed as the resource's);
+ *   - `resource`: candidates that cannot be told apart, or none, in a known
+ *     document: the document's first line;
+ *   - `none`: line 1.
+ * The end is the last cause line matched, else the start plus the reported
+ * length; both are kept inside the document and the template.
+ */
+export function helmTemplatePlace(
+  causes: ReadonlyArray<{ number: number; content: string }>,
+  template: readonly string[] | HelmTemplateIndex,
+  reported: { startLine: number; endLine: number },
+  hints: readonly HelmResourceHint[] = [],
+): { startLine: number; endLine: number; precision: "exact" | "inferred" | "resource" | "none" } {
+  const index = Array.isArray(template) ? indexHelmTemplate(template as readonly string[]) : (template as HelmTemplateIndex);
+  const total = Math.max(1, index.trimmed.length);
+  const none = { startLine: 1, endLine: 1, precision: "none" as const };
+  const documents = index.documents;
+  if (documents.length === 0) return none;
+
+  // 1. The documents of the rendered resource.
+  // A document may hold the resource when its kind is the resource's or
+  // cannot be read (templated, or set by an include), and its name is the
+  // resource's or cannot be read. The place is confirmed only when exactly
+  // one document may hold it and that document's literal kind is the
+  // resource's, or when the file has one document: a document whose kind or
+  // name is templated never confirms another resource's match.
+  let selected = documents;
+  let confirmed = documents.length === 1;
+  const literalKinds = new Set(documents.map((document) => document.kind?.toLowerCase()).filter(Boolean));
+  const literalName = (document: HelmTemplateDocument): boolean => document.name !== undefined && !document.name.includes("{{");
+  for (const hint of hints) {
+    if (!hint.kind) continue;
+    const kind = hint.kind.toLowerCase();
+    if (!KUBERNETES_KINDS.has(kind) && !literalKinds.has(kind)) continue;
+    const possible = documents.filter(
+      (document) =>
+        (document.kind === undefined || document.kind.toLowerCase() === kind) &&
+        (!hint.name || !literalName(document) || document.name === hint.name),
+    );
+    if (possible.length === 0) {
+      // The resource Trivy names cannot be in any document of the file (a
+      // helper rendering another resource): nothing is confirmed.
+      confirmed = false;
+      continue;
+    }
+    selected = possible;
+    confirmed = documents.length === 1 || (possible.length === 1 && possible[0]?.kind?.toLowerCase() === kind);
+    break;
+  }
+  const documentOf = (line: number): HelmTemplateDocument | undefined =>
+    selected.find((document) => line >= document.start && line <= document.end);
+  const atResource = (document: HelmTemplateDocument | undefined): { startLine: number; endLine: number; precision: "resource" } | undefined =>
+    document ? { startLine: document.first + 1, endLine: document.first + 1, precision: "resource" } : undefined;
+
+  const first = causes.find((cause) => cause.content.trim() !== "");
+  if (!first) return (confirmed ? atResource(selected[0]) : undefined) ?? none;
+  const firstText = first.content.trim();
+  const firstKey = yamlKey(firstText);
+  const firstIndent = indentOf(first.content);
+  const near = first.number - 1;
+  const textLines = index.byText.get(firstText) ?? [];
+  const exactLines = new Set(nearestOf(textLines, near, MAX_HELM_CANDIDATES, documentOf));
+  const candidates = [...new Set([...exactLines, ...(firstKey ? nearestOf(index.byKey.get(firstKey) ?? [], near, MAX_HELM_CANDIDATES, documentOf) : [])])]
+    .sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b)
+    .slice(0, MAX_HELM_CANDIDATES);
+  if (candidates.length === 0) return (confirmed ? atResource(selected[0]) : undefined) ?? none;
+
+  // 3. Score each candidate by the cause block that follows it.
+  const rest = causes.slice(causes.indexOf(first) + 1, causes.indexOf(first) + 81);
+  const score = (start: number): { score: number; last: number } => {
+    const document = documentOf(start) as HelmTemplateDocument;
+    let points = (exactLines.has(start) ? 2 : 1) + (index.indent[start] === firstIndent ? 1 : 0);
+    let at = start;
+    for (const cause of rest) {
+      const text = cause.content.trim();
+      if (!text) continue;
+      const key = yamlKey(text);
+      const relative = indentOf(cause.content) - firstIndent;
+      const stop = Math.min(document.end, at + 15);
+      for (let line = at + 1; line <= stop; line += 1) {
+        if ((index.indent[line] as number) - (index.indent[start] as number) !== relative) continue;
+        const same = index.trimmed[line] === text && !(index.lines[line] as string).includes("{{");
+        if (same || (key !== undefined && index.keys[line] === key)) {
+          points += same ? 2 : 1;
+          at = line;
+          break;
+        }
+      }
+    }
+    return { score: points, last: at };
+  };
+  let best: { line: number; score: number; last: number } | undefined;
+  let tied: number[] = [];
+  for (const line of candidates) {
+    const scored = score(line);
+    if (!best || scored.score > best.score) {
+      best = { line, ...scored };
+      tied = [line];
+    } else if (scored.score === best.score) {
+      tied.push(line);
+    }
+  }
+  const chosen = best as { line: number; score: number; last: number };
+  const document = documentOf(chosen.line) as HelmTemplateDocument;
+  if (tied.length > 1) {
+    // Lines that cannot be told apart: the start of their resource, when
+    // they are all in one document, rather than a confident wrong line.
+    const one = tied.every((line) => documentOf(line) === document);
+    return atResource(one ? document : confirmed ? selected[0] : undefined) ?? none;
+  }
+  const startLine = chosen.line + 1;
+  const endLine =
+    chosen.last > chosen.line ? chosen.last + 1 : startLine + Math.max(0, reported.endLine - reported.startLine);
+  return {
+    startLine,
+    endLine: Math.min(total, document.end + 1, Math.max(startLine, endLine)),
+    precision: confirmed && exactLines.has(chosen.line) ? "exact" : "inferred",
+  };
+}
+
 /**
  * Convert a parsed Trivy JSON report into findings and license records.
  * `root` must be the canonical audit root. Every entry is checked on its
@@ -658,39 +1078,92 @@ export function parseTrivyReport(
   let configFiles = 0;
 
   const results = (document as { Results?: unknown } | null)?.Results;
+  const formatFailure = (formatError: string): TrivyParseResult => {
+    warnings.push(`${formatError}; no results were used`);
+    return { findings, licenses, warnings, configFiles, dropped, formatError };
+  };
   if (document === null || typeof document !== "object" || Array.isArray(document)) {
-    warnings.push("trivy report had an unexpected shape; no results were used");
-    return { findings, licenses, warnings, configFiles, dropped };
+    return formatFailure("trivy report had an unexpected shape");
   }
   if (results === undefined || results === null) {
-    // A tree without config files or packages: Trivy omits `Results`.
+    // A tree without config files or packages: Trivy omits `Results` (and
+    // still writes `SchemaVersion` and `ArtifactName`, checked with 0.76.2).
+    // Without those it is not a Trivy report of a known format.
+    const head = document as { SchemaVersion?: unknown; ArtifactName?: unknown };
+    if (typeof head.SchemaVersion !== "number" || typeof head.ArtifactName !== "string") {
+      return formatFailure("trivy report had no Results and no SchemaVersion or ArtifactName (an unknown format)");
+    }
     return { findings, licenses, warnings, configFiles, dropped };
   }
   if (!Array.isArray(results)) {
-    warnings.push("trivy report had no Results array; no results were used");
-    return { findings, licenses, warnings, configFiles, dropped };
+    return formatFailure("trivy report had no Results array");
   }
   if (results.length > MAX_RESULTS) {
     warnings.push(`trivy reported ${results.length} result entries; only the first ${MAX_RESULTS} were read`);
   }
 
   const seen = new Set<string>();
+  // Lines of the files results are placed in (to clamp a range to the file
+  // and to place Helm results on their template); read on demand.
+  const fileLines = new Map<string, string[] | undefined>();
+  const linesOf = (abs: string): string[] | undefined => {
+    if (fileLines.has(abs)) return fileLines.get(abs);
+    let lines: string[] | undefined;
+    try {
+      const stat = fs.statSync(abs);
+      if (stat.isFile() && stat.size <= MAX_LINE_LOOKUP_BYTES) {
+        lines = splitLines(fs.readFileSync(abs, "utf8"));
+        // A final newline does not start a line of its own.
+        if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+      }
+    } catch {
+      lines = undefined;
+    }
+    if (fileLines.size >= 256) fileLines.clear();
+    fileLines.set(abs, lines);
+    return lines;
+  };
+  const helmPlaced = { exact: 0, inferred: 0, resource: 0, none: 0 };
+  const helmFingerprints = new Map<string, number>();
+  // Helm templates, indexed once per file.
+  const templateIndexes = new Map<string, HelmTemplateIndex>();
+  const templateIndexOf = (abs: string, lines: readonly string[]): HelmTemplateIndex => {
+    let index = templateIndexes.get(abs);
+    if (!index) {
+      if (templateIndexes.size >= 64) templateIndexes.clear();
+      index = indexHelmTemplate(lines);
+      templateIndexes.set(abs, index);
+    }
+    return index;
+  };
   const licenseIndex = new Map<string, ExternalLicenseRecord>();
   const versionLookup = new VersionLookup(options.root);
   let findingLimitWarned = false;
   let licenseLimitWarned = false;
 
+  // Entries whose shape is not that of a Trivy result (format drift inside
+  // `Results`): counted for one warning.
+  let notObjects = 0;
+  let unknownShape = 0;
+  const schemaVersion = (document as { SchemaVersion?: unknown }).SchemaVersion;
+  if (typeof schemaVersion === "number" && schemaVersion !== 2) {
+    warnings.push(`trivy report has SchemaVersion ${schemaVersion}, not 2 (the format code-audit reads); its results were read as far as their fields are known`);
+  }
   for (const raw of results.slice(0, MAX_RESULTS) as TrivyResultEntry[]) {
     try {
-      if (!raw || typeof raw !== "object") {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
         drop("malformed");
+        notObjects += 1;
         continue;
       }
       const resultClass = typeof raw.Class === "string" ? raw.Class : "";
       const target = typeof raw.Target === "string" ? raw.Target : "";
+      if (!resultClass || typeof raw.Target !== "string") unknownShape += 1;
 
       if (resultClass === "config") {
         configFiles += 1;
+        const summary = (raw as { MisconfSummary?: unknown }).MisconfSummary;
+        if (!Array.isArray(raw.Misconfigurations) && (summary === null || typeof summary !== "object")) unknownShape += 1;
         const misconfigurations = Array.isArray(raw.Misconfigurations) ? raw.Misconfigurations : [];
         for (const entry of misconfigurations as TrivyMisconfiguration[]) {
           if (findings.length >= MAX_MISCONFIG_FINDINGS) {
@@ -702,15 +1175,32 @@ export function parseTrivyReport(
             continue;
           }
           try {
-            const finding = misconfigurationFinding(entry, target, options, drop);
+            const finding = misconfigurationFinding(entry, target, raw.Type === "helm", options, drop);
             if (!finding) continue;
-            const key = `${finding.ruleId}\u0000${finding.file}\u0000${finding.startLine}\u0000${finding.endLine}`;
-            if (seen.has(key)) {
+            const provenance = finding.provenance as { helmPlacement?: string; resource?: string; helmResource?: string };
+            // A Helm result whose place was inferred is never a duplicate:
+            // two resources can land on one guessed line.
+            const inferred = provenance.helmPlacement !== undefined && provenance.helmPlacement !== "exact";
+            // Results of two resources are never duplicates: the resource
+            // Trivy names, and for a Helm result the one its message names.
+            const resourceLabel =
+              provenance.resource ?? provenance.helmResource ?? "";
+            const key = `${finding.ruleId}\u0000${finding.file}\u0000${finding.startLine}\u0000${finding.endLine}\u0000${resourceLabel}`;
+            if (!inferred && seen.has(key)) {
               drop("duplicate");
               continue;
             }
             seen.add(key);
-            findings.push(finding);
+            // Two Helm results Trivy gave no resource name for can still land
+            // on one guessed line with one fingerprint: the later ones get an
+            // occurrence number, so the scan's fingerprint dedupe keeps them.
+            const occurrence = (helmFingerprints.get(finding.fingerprint) ?? 0) + 1;
+            if (provenance.helmPlacement !== undefined) helmFingerprints.set(finding.fingerprint, occurrence);
+            findings.push(
+              provenance.helmPlacement !== undefined && occurrence > 1
+                ? { ...finding, fingerprint: computeFingerprint(finding.ruleId, finding.file, `${finding.evidence}\n#${occurrence}`) }
+                : finding,
+            );
           } catch {
             drop("malformed");
           }
@@ -719,6 +1209,7 @@ export function parseTrivyReport(
       }
 
       if (resultClass === "license" || resultClass === "license-file") {
+        if (!Array.isArray(raw.Licenses)) unknownShape += 1;
         const entries = Array.isArray(raw.Licenses) ? raw.Licenses : [];
         for (const entry of entries as TrivyLicense[]) {
           try {
@@ -747,10 +1238,25 @@ export function parseTrivyReport(
     if (record.categories && record.categories.every((category) => category === "")) delete record.categories;
     licenses.push(record);
   }
+  const looked = Math.min(results.length, MAX_RESULTS);
+  if (looked > 0 && notObjects === looked) {
+    return formatFailure("trivy report had no result objects in its Results array");
+  }
+  if (notObjects + unknownShape > 0) {
+    warnings.push(
+      `${notObjects + unknownShape} trivy result entr${notObjects + unknownShape === 1 ? "y" : "ies"} had an unknown shape (not an object, no Class or Target, or no Misconfigurations / MisconfSummary / Licenses); what they held was not used`,
+    );
+  }
 
   const outside = dropped.outside ?? 0;
   if (outside > 0) {
     warnings.push(`${outside} trivy result(s) for paths outside the audit root were dropped`);
+  }
+  const guessed = helmPlaced.inferred + helmPlaced.resource + helmPlaced.none;
+  if (guessed > 0) {
+    warnings.push(
+      `trivy reported ${helmPlaced.exact + guessed} Helm result(s) on lines of the rendered manifest: ${helmPlaced.exact} placed on the identical template line, ${helmPlaced.inferred} on the template line that matches by text and structure, ${helmPlaced.resource} at the start of their resource, ${helmPlaced.none} on line 1 (all but the first: medium confidence, never folded)`,
+    );
   }
   const notInTree = dropped["not-in-tree"] ?? 0;
   if (notInTree > 0) {
@@ -763,6 +1269,7 @@ export function parseTrivyReport(
   function misconfigurationFinding(
     entry: TrivyMisconfiguration,
     target: string,
+    helm: boolean,
     context: { root: string; version?: string },
     count: (reason: string) => void,
   ): Finding | undefined {
@@ -835,6 +1342,12 @@ export function parseTrivyReport(
     let range: { startLine: number; endLine: number };
     // No line of Trivy's own in this file: never folded into a built-in hit.
     let unplaced = !fromCause;
+    // Evidence from the file itself (a Helm template line, the line where a
+    // remote module is used) instead of Trivy's code lines.
+    let fileEvidence: string | undefined;
+    let helmPlacement: string | undefined;
+    let helmIdentity: string | undefined;
+    const lines = linesOf(location.abs);
     if (fromCause) {
       const hasStart = entry.CauseMetadata?.StartLine !== undefined && entry.CauseMetadata?.StartLine !== null;
       range = safeLineRange(entry.CauseMetadata?.StartLine, entry.CauseMetadata?.EndLine, (field, value) =>
@@ -843,9 +1356,49 @@ export function parseTrivyReport(
       // A check about the file as a whole (no USER instruction) has no
       // line: it is reported on line 1 and never folds into a built-in hit.
       if (!hasStart) unplaced = true;
+      if (helm && hasStart) {
+        // Trivy reports a Helm chart's results on lines of the manifest it
+        // rendered (values substituted, `# Source:` lines added), not of the
+        // template: move them to the template line they came from.
+        const place = helmTemplatePlace(
+          causeLines(entry),
+          templateIndexOf(location.abs, lines ?? []),
+          range,
+          helmResourceHints(entry.CauseMetadata?.Resource, entry.Message),
+        );
+        helmPlaced[place.precision] += 1;
+        helmPlacement = place.precision;
+        helmIdentity = helmResourceIdentity(helmResourceHints(entry.CauseMetadata?.Resource, entry.Message));
+        range = { startLine: place.startLine, endLine: place.endLine };
+        // The template's own line, never the rendered text (values from
+        // values.yaml are not on that line).
+        if (place.precision !== "none") fileEvidence = cleanText(lines?.[place.startLine - 1], 400) || undefined;
+        // Anything but an exact place in the resource's own document is a
+        // guess: medium confidence, never folded into a built-in hit and
+        // never dropped as a duplicate of another result there.
+        if (place.precision !== "exact") {
+          confidence = "medium";
+          unplaced = true;
+          note =
+            place.precision === "inferred"
+              ? " (Trivy reported a line of the rendered Helm manifest; placed on the template line that matches its text and structure)"
+              : place.precision === "resource"
+                ? " (Trivy reported a line of the rendered Helm manifest that could not be placed on one template line; reported at the start of its resource)"
+                : " (Trivy reported a line of the rendered Helm manifest that was not found in the template; reported on line 1)";
+        }
+      }
     } else {
       const start = startLine ?? 1;
       range = { startLine: start, endLine: endLine !== undefined && endLine >= start ? endLine : start };
+      // A remote module: the line of the audited file where it is used.
+      // (An archive member has no line of its own in the archive.)
+      if (startLine !== undefined) fileEvidence = cleanText(lines?.[range.startLine - 1], 400) || undefined;
+    }
+    // Never past the end of the file (SARIF regions, evidence lines).
+    if (lines) {
+      const last = Math.max(1, lines.length);
+      const startLineClamped = Math.min(range.startLine, last);
+      range = { startLine: startLineClamped, endLine: Math.max(startLineClamped, Math.min(range.endLine, last)) };
     }
     if (lineWarnings.length > 0) {
       warnings.push(
@@ -859,7 +1412,7 @@ export function parseTrivyReport(
     const title = cleanText(entry.Title, 200) || id;
     const message = redactText(cleanText(entry.Message, 500) || cleanText(entry.Description, 500) || title);
     const reference = trivyReference(entry.PrimaryURL);
-    return createFinding({
+    const created = createFinding({
       ruleId: `${TRIVY_RULE_PREFIX}${id}`,
       title: `Trivy: ${title}`,
       category: "config",
@@ -869,7 +1422,11 @@ export function parseTrivyReport(
       file: location.rel,
       startLine: range.startLine,
       endLine: range.endLine,
-      evidence: evidenceOf(entry, cleanText(entry.Message, 400) || id),
+      // Trivy's code lines only when they are lines of this file: not for a
+      // Helm template (rendered text), an archive member or a remote module.
+      evidence:
+        fileEvidence ??
+        (fromCause && !helm ? evidenceOf(entry, cleanText(entry.Message, 400) || id) : cleanText(entry.Message, 400) || id),
       message: `${message}${note}`,
       remediation:
         redactText(cleanText(entry.Resolution, 500)) ||
@@ -881,8 +1438,16 @@ export function parseTrivyReport(
         ...(context.version ? { version: context.version } : {}),
         ...(unplaced ? { unplaced: true } : {}),
         ...(resource ? { resource } : {}),
+        ...(helmPlacement ? { helmPlacement } : {}),
+        ...(helmIdentity ? { helmResource: helmIdentity } : {}),
       },
     });
+    // Results of two rendered resources can land on one template line with
+    // the same evidence: the resource is part of the fingerprint, so the
+    // scan's fingerprint dedupe never collapses them.
+    return helmIdentity
+      ? { ...created, fingerprint: computeFingerprint(created.ruleId, created.file, `${created.evidence}\n${helmIdentity}`) }
+      : created;
   }
 }
 
@@ -1120,22 +1685,38 @@ export async function runTrivy(options: {
   let findings: Finding[] = [];
   let licenses: ExternalLicenseRecord[] = [];
   let configFiles = 0;
+  // A report of an unknown shape is a failed run, not an empty one: format
+  // drift of a new Trivy release must not read as "no misconfigurations".
+  const unusable = (part: TrivyRunPart, error: string): void => {
+    part.ok = false;
+    part.error = error;
+  };
   if (misconfig.part.ok) {
     const parsed = parseTrivyReport(misconfig.document, {
       root: realRoot,
       ...(options.version ? { version: options.version } : {}),
     });
-    findings = parsed.findings;
-    configFiles = parsed.configFiles;
-    for (const warning of parsed.warnings) warnings.push(warning);
-  } else {
+    if (parsed.formatError) {
+      unusable(misconfig.part, parsed.formatError);
+    } else {
+      findings = parsed.findings;
+      configFiles = parsed.configFiles;
+      for (const warning of parsed.warnings) warnings.push(warning);
+    }
+  }
+  if (!misconfig.part.ok) {
     warnings.push(`${misconfig.part.error ?? "trivy failed"}; its misconfiguration results were not used`);
   }
   if (license.part.ok) {
     const parsed = parseTrivyReport(license.document, { root: realRoot });
-    licenses = parsed.licenses;
-    for (const warning of parsed.warnings) if (!warnings.includes(warning)) warnings.push(warning);
-  } else {
+    if (parsed.formatError) {
+      unusable(license.part, parsed.formatError);
+    } else {
+      licenses = parsed.licenses;
+      for (const warning of parsed.warnings) if (!warnings.includes(warning)) warnings.push(warning);
+    }
+  }
+  if (!license.part.ok) {
     warnings.push(`${license.part.error ?? "trivy failed"} in the license scan; no license results were used`);
   }
   return {
@@ -1179,6 +1760,11 @@ async function runTrivyOnce(options: {
     registration.release();
   };
   try {
+    // Trivy's own temporary files, among them the remote Terraform modules
+    // it downloads (`$TMPDIR/.aqua/cache`): private to this run and removed
+    // with it, never shared with other scans or users through /tmp.
+    const ownTmp = path.join(workDir, "tmp");
+    fs.mkdirSync(ownTmp, { mode: 0o700 });
     if (options.untrusted) {
       fs.writeFileSync(emptyConfigPath, "{}\n", { mode: 0o600 });
       fs.writeFileSync(emptyIgnorePath, "", { mode: 0o600 });
@@ -1212,7 +1798,7 @@ async function runTrivyOnce(options: {
       cwd: options.untrusted ? workDir : options.root,
       timeoutMs: options.timeoutMs ?? TRIVY_TIMEOUT_MS,
       maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024,
-      env: trivyEnv(options.noNetwork),
+      env: { ...trivyEnv(options.noNetwork), TMPDIR: ownTmp },
       onSpawn: registration.track,
     });
     const outcome: ExternalRunOutcome = {
@@ -1221,12 +1807,13 @@ async function runTrivyOnce(options: {
       truncated: result.truncated,
       stdout: result.stdout,
       stderr: result.stderr,
+      ...(result.signal ? { signal: result.signal } : {}),
     };
     const fail = (error: string): { part: TrivyRunPart } => ({ part: { ok: false, outcome, args: shownArgs, error } });
     if (result.timedOut) return fail("trivy timed out");
     if (result.exitCode !== 0) {
       const detail = redactText(cleanText(lastLines(result.stderr), 300));
-      return fail(`trivy exited with code ${result.exitCode}${detail ? ` (${detail})` : ""}`);
+      return fail(`trivy ${exitDescription(result)}${detail ? ` (${detail})` : ""}`);
     }
     let stat: fs.Stats;
     try {

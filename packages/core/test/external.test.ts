@@ -300,6 +300,29 @@ describe("osv-scanner adapter", () => {
     expect(result.warnings.join("\n")).toContain("127");
   });
 
+  it("0.6.1: names the missing local database when --offline stops OSV-Scanner (exit 127)", async () => {
+    const root = path.join(temp, "osv-project-offline-db");
+    writeFile(root, "package-lock.json", "{}");
+    const dir = path.join(temp, "osv-bin-offline-db");
+    // The stderr lines of osv-scanner 2.7.1 with --offline and no local database.
+    const tool = fakeCjs(
+      dir,
+      "osv-scanner",
+      [
+        "process.stderr.write('could not load db for npm ecosystem: unable to fetch OSV database: no offline version of the OSV database is available\\n');",
+        "process.exit(127);",
+      ].join("\n"),
+    );
+    const result = await runOsvScanner({ root, toolPath: tool, offline: true, timeoutMs: 5_000 });
+    expect(result.ok).toBe(false);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain("no local vulnerability database");
+    expect(result.warnings[0]).toContain("--download-offline-databases");
+    // Online, the same exit code keeps the generic warning.
+    const online = await runOsvScanner({ root, toolPath: tool, timeoutMs: 5_000 });
+    expect(online.warnings.join("\n")).toContain("exit code 127");
+  });
+
   it("treats 'No package sources found' as an empty success, not a failure", async () => {
     const root = path.join(temp, "osv-project-empty");
     fs.mkdirSync(root, { recursive: true });

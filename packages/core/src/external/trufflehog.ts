@@ -39,7 +39,7 @@ import { PathJailError, resolveInside, toPosixRelative } from "../pathJail.js";
 import { registerCleanup } from "./cleanup.js";
 import { safeLine } from "./lines.js";
 import { mergeFindingPair } from "./merge.js";
-import { runTool } from "./run.js";
+import { exitDescription, runTool } from "./run.js";
 import { secretHash } from "./gitleaks.js";
 
 /** Engine name of working-tree results. */
@@ -401,6 +401,52 @@ export function locateTrufflehogResult(
   return { startLine: line, endLine: line, located: false };
 }
 
+/** Adjustment of a TruffleHog result in a generated lockfile. */
+export const ADJUSTMENT_GENERATED_LOCKFILE = "generated-lockfile";
+
+/**
+ * True when `secret` lies inside the value of a lockfile's package-hash
+ * field on `line`, in one of the known forms:
+ *   - npm / yarn / pnpm `integrity` (`"integrity": "sha512-..."`,
+ *     `integrity sha512-...`, `resolution: {integrity: sha512-...}`);
+ *   - the `#<sha>` of a `resolved` URL (npm, yarn);
+ *   - yarn berry and Cargo `checksum`, npm `shasum`;
+ *   - poetry, uv, pdm `hash = "sha256:..."`, a Pipfile.lock `hashes` entry
+ *     (`"sha256:..."`);
+ *   - go.sum `h1:...`.
+ * A line with credentials in a URL (`scheme://user@host`, with or without a
+ * password) never qualifies: a token there is a secret, not a hash.
+ */
+export function isLockfileHash(line: string, secret: string | undefined): boolean {
+  if (secret === undefined || secret.length === 0 || !line.includes(secret)) return false;
+  if (/:\/\/[^\s/"'@]*@/.test(line)) return false;
+  const values: string[] = [];
+  for (const match of line.matchAll(/\b(?:integrity|checksum|shasum|hash)"?\s*[:=]?\s*"?((?:sha(?:1|256|384|512)[-:])?[A-Za-z0-9+/=_-]{16,})/gi)) {
+    values.push(match[1] as string);
+  }
+  if (/^\s*"?resolved"?\s*[:\s]/.test(line)) {
+    for (const match of line.matchAll(/#([a-fA-F0-9]{40,64})\b/g)) values.push(match[1] as string);
+  }
+  const listed = /^\s*"(sha(?:256|384|512)[:-][A-Za-z0-9+/=]{16,})",?\s*$/.exec(line);
+  if (listed) values.push(listed[1] as string);
+  const goSum = /^\S+ \S+ (h1:[A-Za-z0-9+/=]{20,})\s*$/.exec(line);
+  if (goSum) values.push(goSum[1] as string);
+  return values.some((value) => value.includes(secret));
+}
+
+/**
+ * The password of a connection string (`scheme://user:password@host`, or a
+ * `password=` parameter as in JDBC URLs), when it has one of at least four
+ * characters.
+ */
+export function connectionPassword(value: string): string | undefined {
+  const userinfo = /^[A-Za-z][A-Za-z0-9+.:-]{0,40}:\/\/[^:/@\s]*:([^@\s"'`]{4,})@/.exec(value);
+  if (userinfo) return userinfo[1];
+  // A quote or backtick that closes the string is not part of the password.
+  const parameter = /[?&;]password=([^&;\s"'`]{4,})/i.exec(value);
+  return parameter ? parameter[1] : undefined;
+}
+
 export interface TrufflehogFindings {
   findings: Finding[];
   /** SHA-256 of the secret of each finding (memory only). */
@@ -425,6 +471,12 @@ export function trufflehogFindings(
     /** `--untrusted`: default-excluded directories are not dropped (`.git` always is). */
     untrusted?: boolean;
     readLines?: (absolute: string) => readonly string[] | undefined;
+    /**
+     * What the scan's inventory knows of a file (relative path): a generated
+     * lockfile (read for high-confidence secrets only), or a binary or
+     * archive file (not read as text at all).
+     */
+    fileKind?: (relative: string) => "lockfile" | "binary" | undefined;
   },
 ): TrufflehogFindings {
   const warnings = new Set<string>();
@@ -464,6 +516,7 @@ export function trufflehogFindings(
     relative: string;
     startLine: number;
     endLine: number;
+    kind: "lockfile" | "binary" | undefined;
   }
   const placed: Placed[] = [];
   const piecesByLine = new Map<string, Set<string>>();
@@ -496,8 +549,12 @@ export function trufflehogFindings(
       excludedResults += 1;
       continue;
     }
-    const { startLine, endLine } = locateTrufflehogResult(record, linesOf(resolved));
-    placed.push({ record, resolved, relative, startLine, endLine });
+    const kind = options.fileKind?.(relative);
+    // In an archive or a binary, TruffleHog's line refers to a decompressed
+    // member or to newline bytes of the binary: not a line of the file.
+    const { startLine, endLine } =
+      kind === "binary" ? { startLine: 1, endLine: 1 } : locateTrufflehogResult(record, linesOf(resolved));
+    placed.push({ record, resolved, relative, startLine, endLine, kind });
     for (let line = startLine; line <= endLine && line - startLine < 50; line += 1) {
       const key = `${relative}\0${line}`;
       const set = piecesByLine.get(key) ?? new Set<string>();
@@ -506,8 +563,10 @@ export function trufflehogFindings(
     }
   }
 
-  for (const { record, resolved, relative, startLine, endLine } of placed) {
-    const lines = linesOf(resolved);
+  // Findings with a value by file and start line (for the containment merge).
+  const valuedAt = new Map<string, number[]>();
+  for (const { record, resolved, relative, startLine, endLine, kind } of placed) {
+    const lines = kind === "binary" ? undefined : linesOf(resolved);
     const slug = trufflehogRuleSlug(record.detector);
     const ruleId = `trufflehog-${slug}`;
     const label = detectorLabel(record.detector);
@@ -518,6 +577,10 @@ export function trufflehogFindings(
       : options.verify
         ? `A credential was detected by TruffleHog and checked with the provider, which did not confirm it as live${record.verificationError ? " (the check failed with an error)" : ""}; it may still be valid. The value is redacted in every output.`
         : "A credential was detected by TruffleHog (live verification is off); the value is redacted in every output.";
+    const where =
+      kind === "binary"
+        ? " It is inside an archive or binary file: TruffleHog's line number there is not a line of the file, so line 1 is reported."
+        : "";
     const confidence: Confidence = verified ? "high" : "medium";
     const finding = createFinding({
       ruleId,
@@ -533,7 +596,7 @@ export function trufflehogFindings(
       evidence: trufflehogEvidence(record, lines?.[startLine - 1], relative, [
         ...(piecesByLine.get(`${relative}\0${startLine}`) ?? []),
       ]),
-      message,
+      message: `${message}${where}`,
       remediation:
         "Revoke and rotate the credential, move it to a secrets manager, and purge it from version control history.",
       references: ["CWE-798", "OWASP A07:2021"],
@@ -557,25 +620,60 @@ export function trufflehogFindings(
         : finding;
     const placeholder =
       !verified && record.secret !== undefined && isTrufflehogPlaceholder(record.secret);
-    const result = placeholder ? lowerConfidence(identified, ADJUSTMENT_PLACEHOLDER, "low") : identified;
+    let result = placeholder ? lowerConfidence(identified, ADJUSTMENT_PLACEHOLDER, "low") : identified;
+    if (!verified && kind === "lockfile" && isLockfileHash(lines?.[startLine - 1] ?? "", record.secret)) {
+      // A package hash in a generated lockfile (`"integrity": "sha512-..."`)
+      // that a detector took for a token: low confidence, still listed.
+      // Any other result there (a URL with a password, say) is unchanged.
+      result = lowerConfidence(result, ADJUSTMENT_GENERATED_LOCKFILE, "low");
+    }
+    // In an archive or binary only the line moves (to 1, with a note); the
+    // confidence stays, so a secret only TruffleHog can see there still counts.
     const hash = record.secret !== undefined ? secretHash(record.secret) : undefined;
     // One finding per value, file and line (or per rule, file and line
     // without a value): two detectors reporting the same value there.
     const key = hash ? `${relative}\0${startLine}\0${hash}` : `${ruleId}\0${relative}\0${startLine}`;
-    const existing = byKey.get(key);
+    let existing = byKey.get(key);
+    // Two detectors reporting one credential on the same line in two forms:
+    // one value contains the other, or both are connection strings with the
+    // same password (JDBC's `jdbc:postgresql://h/db?user=u&password=p` and
+    // Postgres' rebuilt `postgresql://u:p@h`). One finding as well, keeping
+    // the longer value. Never for a verified result (a verification belongs
+    // to the value that was verified).
+    let longer: string | undefined;
+    if (existing === undefined && record.secret !== undefined && record.secret.length >= MIN_CONTAINED_VALUE && !verified) {
+      const own = record.secret;
+      existing = (valuedAt.get(`${relative}\0${startLine}`) ?? []).find((index) => {
+        const other = findings[index] as Finding;
+        const value = secretValues.get(other);
+        if (value === undefined || other.secretVerification === "verified") return false;
+        if (value.length >= MIN_CONTAINED_VALUE && (value.includes(own) || own.includes(value))) return true;
+        const password = connectionPassword(own);
+        return password !== undefined && password === connectionPassword(value);
+      });
+      if (existing !== undefined) {
+        const value = secretValues.get(findings[existing] as Finding) as string;
+        longer = own.length > value.length ? own : undefined;
+      }
+    }
     if (existing !== undefined) {
       const before = findings[existing] as Finding;
       const merged = mergeFindingPair(before, result);
       findings[existing] = merged;
-      const value = secretValues.get(before);
-      const previousHash = secretHashes.get(before);
+      const value = longer ?? secretValues.get(before);
+      const previousHash = longer !== undefined ? secretHash(longer) : secretHashes.get(before);
       secretValues.delete(before);
       secretHashes.delete(before);
       if (value !== undefined) secretValues.set(merged, value);
       if (previousHash !== undefined) secretHashes.set(merged, previousHash);
+      if (hash !== undefined) byKey.set(key, existing);
       continue;
     }
     byKey.set(key, findings.length);
+    if (hash !== undefined) {
+      const at = `${relative}\0${startLine}`;
+      valuedAt.set(at, [...(valuedAt.get(at) ?? []), findings.length]);
+    }
     findings.push(result);
     if (hash !== undefined && record.secret !== undefined) {
       secretHashes.set(result, hash);
@@ -646,6 +744,8 @@ export async function runTrufflehog(options: {
   verify?: boolean;
   /** `--untrusted`: `trufflehog:ignore` comments must not hide anything. */
   untrusted?: boolean;
+  /** What the inventory knows of a file; see `trufflehogFindings`. */
+  fileKind?: (relative: string) => "lockfile" | "binary" | undefined;
   timeoutMs?: number;
   maxOutputBytes?: number;
 }): Promise<TrufflehogResult> {
@@ -707,9 +807,20 @@ export async function runTrufflehog(options: {
     ignoreTagsOff,
     outcome,
   };
-  if (run.timedOut) return { ...empty, warnings, status: "timeout", detail: "timed out" };
+  // A failure is a warning like that of every other engine; neither stream
+  // is quoted (both can hold secrets).
+  if (run.timedOut) {
+    warnings.push("trufflehog timed out; its results were not used");
+    return { ...empty, warnings, status: "timeout", detail: "timed out" };
+  }
   if (run.exitCode !== 0) {
-    return { ...empty, warnings, status: "failed", detail: `exit code ${run.exitCode}` };
+    warnings.push(`trufflehog ${exitDescription(run)}; its results were not used`);
+    return {
+      ...empty,
+      warnings,
+      status: "failed",
+      detail: run.signal ? `killed by signal ${run.signal}` : `exit code ${run.exitCode}`,
+    };
   }
   const parsed = parseTrufflehogOutput(run.stdout, "filesystem");
   // The output (with every secret in it) is not kept beyond this point.
@@ -719,6 +830,7 @@ export async function runTrufflehog(options: {
     version: options.version,
     verify,
     untrusted: options.untrusted === true,
+    ...(options.fileKind ? { fileKind: options.fileKind } : {}),
   });
   const results = parsed.results;
   const partial: string[] = [];
@@ -824,7 +936,10 @@ export function mergeSecretsByValue(
       continue;
     }
     let incoming = extra.finding;
-    if (!identical && incoming.secretVerification !== undefined) {
+    // `unverified` (checked, not confirmed live) is carried into a finding of
+    // a related value, so the report still shows that it was checked; a
+    // `verified` result never gets here unless the value is identical.
+    if (!identical && incoming.secretVerification !== undefined && incoming.secretVerification !== "unverified") {
       const { secretVerification: _dropped, ...rest } = incoming;
       incoming = rest as Finding;
     }

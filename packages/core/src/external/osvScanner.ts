@@ -132,6 +132,14 @@ export async function runOsvScanner(options: {
   if (result.exitCode !== 0 && /no package sources found/i.test(result.stderr)) {
     return { findings, warnings, reportedFiles, outcome, ok: true };
   }
+  // `--offline` makes OSV-Scanner match against its local databases only;
+  // without them (never downloaded) it stops with 127 (seen with 2.7.1).
+  if (options.offline && result.exitCode !== 0 && /no offline version of the OSV database/i.test(result.stderr)) {
+    warnings.push(
+      "osv-scanner --offline found no local vulnerability database (download one while online with `osv-scanner scan source --download-offline-databases --offline-vulnerabilities <dir>`); its results were not used",
+    );
+    return { findings, warnings, reportedFiles, outcome, ok: false };
+  }
   if (result.exitCode >= 127) {
     warnings.push(
       `osv-scanner failed with exit code ${result.exitCode}; its results were not used`,

@@ -613,6 +613,32 @@ function trivyVersionText(probe: string | undefined): string | undefined {
   return parsed ? `${parsed.major}.${parsed.minor}.${parsed.patch}` : probe;
 }
 
+/** True when the first 8 KiB of a file hold a NUL byte (an executable, an archive, an image). */
+function startsBinary(absolute: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(absolute, "r");
+    const buffer = Buffer.alloc(8192);
+    const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, read).includes(0);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/**
+ * The version number in a tool's `--version` text (`trufflehog 3.100.1`,
+ * `osv-scanner version: 2.7.1`), for engine details; the text itself when
+ * it has none.
+ */
+function toolVersionText(probe: string | undefined): string | undefined {
+  if (probe === undefined) return undefined;
+  const match = /(?:^|[^\d.])v?(\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.]{1,40})?)/.exec(probe);
+  return match ? match[1] : probe;
+}
+
 /**
  * True for a file (relative, POSIX) that the scan does not cover: below a
  * directory the inventory skipped as default-excluded (none with
@@ -1168,6 +1194,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     if (verifySecrets && !selected.has("trufflehog")) {
       warnings.push("--verify-secrets has no effect: the trufflehog engine is not selected");
     }
+    if (options.trivyTerraform === true && !selected.has("trivy")) {
+      warnings.push("--trivy-terraform has no effect: the trivy engine is not selected");
+    }
 
     // ---- External engines (Opengrep/Semgrep, OSV-Scanner, Gitleaks) ----
     // The three tools are independent, so they run concurrently. Each returns a
@@ -1244,7 +1273,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           reportedFiles: [],
         };
       }
-      const version = info.version ?? "unknown";
+      const version = toolVersionText(info.version) ?? "unknown";
       const tool: ExternalToolRecord = {
         name: "osv-scanner",
         path: info.path,
@@ -1316,6 +1345,21 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       };
     };
 
+    // What the inventory knows of the files TruffleHog may report on: a
+    // generated lockfile (read for high-confidence secrets only) or a
+    // binary or archive file (not read as text).
+    const trufflehogKinds = new Map<string, "lockfile" | "binary">();
+    for (const file of inv.files) if (file.isLockfile && !file.scannable) trufflehogKinds.set(file.relPath, "lockfile");
+    // Files over the size limit were not looked into: one TruffleHog reports
+    // on is checked for binary content then.
+    const oversized = new Set<string>();
+    for (const entry of inv.skipped) {
+      if (entry.reason === "binary extension" || entry.reason.startsWith("binary content")) {
+        trufflehogKinds.set(entry.relPath, "binary");
+      } else if (entry.reason.startsWith("file exceeds")) {
+        oversized.add(entry.relPath);
+      }
+    }
     const runTrufflehogEngine = async (): Promise<EngineOutcome> => {
       const info = await findTool("trufflehog", { pathEnv });
       if (!info) {
@@ -1329,7 +1373,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           reportedFiles: [],
         };
       }
-      const version = info.version ?? "unknown";
+      const version = toolVersionText(info.version) ?? "unknown";
       const tool: ExternalToolRecord = {
         name: "trufflehog",
         path: info.path,
@@ -1342,6 +1386,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         version: info.version,
         verify: verifySecrets,
         untrusted,
+        fileKind: (relative) => trufflehogKinds.get(relative) ?? (oversized.has(relative) && startsBinary(path.join(validated.root, relative)) ? "binary" : undefined),
       });
       const durationMs = Date.now() - startedAt;
       const base = { name: "trufflehog", enabled: true, durationMs };
@@ -1420,9 +1465,19 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         options.trivyTerraform === true
           ? "; terraform scanner on (--trivy-terraform)"
           : "; terraform scanner off (built-in Terraform rules)";
+      // Why a part gave nothing: a timeout, the exit code or signal, or a
+      // report that was missing or of an unknown shape (exit code 0).
+      const partWhy = (part: typeof result.license): string =>
+        part.outcome.timedOut
+          ? "timed out"
+          : part.outcome.signal
+            ? `killed by signal ${part.outcome.signal}`
+            : part.outcome.exitCode !== 0
+              ? `exit code ${part.outcome.exitCode}`
+              : "report not usable";
       const licensePart = result.license.ok
         ? `${result.licenses.length} license records`
-        : `license scan failed (${result.license.outcome.timedOut ? "timed out" : `exit code ${result.license.outcome.exitCode}`})`;
+        : `license scan failed (${partWhy(result.license)})`;
       const warningsOut = [...extraWarnings, ...result.warnings];
       if (outOfScope > 0) {
         warningsOut.push(
@@ -1443,7 +1498,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           licenses: result.licenses,
         };
       }
-      const why = result.outcome.timedOut ? "timed out" : `exit code ${result.outcome.exitCode}`;
+      const why = partWhy(result.misconfig);
       return {
         engine: { ...base, status: result.outcome.timedOut ? "timeout" : "failed", detail: `misconfiguration scan: ${why}; ${licensePart}` },
         findings: [],

@@ -25,6 +25,16 @@ export interface RunToolResult {
   stderr: string;
   timedOut: boolean;
   truncated: boolean;
+  /** The signal that ended the tool, when it was killed by one (not by our timeout). */
+  signal?: string;
+}
+
+/**
+ * How a tool run ended, for a warning: `exited with code 2`, or `was killed
+ * by signal SIGSEGV` (the exit code is then -1, which says nothing).
+ */
+export function exitDescription(result: { exitCode: number; signal?: string }): string {
+  return result.signal ? `was killed by signal ${result.signal}` : `exited with code ${result.exitCode}`;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -73,10 +83,10 @@ export function runTool(
     let timedOut = false;
     let settled = false;
 
-    const finish = (exitCode: number): void => {
+    const finish = (exitCode: number, signal?: string): void => {
       if (settled) return;
       settled = true;
-      resolve({ exitCode, stdout, stderr, timedOut, truncated });
+      resolve({ exitCode, stdout, stderr, timedOut, truncated, ...(signal ? { signal } : {}) });
     };
 
     let child: ReturnType<typeof spawn>;
@@ -177,8 +187,9 @@ export function runTool(
         finish(code);
         return;
       }
-      // Killed by a signal without our timeout: report a non-zero exit.
-      finish(signal ? -1 : -1);
+      // Killed by a signal without our timeout: report a non-zero exit and
+      // the signal's name.
+      finish(-1, typeof signal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : undefined);
     });
   });
 }

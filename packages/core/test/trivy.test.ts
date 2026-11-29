@@ -10,7 +10,12 @@ import {
   cleanText,
   filesWithTrivyIgnore,
   findTool,
+  helmResourceHints,
+  helmResourceIdentity,
+  helmTemplatePlace,
+  indexHelmTemplate,
   mergeTrivyIntoBuiltin,
+  runTool,
   parseTrivyReport,
   terraformResourceAt,
   parseTrivyVersion,
@@ -31,6 +36,10 @@ afterAll(() => cleanup(temp));
 
 const RECORDED_067 = path.join(REPO_ROOT, "packages/core/test/recorded/trivy-fs-0.67.json");
 const RECORDED_076 = path.join(REPO_ROOT, "packages/core/test/recorded/trivy-fs-0.76.json");
+/** Real Trivy 0.76.2 output (2026-11-29, Linux x86_64) for the Helm chart of `makeChart`. */
+const RECORDED_HELM_076 = path.join(REPO_ROOT, "packages/core/test/recorded/trivy-helm-0.76.json");
+/** Real Trivy 0.76.2 output for an empty directory: no `Results` at all. */
+const RECORDED_EMPTY_076 = path.join(REPO_ROOT, "packages/core/test/recorded/trivy-empty-0.76.json");
 const FAKE_TOKEN = "code-audit-fake-token-value-0001";
 
 /** A project whose files match the paths in the recorded reports. */
@@ -451,7 +460,10 @@ describe("trivy report parsing", () => {
       const result = parseTrivyReport(document, { root });
       expect(result.findings).toEqual([]);
     }
-    expect(parseTrivyReport({}, { root }).warnings).toEqual([]);
+    // Trivy 0.76.2 on an empty directory: no `Results`, an empty tree.
+    expect(parseTrivyReport({ SchemaVersion: 2, ArtifactName: "empty", ArtifactType: "filesystem" }, { root }).warnings).toEqual([]);
+    // Without the report's own fields it is an unknown format (0.6.1 MEDIUM-3).
+    expect(parseTrivyReport({}, { root }).formatError).toMatch(/no Results and no SchemaVersion/);
     expect(parseTrivyReport({ Results: 5 }, { root }).warnings[0]).toContain("no Results array");
     const many = {
       Results: [
@@ -1202,4 +1214,617 @@ describe("Trivy licenses in the F10 license model", () => {
     // Trivy's own findings keep their behaviour.
     expect(result.findings.some((finding) => finding.provenance.engine === "trivy" || (finding.provenance.engines ?? []).includes("trivy"))).toBe(true);
   }, 60_000);
+});
+
+/** Real Trivy 0.76.2 output for the chart of `makeHelmCreateChart` (the templates of `helm create x`). */
+const RECORDED_HELM_CREATE_076 = path.join(REPO_ROOT, "packages/core/test/recorded/trivy-helm-create-0.76.json");
+
+/** The templates `helm create x` writes (Helm 3), as Trivy 0.76.2 scanned them for `trivy-helm-create-0.76.json`. */
+function makeHelmCreateChart(name: string): string {
+  const root = path.join(temp, name);
+  fs.cpSync(path.join(REPO_ROOT, "packages/core/test/recorded/helm-create-x"), root, { recursive: true });
+  return fs.realpathSync(root);
+}
+
+/** The Helm chart Trivy 0.76.2 scanned for `trivy-helm-0.76.json` (the chart directory is the root). */
+function makeChart(name: string): string {
+  const root = path.join(temp, name);
+  writeFile(root, "Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n");
+  writeFile(root, "values.yaml", "image: busybox:latest\n");
+  writeFile(
+    root,
+    "templates/pod.yaml",
+    [
+      "apiVersion: v1",
+      "kind: Pod",
+      "metadata:",
+      "  name: {{ .Release.Name }}-pod",
+      "spec:",
+      "  containers:",
+      "    - name: c",
+      "      image: {{ .Values.image }}",
+      "      securityContext:",
+      "        privileged: true",
+      "",
+    ].join("\n"),
+  );
+  return fs.realpathSync(root);
+}
+
+describe("0.6.1: Trivy against the real 0.76.2 binary", () => {
+  const pathFor = (fake: { dir: string }): string => [fake.dir, path.dirname(process.execPath)].join(path.delimiter);
+  const helmReport = (): { Results: Array<{ Misconfigurations: Array<Record<string, any>> }> } =>
+    JSON.parse(fs.readFileSync(RECORDED_HELM_076, "utf8"));
+
+  it("MEDIUM-1: places Helm results on the template line, not on the line of the rendered manifest", () => {
+    const root = makeChart("helm-parse");
+    const parsed = parseTrivyReport(helmReport(), { root, version: "Version: 0.76.2" });
+    expect(parsed.findings).toHaveLength(18);
+    const byRule = (id: string): Finding => parsed.findings.find((finding) => finding.ruleId === id) as Finding;
+    // Trivy said 8-11 (`- name: c` is line 8 of the rendered manifest, which
+    // starts with a `# Source:` line); the template has it on line 7.
+    expect(byRule("trivy:KSV-0017")).toMatchObject({ file: "templates/pod.yaml", startLine: 7, endLine: 10, confidence: "high", evidence: "- name: c" });
+    expect((byRule("trivy:KSV-0017").provenance as { unplaced?: boolean }).unplaced).toBeUndefined();
+    // Trivy said 4-5 with `metadata:` (line 3 of the template).
+    expect(byRule("trivy:KSV-0110")).toMatchObject({ startLine: 3, endLine: 4, evidence: "metadata:" });
+    // Trivy said 6-11 with `spec:` (line 5).
+    expect(byRule("trivy:KSV-0118")).toMatchObject({ startLine: 5, evidence: "spec:" });
+    const template = fs.readFileSync(path.join(root, "templates/pod.yaml"), "utf8").split("\n");
+    for (const finding of parsed.findings) {
+      // Never past the end of the 10-line template.
+      expect(finding.endLine, finding.ruleId).toBeLessThanOrEqual(10);
+      // The evidence is the template's own line, never rendered text.
+      expect(finding.evidence, finding.ruleId).toBe((template[finding.startLine - 1] as string).trim());
+      expect(finding.evidence).not.toContain("demo-pod");
+      expect(finding.evidence).not.toContain("busybox:latest");
+    }
+    expect(parsed.warnings).toEqual([]);
+  });
+
+  it("MEDIUM-1: a rendered line found only by its key is medium confidence; one not found at all goes to the start of its resource (here line 1), unplaced", () => {
+    const root = makeChart("helm-fallback");
+    const report = helmReport();
+    const misconfigurations = report.Results[0]?.Misconfigurations ?? [];
+    const ksv0110 = misconfigurations.find((entry) => entry.ID === "KSV-0110") as Record<string, any>;
+    // The first cause line now carries a rendered value: `name: demo-pod`
+    // is not in the template; `name: {{ .Release.Name }}-pod` has its key.
+    ksv0110.CauseMetadata.Code.Lines = ksv0110.CauseMetadata.Code.Lines.slice(1);
+    const ksv0017 = misconfigurations.find((entry) => entry.ID === "KSV-0017") as Record<string, any>;
+    for (const line of ksv0017.CauseMetadata.Code.Lines) line.Content = "      rendered: only-in-the-manifest";
+    const parsed = parseTrivyReport(report, { root });
+    const keyed = parsed.findings.find((finding) => finding.ruleId === "trivy:KSV-0110") as Finding;
+    expect(keyed).toMatchObject({ startLine: 4, confidence: "medium", evidence: "name: {{ .Release.Name }}-pod" });
+    expect(keyed.message).toContain("matches its text and structure");
+    // A guessed place never folds (review round 1, HIGH-1).
+    expect((keyed.provenance as { unplaced?: boolean; helmPlacement?: string })).toMatchObject({ unplaced: true, helmPlacement: "inferred" });
+    const lost = parsed.findings.find((finding) => finding.ruleId === "trivy:KSV-0017") as Finding;
+    expect(lost).toMatchObject({ startLine: 1, endLine: 1, confidence: "medium" });
+    expect((lost.provenance as { unplaced?: boolean }).unplaced).toBe(true);
+    expect(lost.evidence).not.toContain("rendered");
+    expect(lost.message).toContain("reported at the start of its resource");
+    expect(parsed.warnings.some((warning) => warning.includes("Helm result(s)") && warning.includes("1 at the start of their resource") && warning.includes("1 on the template line that matches"))).toBe(true);
+    // The placement on its own.
+    // No cause line: the start of the template's only resource.
+    expect(helmTemplatePlace([], ["a: 1"], { startLine: 5, endLine: 9 })).toEqual({ startLine: 1, endLine: 1, precision: "resource" });
+    expect(helmTemplatePlace([{ number: 3, content: "zz: 1" }], ["---", "---"], { startLine: 3, endLine: 3 })).toEqual({ startLine: 1, endLine: 1, precision: "none" });
+    expect(helmTemplatePlace([{ number: 9, content: "  b: 2" }], ["a: 1", "b: {{ x }}"], { startLine: 9, endLine: 30 })).toEqual({
+      startLine: 2,
+      endLine: 2,
+      precision: "inferred",
+    });
+  });
+
+  it("MEDIUM-1: clamps every reported range to the file (SARIF endLine past EOF)", () => {
+    const root = makeProject("clamp");
+    const parsed = parseTrivyReport(
+      {
+        SchemaVersion: 2,
+        ArtifactName: root,
+        Results: [
+          {
+            Target: "k8s/pod.yaml",
+            Class: "config",
+            Type: "kubernetes",
+            Misconfigurations: [
+              { ID: "KSV-0017", Status: "FAIL", Severity: "HIGH", CauseMetadata: { StartLine: 7, EndLine: 99 } },
+              { ID: "KSV-0014", Status: "FAIL", Severity: "HIGH", CauseMetadata: { StartLine: 50, EndLine: 60 } },
+            ],
+          },
+        ],
+      },
+      { root },
+    );
+    expect(parsed.findings.map((finding) => [finding.startLine, finding.endLine])).toEqual([
+      [7, 10],
+      [10, 10],
+    ]);
+  });
+
+  it("MEDIUM-1: a Helm result folds into the built-in hit of the template line, and SARIF stays inside the file", async () => {
+    const root = makeChart("helm-scan");
+    const fake = fakeTrivy("fake-helm-scan", RECORDED_HELM_076, { version: "0.76.2", licenseReport: RECORDED_EMPTY_076 });
+    const result = await scanProject({
+      root,
+      out: path.join(temp, "helm-scan-out"),
+      offline: true,
+      formats: ["json", "sarif"],
+      engines: ["builtin", "trivy"],
+      pathEnv: pathFor(fake),
+    });
+    const privileged = result.findings.find((finding) => finding.ruleId === "k8s-privileged-container");
+    expect(privileged?.startLine).toBe(10);
+    expect(privileged?.provenance.engines).toContain("trivy");
+    expect(result.findings.some((finding) => finding.ruleId === "trivy:KSV-0017")).toBe(false);
+    const sarif = JSON.parse(fs.readFileSync(path.join(result.runDir, "results.sarif"), "utf8")) as {
+      runs: Array<{ results: Array<{ locations: Array<{ physicalLocation: { region: { startLine: number; endLine?: number } } }> }> }>;
+    };
+    for (const entry of sarif.runs[0]?.results ?? []) {
+      for (const location of entry.locations) {
+        expect(location.physicalLocation.region.endLine ?? location.physicalLocation.region.startLine).toBeLessThanOrEqual(10);
+      }
+    }
+  }, 60_000);
+
+  it("MEDIUM-3: a report of the wrong shape fails the run; the real empty report of 0.76.2 does not", async () => {
+    const root = makeProject("shape");
+    const empty = await runTrivy({ root, toolPath: fakeTrivy("fake-empty-076", RECORDED_EMPTY_076).exe, version: "Version: 0.76.2" });
+    expect(empty).toMatchObject({ ok: true, findings: [], licenses: [], warnings: [], configFiles: 0 });
+    expect(empty.license.ok).toBe(true);
+
+    const array = path.join(temp, "wrong-shape-array.json");
+    fs.writeFileSync(array, "[1,2,3]\n");
+    const wrong = await runTrivy({ root, toolPath: fakeTrivy("fake-wrong-array", array).exe });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.license.ok).toBe(false);
+    expect(wrong.misconfig.error).toContain("unexpected shape");
+    expect(wrong.warnings).toEqual([
+      "trivy report had an unexpected shape; its misconfiguration results were not used",
+      "trivy report had an unexpected shape in the license scan; no license results were used",
+    ]);
+
+    const renamed = path.join(temp, "wrong-shape-renamed.json");
+    fs.writeFileSync(renamed, JSON.stringify({ Findings: [{ Target: "Dockerfile" }] }));
+    const drift = await runTrivy({ root, toolPath: fakeTrivy("fake-wrong-renamed", renamed).exe });
+    expect(drift.ok).toBe(false);
+    expect(drift.warnings[0]).toContain("no Results and no SchemaVersion or ArtifactName");
+
+    const scan = await scanProject({
+      root,
+      out: path.join(temp, "shape-out"),
+      offline: true,
+      formats: ["json"],
+      engines: ["builtin", "trivy"],
+      pathEnv: pathFor(fakeTrivy("fake-wrong-scan", array)),
+    });
+    const engine = scan.coverage.engines.find((entry) => entry.name === "trivy");
+    expect(engine?.status).toBe("failed");
+    expect(engine?.detail).toBe("misconfiguration scan: report not usable; license scan failed (report not usable)");
+    expect(scan.coverage.warnings.some((warning) => warning.includes("unexpected shape"))).toBe(true);
+  }, 60_000);
+
+  it("LOW-4: a remote-module result quotes the line of the audited file; an archive result quotes the message", () => {
+    const root = makeProject("evidence-local");
+    const parsed = parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_067, "utf8")), { root });
+    const module = parsed.findings.find((finding) => finding.ruleId === "trivy:AWS-0089") as Finding;
+    expect(module.evidence).toBe('module "bucket" {');
+    const archive = parsed.findings.find((finding) => finding.ruleId === "trivy:KSV-0012") as Finding;
+    expect(archive.evidence).toBe("Container 'web' of Deployment 'demo' should set 'securityContext.runAsNonRoot' to true");
+  });
+
+  it("LOW-5: every Trivy run gets a private TMPDIR (remote module cache) that is removed afterwards", async () => {
+    const root = makeProject("tmpdir");
+    const fake = fakeTrivy("fake-tmpdir", RECORDED_076);
+    await runTrivy({ root, toolPath: fake.exe, version: "Version: 0.76.2" });
+    const calls = fake.calls();
+    expect(calls).toHaveLength(2);
+    const dirs = calls.map((call) => call.env.TMPDIR as string);
+    expect(new Set(dirs).size).toBe(2);
+    for (const dir of dirs) {
+      expect(path.basename(path.dirname(dir))).toMatch(/^code-audit-trivy-/);
+      expect(fs.existsSync(dir)).toBe(false);
+    }
+  });
+
+  it("LOW-7: a hotspot just above Trivy's range is named as the related rule, never folded", () => {
+    const make = (ruleId: string, line: number, endLine: number, engine: string, kind: "finding" | "hotspot" = "finding"): Finding =>
+      createFinding({
+        ruleId,
+        title: "t",
+        category: "config",
+        severity: "medium",
+        confidence: "high",
+        cwe: "CWE-250",
+        file: "k8s/pod.yaml",
+        startLine: line,
+        endLine,
+        evidence: ruleId,
+        remediation: "r",
+        provenance: { engine },
+        kind,
+      });
+    const hotspot = make("k8s-capabilities-not-dropped", 6, 6, "builtin-rules", "hotspot");
+    const trivy = make("trivy:KSV-0003", 7, 10, "trivy");
+    const merged = mergeTrivyIntoBuiltin([], [hotspot], [trivy], { minConfidence: "medium" });
+    expect(merged.merged).toBe(0);
+    expect(merged.remaining[0]?.provenance.relatedRule).toBe("k8s-capabilities-not-dropped");
+    const far = mergeTrivyIntoBuiltin([], [make("k8s-capabilities-not-dropped", 2, 2, "builtin-rules", "hotspot")], [trivy], { minConfidence: "medium" });
+    expect(far.remaining[0]?.provenance.relatedRule).toBeUndefined();
+    // A counted finding just above is not folded either.
+    const counted = mergeTrivyIntoBuiltin([make("k8s-capabilities-not-dropped", 6, 6, "builtin-rules")], [], [trivy], { minConfidence: "medium" });
+    expect(counted.merged).toBe(0);
+  });
+
+  it("LOW-7: a run killed by a signal names the signal", async () => {
+    const dir = path.join(temp, "signal-bin");
+    fs.mkdirSync(dir, { recursive: true });
+    const exe = path.join(dir, "trivy");
+    fs.writeFileSync(exe, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'Version: 0.76.2'; exit 0; fi\nkill -SEGV $$\n");
+    fs.chmodSync(exe, 0o755);
+    const run = await runTool(exe, ["fs"]);
+    expect(run).toMatchObject({ exitCode: -1, signal: "SIGSEGV" });
+    const result = await runTrivy({ root: makeProject("signal"), toolPath: exe, version: "Version: 0.76.2" });
+    expect(result.warnings[0]).toBe("trivy was killed by signal SIGSEGV; its misconfiguration results were not used");
+  });
+
+  it("LOW-7: --trivy-terraform without the trivy engine says it has no effect", async () => {
+    const root = makeProject("tf-no-trivy");
+    const result = await scanProject({ root, out: path.join(temp, "tf-no-trivy-out"), formats: ["json"], engines: ["builtin"], trivyTerraform: true, http: { postJson: async () => ({ results: [] }), getJson: async () => ({}) } });
+    expect(result.coverage.warnings).toContain("--trivy-terraform has no effect: the trivy engine is not selected");
+  });
+});
+
+describe("0.6.1 review round 1", () => {
+  it("HIGH-1: a templated container whose rendered text equals another resource's literal line is not lost as a duplicate", () => {
+    // Review probe4: a Deployment with a templated container and a Job with
+    // the same container written out; Trivy reports KSV-0017 for both.
+    const root = path.join(temp, "helm-two-resources");
+    writeFile(
+      root,
+      "templates/app.yaml",
+      [
+        "apiVersion: apps/v1",
+        "kind: Deployment",
+        "metadata:",
+        "  name: web",
+        "spec:",
+        "  template:",
+        "    spec:",
+        "      containers:",
+        "        - name: {{ .Values.name }}",
+        "          image: {{ .Values.image }}",
+        "          securityContext:",
+        "            privileged: {{ .Values.privileged }}",
+        "---",
+        "apiVersion: batch/v1",
+        "kind: Job",
+        "metadata:",
+        "  name: migrate",
+        "spec:",
+        "  template:",
+        "    spec:",
+        "      containers:",
+        "        - name: web",
+        "          image: busybox:1.36",
+        "          securityContext:",
+        "            privileged: true",
+        "",
+      ].join("\n"),
+    );
+    const lines = (start: number, contents: string[]) => contents.map((Content, index) => ({ Number: start + index, Content, IsCause: true }));
+    const result = (start: number, contents: string[], message: string, resource?: string) => ({
+      ID: "KSV-0017",
+      Title: "Privileged",
+      Severity: "HIGH",
+      Status: "FAIL",
+      Message: message,
+      CauseMetadata: { ...(resource ? { Resource: resource } : {}), Provider: "Kubernetes", Service: "general", StartLine: start, EndLine: start + 3, Code: { Lines: lines(start, contents) } },
+    });
+    const container = (image: string) => ["        - name: web", `          image: ${image}`, "          securityContext:", "            privileged: true"];
+    for (const named of [true, false]) {
+      const document = {
+        SchemaVersion: 2,
+        ArtifactName: "chart",
+        Results: [
+          {
+            Target: "templates/app.yaml",
+            Class: "config",
+            Type: "helm",
+            Misconfigurations: [
+              result(10, container("nginx:1.27"), "Container 'web' of Deployment 'web' should set 'securityContext.privileged' to false", named ? "Deployment/web" : undefined),
+              result(25, container("busybox:1.36"), "Container 'web' of Job 'migrate' should set 'securityContext.privileged' to false", named ? "Job/migrate" : undefined),
+            ],
+          },
+        ],
+      };
+      const parsed = parseTrivyReport(document, { root: fs.realpathSync(root) });
+      // Both results are kept, whatever the resource information.
+      expect(parsed.findings, String(named)).toHaveLength(2);
+      expect(parsed.dropped.duplicate).toBeUndefined();
+      const job = parsed.findings.find((finding) => finding.message.includes("Job")) as Finding;
+      const deployment = parsed.findings.find((finding) => finding.message.includes("Deployment")) as Finding;
+      expect(job).toMatchObject({ startLine: 22, confidence: "high" });
+      // The Deployment's own container (line 9), never the Job's literal line.
+      expect(deployment).toMatchObject({ startLine: 9, endLine: 12, confidence: "medium", evidence: "- name: {{ .Values.name }}" });
+      expect((deployment.provenance as { unplaced?: boolean }).unplaced).toBe(true);
+    }
+  });
+
+  it("MEDIUM-1: on the `helm create` chart container results land on the container, not on `ports: - name: http`", () => {
+    const root = makeHelmCreateChart("helm-create");
+    const parsed = parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_HELM_CREATE_076, "utf8")), { root, version: "Version: 0.76.2" });
+    const template = fs.readFileSync(path.join(root, "templates/deployment.yaml"), "utf8").split("\n");
+    // The true places, by hand: the container item, the Deployment's
+    // `metadata:` and the pod `spec:`.
+    const containerLine = template.indexOf("        - name: {{ .Chart.Name }}") + 1;
+    const portLine = template.indexOf("            - name: http") + 1;
+    expect(containerLine).toBe(34);
+    const helm = parsed.findings.filter((finding) => finding.file === "templates/deployment.yaml" && finding.ruleId !== "trivy:KSV-0117");
+    expect(helm).toHaveLength(17);
+    const containerResults = helm.filter((finding) => finding.evidence.startsWith("- name:"));
+    expect(containerResults).toHaveLength(15);
+    for (const finding of containerResults) {
+      expect(finding.startLine, finding.ruleId).toBe(containerLine);
+      expect(finding.startLine).not.toBe(portLine);
+      expect(finding.confidence).toBe("medium");
+    }
+    expect(parsed.findings.find((finding) => finding.ruleId === "trivy:KSV-0110")).toMatchObject({ startLine: 3, confidence: "high" });
+    expect(helm.filter((finding) => finding.ruleId === "trivy:KSV-0118").map((finding) => finding.startLine).sort((a, b) => a - b)).toEqual([25, containerLine]);
+    for (const finding of helm) expect(finding.endLine).toBeLessThanOrEqual(template.length - 1);
+  });
+
+  it("LOW-1: drift inside Results (wrong-typed entries, renamed inner keys, another SchemaVersion) is a warning", () => {
+    const root = makeProject("inner-shape");
+    const renamed = parseTrivyReport(
+      { SchemaVersion: 3, ArtifactName: "x", Results: [{ Target: "Dockerfile", Class: "config", Checks: [{ ID: "DS-0002" }] }] },
+      { root },
+    );
+    expect(renamed.formatError).toBeUndefined();
+    expect(renamed.warnings.some((warning) => warning.includes("SchemaVersion 3"))).toBe(true);
+    expect(renamed.warnings.some((warning) => warning.includes("1 trivy result entry had an unknown shape"))).toBe(true);
+    const numbers = parseTrivyReport({ SchemaVersion: 2, ArtifactName: "x", Results: [1, 2, 3] }, { root });
+    expect(numbers.formatError).toBe("trivy report had no result objects in its Results array");
+    const mixed = parseTrivyReport({ SchemaVersion: 2, ArtifactName: "x", Results: [7, { Target: "Dockerfile", Class: "config", MisconfSummary: { Successes: 1, Failures: 0 } }] }, { root });
+    expect(mixed.formatError).toBeUndefined();
+    expect(mixed.warnings).toEqual([
+      "1 trivy result entry had an unknown shape (not an object, no Class or Target, or no Misconfigurations / MisconfSummary / Licenses); what they held was not used",
+    ]);
+    // The real reports of 0.76.2 have none of this.
+    expect(parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_HELM_076, "utf8")), { root }).warnings.filter((warning) => warning.includes("shape"))).toEqual([]);
+  });
+
+  it("LOW-2: the template is indexed once; many results on a large template stay fast", () => {
+    const lines = Array.from({ length: 200_000 }, (_, index) => `  image: {{ .Values.v${index} }}`);
+    const index = indexHelmTemplate(lines);
+    const causes = Array.from({ length: 80 }, (_, offset) => ({ number: 100_000 + offset, content: "  image: x" }));
+    const started = Date.now();
+    for (let run = 0; run < 500; run += 1) helmTemplatePlace(causes, index, { startLine: 1, endLine: 80 });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+});
+
+/** Real Trivy 0.76.2 output (k29) for `makeTwoDocumentChart`: a templated `kind:` and a literal Deployment in one file. */
+const RECORDED_HELM_TWO_DOCS_076 = path.join(REPO_ROOT, "packages/core/test/recorded/trivy-helm-two-docs-0.76.json");
+
+function makeTwoDocumentChart(name: string): string {
+  const root = path.join(temp, name);
+  writeFile(root, "Chart.yaml", "apiVersion: v2\nname: c\nversion: 0.1.0\n");
+  writeFile(root, "values.yaml", "kind: Deployment\n");
+  const document = (kind: string, resource: string): string[] => [
+    "apiVersion: apps/v1",
+    `kind: ${kind}`,
+    "metadata:",
+    `  name: ${resource}`,
+    "spec:",
+    "  selector:",
+    `    matchLabels: {app: ${resource}}`,
+    "  template:",
+    "    metadata:",
+    `      labels: {app: ${resource}}`,
+    "    spec:",
+    "      containers:",
+    "        - name: api",
+    "          image: nginx:1.27",
+    "          securityContext:",
+    "            privileged: true",
+  ];
+  writeFile(root, "templates/app.yaml", [...document("{{ .Values.kind }}", "api"), "---", ...document("Deployment", "worker"), ""].join("\n"));
+  return fs.realpathSync(root);
+}
+
+describe("0.6.1 review round 2", () => {
+  const pathFor = (fake: { dir: string }): string => [fake.dir, path.dirname(process.execPath)].join(path.delimiter);
+  const apiOf = (finding: Finding): boolean => /(?:Deployment|deployment) ['"]?api['"]?|deployment api /.test(finding.message);
+
+  it("MEDIUM-R2-1 (probe9): a templated kind never lends its results another document's exact match", () => {
+    const root = makeTwoDocumentChart("two-docs-parse");
+    const parsed = parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_HELM_TWO_DOCS_076, "utf8")), { root });
+    expect(parsed.findings).toHaveLength(32);
+    for (const finding of parsed.findings) {
+      const provenance = finding.provenance as { helmPlacement?: string; unplaced?: boolean };
+      if (finding.startLine > 17) {
+        // Only `worker` (the literal document, lines 18-33) is exact.
+        expect(apiOf(finding), `${finding.ruleId} ${finding.message}`).toBe(false);
+      }
+      if (apiOf(finding)) {
+        expect(finding.startLine, finding.ruleId).toBeLessThanOrEqual(16);
+        expect(finding.confidence).toBe("medium");
+        expect(provenance.unplaced).toBe(true);
+      }
+    }
+    const privileged = parsed.findings.filter((finding) => finding.ruleId === "trivy:KSV-0017");
+    expect(privileged.map((finding) => [finding.startLine, finding.confidence]).sort()).toEqual([
+      [13, "medium"],
+      [30, "high"],
+    ]);
+    // Results of two resources never share a fingerprint.
+    expect(new Set(parsed.findings.map((finding) => finding.fingerprint)).size).toBe(32);
+  });
+
+  it("MEDIUM-R2-1 (probe10): at scan level each resource keeps its own results; only the literal one folds", async () => {
+    const root = makeTwoDocumentChart("two-docs-scan");
+    const fake = fakeTrivy("fake-two-docs", RECORDED_HELM_TWO_DOCS_076, { version: "0.76.2", licenseReport: RECORDED_EMPTY_076 });
+    const result = await scanProject({ root, out: path.join(temp, "two-docs-out"), offline: true, formats: ["json"], engines: ["builtin", "trivy"], pathEnv: pathFor(fake) });
+    // KSV-0011 has no built-in partner: both resources' results are findings.
+    const limits = result.findings.filter((finding) => finding.ruleId === "trivy:KSV-0011");
+    expect(limits.map((finding) => finding.startLine).sort((a, b) => a - b)).toEqual([13, 30]);
+    expect(limits.find((finding) => finding.startLine === 30)?.message).toContain("'worker'");
+    // KSV-0017: worker's folds into the built-in hit of its own document;
+    // api's (inferred) stays a finding of its own and never folds.
+    const builtin = result.findings.filter((finding) => finding.ruleId === "k8s-privileged-container");
+    expect(builtin.find((finding) => finding.startLine === 33)?.provenance.engines).toContain("trivy");
+    expect(builtin.find((finding) => finding.startLine === 16)?.provenance.engines ?? []).not.toContain("trivy");
+    const api = result.findings.filter((finding) => finding.ruleId === "trivy:KSV-0017");
+    expect(api.map((finding) => [finding.startLine, finding.confidence])).toEqual([[13, "medium"]]);
+    // Every result of the report is still there: 32 minus the folded ones.
+    const trivyOwn = result.findings.filter((finding) => finding.provenance.engine === "trivy").length;
+    const folded = result.findings.filter((finding) => finding.provenance.engine !== "trivy" && (finding.provenance.engines ?? []).includes("trivy"))
+      .reduce((sum, finding) => sum + ((finding.provenance as { rules?: string[] }).rules ?? []).filter((rule) => rule.startsWith("trivy:")).length, 0);
+    expect(trivyOwn + folded).toBe(32);
+  }, 60_000);
+
+  it("LOW-R2-1: resource hints in every message form of 0.76.2", () => {
+    const identity = (message: string) => helmResourceIdentity(helmResourceHints(undefined, message));
+    expect(identity("Container 'api' of 'deployment' 'api' in 'default' namespace should set securityContext.runAsNonRoot")).toBe("deployment/default/api");
+    expect(identity('container "api" of deployment "worker" in "default" namespace should specify a seccomp profile')).toBe("deployment/default/worker");
+    expect(identity("Container 'c' of Pod 'demo-pod' should set 'securityContext.privileged' to false")).toBe("pod//demo-pod");
+    expect(identity("deployment api in default namespace should set metadata.namespace")).toBe("deployment/default/api");
+    expect(identity("container should drop all")).toBeUndefined();
+    expect(helmResourceIdentity(helmResourceHints("Deployment/prod/api", ""))).toBe("deployment/prod/api");
+  });
+});
+
+describe("0.6.1 review round 3", () => {
+  const pathFor = (fake: { dir: string }): string => [fake.dir, path.dirname(process.execPath)].join(path.delimiter);
+  const pod = [
+    "apiVersion: v1",
+    "kind: Pod",
+    "metadata:",
+    "  name: {{ .Release.Name }}-pod",
+    "spec:",
+    "  containers:",
+    "    - name: c",
+    "      image: {{ .Values.image }}",
+    "      securityContext:",
+    "        privileged: true",
+  ];
+  const variants: Record<string, { lines: string[]; offset: number }> = {
+    plain: { lines: pod, offset: 0 },
+    ifHeader: { lines: ["{{- if .Values.enabled }}", "---", ...pod, "{{- end }}"], offset: 2 },
+    commentHeader: { lines: ["# Copyright Example", "---", ...pod], offset: 2 },
+  };
+
+  it("MEDIUM-R3-1 (probe11): a `{{- if }}` or comment header before `---` is not a document; results stay exact", () => {
+    for (const [name, { lines, offset }] of Object.entries(variants)) {
+      const root = path.join(temp, `r3-header-${name}`);
+      writeFile(root, "templates/pod.yaml", `${lines.join("\n")}\n`);
+      const parsed = parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_HELM_076, "utf8")), { root: fs.realpathSync(root) });
+      expect(parsed.findings, name).toHaveLength(18);
+      for (const finding of parsed.findings) expect((finding.provenance as { helmPlacement?: string }).helmPlacement, `${name} ${finding.ruleId}`).toBe("exact");
+      expect(parsed.findings.find((finding) => finding.ruleId === "trivy:KSV-0017")).toMatchObject({ startLine: 7 + offset, endLine: 10 + offset, confidence: "high" });
+    }
+  });
+
+  it("MEDIUM-R3-1 (probe12): at scan level KSV-0017 folds into the built-in hit with or without the header; 18 findings", async () => {
+    for (const name of ["plain", "ifHeader"]) {
+      const { lines, offset } = variants[name] as { lines: string[]; offset: number };
+      const root = path.join(temp, `r3-scan-${name}`);
+      writeFile(root, "Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n");
+      writeFile(root, "values.yaml", "enabled: true\nimage: busybox:latest\n");
+      writeFile(root, "templates/pod.yaml", `${lines.join("\n")}\n`);
+      const fake = fakeTrivy(`fake-r3-${name}`, RECORDED_HELM_076, { version: "0.76.2", licenseReport: RECORDED_EMPTY_076 });
+      const result = await scanProject({ root: fs.realpathSync(root), out: path.join(temp, `r3-out-${name}`), offline: true, formats: ["json"], engines: ["builtin", "trivy"], pathEnv: pathFor(fake) });
+      const privileged = result.findings.filter((finding) => finding.ruleId === "k8s-privileged-container" || finding.ruleId === "trivy:KSV-0017");
+      expect(privileged, name).toHaveLength(1);
+      expect(privileged[0]).toMatchObject({ ruleId: "k8s-privileged-container", startLine: 10 + offset });
+      expect((privileged[0]?.provenance as { rules?: string[] }).rules).toContain("trivy:KSV-0017");
+      expect(result.findings, name).toHaveLength(18);
+    }
+  }, 60_000);
+
+  it("LOW-R3-1 (probe14): the only document of a file confirms only a resource it can hold", () => {
+    const root = path.join(temp, "r3-helper-resource");
+    writeFile(
+      root,
+      "templates/app.yaml",
+      `${["apiVersion: apps/v1", "kind: Deployment", "metadata:", "  name: web", "spec:", "  template:", "    spec:", "      containers:", "        - name: web", "          image: nginx:1.27", '{{ include "common.serviceaccount" . }}'].join("\n")}\n`,
+    );
+    const result = (message: string, lines: string[]) => ({
+      ID: "KSV-0110",
+      Title: "t",
+      Severity: "LOW",
+      Status: "FAIL",
+      Message: message,
+      CauseMetadata: { StartLine: 4, EndLine: 5, Code: { Lines: lines.map((Content, index) => ({ Number: 4 + index, Content, IsCause: true })) } },
+    });
+    const parsed = parseTrivyReport(
+      {
+        SchemaVersion: 2,
+        ArtifactName: "c",
+        Results: [
+          {
+            Target: "templates/app.yaml",
+            Class: "config",
+            Type: "helm",
+            MisconfSummary: {},
+            Misconfigurations: [
+              result("deployment web in default namespace should set metadata.namespace to a non-default namespace", ["metadata:", "  name: web"]),
+              result("serviceaccount web-sa in default namespace should set metadata.namespace to a non-default namespace", ["metadata:", "  name: web-sa"]),
+            ],
+          },
+        ],
+      },
+      { root: fs.realpathSync(root) },
+    );
+    expect(parsed.findings).toHaveLength(2);
+    const deployment = parsed.findings.find((finding) => finding.message.startsWith("deployment")) as Finding;
+    const account = parsed.findings.find((finding) => finding.message.startsWith("serviceaccount")) as Finding;
+    expect(deployment).toMatchObject({ startLine: 3, confidence: "high" });
+    expect(account).toMatchObject({ confidence: "medium" });
+    expect((account.provenance as { unplaced?: boolean; helmPlacement?: string })).toMatchObject({ unplaced: true });
+    expect((account.provenance as { helmPlacement?: string }).helmPlacement).not.toBe("exact");
+  });
+});
+
+describe("0.6.1 review round 4", () => {
+  it("LOW-R4-1 (probe16): a trailing YAML comment is not part of a literal name or kind; a quoted # is", () => {
+    for (const [nameLine, kindLine] of [
+      ["  name: demo-pod", "kind: Pod"],
+      ["  name: demo-pod # the demo", "kind: Pod   # a pod"],
+      ['  name: "demo-pod"  # quoted', "kind: 'Pod' # quoted"],
+    ] as const) {
+      const root = path.join(temp, `r4-name-${nameLine.length}-${kindLine.length}`);
+      writeFile(root, "templates/pod.yaml", `${["apiVersion: v1", kindLine, "metadata:", nameLine, "spec:", "  containers:", "    - name: c", "      image: {{ .Values.image }}", "      securityContext:", "        privileged: true"].join("\n")}\n`);
+      const parsed = parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_HELM_076, "utf8")), { root: fs.realpathSync(root) });
+      expect(parsed.findings, nameLine).toHaveLength(18);
+      for (const finding of parsed.findings) expect((finding.provenance as { helmPlacement?: string }).helmPlacement, `${nameLine} ${finding.ruleId}`).toBe("exact");
+    }
+    const index = indexHelmTemplate(["kind: Deployment # x", "metadata:", '  name: "a # b"', "---", "kind: Pod", "metadata:", "  name: c   # d"]);
+    expect(index.documents.map((document) => [document.kind, document.name])).toEqual([
+      ["Deployment", "a # b"],
+      ["Pod", "c"],
+    ]);
+  });
+
+  it("LOW-R4-2 (probe15 bitnamiHeader): a multi-line `{{- /* ... */}}` header before `---` is not a document", () => {
+    const root = makeTwoDocumentChart("r4-bitnami");
+    const template = fs.readFileSync(path.join(root, "templates/app.yaml"), "utf8").replace("kind: {{ .Values.kind }}", "kind: Deployment");
+    const header = ["{{- /*", "Copyright Example, Inc.", "SPDX-License-Identifier: APACHE-2.0", "*/}}", "---", ""].join("\n");
+    fs.writeFileSync(path.join(root, "templates/app.yaml"), header + template);
+    const index = indexHelmTemplate(fs.readFileSync(path.join(root, "templates/app.yaml"), "utf8").split("\n"));
+    expect(index.documents.map((document) => document.name)).toEqual(["api", "worker"]);
+    const parsed = parseTrivyReport(JSON.parse(fs.readFileSync(RECORDED_HELM_TWO_DOCS_076, "utf8")), { root });
+    expect(parsed.findings).toHaveLength(32);
+    const counts: Record<string, number> = {};
+    for (const finding of parsed.findings) {
+      const placement = (finding.provenance as { helmPlacement?: string }).helmPlacement as string;
+      counts[placement] = (counts[placement] ?? 0) + 1;
+    }
+    // KSV-0030 and KSV-0106 name no resource: line 1; everything else exact.
+    expect(counts).toEqual({ exact: 30, none: 2 });
+    const privileged = parsed.findings.filter((finding) => finding.ruleId === "trivy:KSV-0017").map((finding) => [finding.startLine, finding.confidence]);
+    expect(privileged.sort()).toEqual([
+      [18, "high"],
+      [35, "high"],
+    ]);
+  });
 });

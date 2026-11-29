@@ -7,6 +7,79 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-29
+
+Engine fixes found by running the real Trivy 0.76.2 and TruffleHog 3.100.1
+binaries (Linux x86_64) for the first time; until now both were tested with
+recorded output only.
+
+### Fixed
+
+- **Trivy: Helm results on the template line.** Trivy reports a chart's
+  results on lines of the manifest it rendered, so every Helm result pointed
+  one or more lines off (15 of 15 in kubernetes-goat), quoted rendered values
+  as evidence and could end past the end of the file (also in SARIF). Each
+  result is now looked up in the `---` documents that may hold its resource
+  and placed where the cause block matches the template's text and
+  structure. Only an exact match in a document confirmed as the resource's
+  keeps confidence `high` and can fold into a built-in hit (a document with
+  a templated `kind:` or name confirms nothing); any inferred place is
+  `medium` and is never folded or dropped as a duplicate. The resource is
+  part of a Helm result's fingerprint, so results of two resources are never
+  merged by the scan either: no result is lost. The evidence is the
+  template's own line. Every Trivy range is clamped to the file.
+  **Trivy Helm results get new fingerprints** (template evidence and the
+  resource identity): baselines, `--new-only`, ignore entries and verdicts
+  recorded for them with 0.6.0 show them as new; re-accept them once.
+  Fingerprints of other Trivy results are unchanged.
+- **TruffleHog failures are warnings.** A TruffleHog that exits non-zero,
+  crashes or times out now gives a warning on stderr and in `run.json`
+  (`trufflehog exited with code 1; its results were not used`), like every
+  other engine; before, only the engine row said `failed`.
+- **A Trivy report of an unknown shape fails the run.** A report that is not
+  an object, has a `Results` that is not an array or holds no object, or has
+  no `Results` and does not look like a Trivy report (no `SchemaVersion` /
+  `ArtifactName`) makes that run `failed` with a warning, instead of `ok`
+  with 0 results. Entries of an unknown shape inside `Results`, and a
+  `SchemaVersion` other than 2, are warned about. The empty report Trivy
+  writes for a clean directory is still a success.
+- Unverified TruffleHog results that are package hashes in generated
+  lockfiles go to low confidence (`generated-lockfile`): only values of the
+  known hash fields (`integrity`, `checksum`, `shasum`, `hash`, a `resolved`
+  URL's `#<sha>`, Pipfile.lock `hashes`, go.sum `h1:`), never a line with
+  credentials in a URL. Other results there, and verified ones, are
+  unchanged.
+- TruffleHog results inside archives and binaries are reported on line 1
+  with a note, instead of on a line number of the decompressed member. Their
+  confidence is unchanged, so they still count.
+- One TruffleHog finding, not two, for one connection string that two
+  detectors report on one line (JDBC and Postgres: same password).
+- A Trivy result of a remote Terraform module quotes the line of the audited
+  file where the module is used, not the module's code; a result in a chart
+  archive quotes the message.
+- Trivy runs get a private `TMPDIR`: with `--trivy-terraform`, downloaded
+  modules are no longer kept in the shared `/tmp/.aqua/cache`.
+- `unverified` (checked by TruffleHog, not confirmed live) is kept when a
+  TruffleHog result merges into a finding of a related value; `verified`
+  still only merges into the identical value.
+- Engine details show the version number (`version 3.100.1`, not `version
+  trufflehog 3.100.1`; also OSV-Scanner). A tool killed by a signal is
+  reported as `was killed by signal SIGSEGV`, not `exited with code -1`.
+- A built-in hotspot just above a Trivy range (on the `containers:` line, a
+  resource's opening line) is named as its `relatedRule`.
+- `--trivy-terraform` without the trivy engine warns that it has no effect.
+- OSV-Scanner with `--offline` and no local vulnerability database (exit
+  127) gets a warning that says so and how to download one.
+
+### Documentation
+
+- README: the `--engines` row lists `trivy` and `trufflehog`; the Trivy and
+  TruffleHog rows name the versions tested.
+- docs/engines.md: a TruffleHog section (command line, what it scans, merge
+  rules, verification labels); Trivy: Helm placement, the report shape
+  check, the private `TMPDIR` and module cache, and that `--offline-scan`
+  does not stop module downloads.
+
 ## [0.6.0] - 2026-11-29
 
 Supply-chain release: SBOM export and a license policy, VEX, a
@@ -668,7 +741,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.1
 [0.6.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.0
 [0.5.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.5.0
 [0.4.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.4.0

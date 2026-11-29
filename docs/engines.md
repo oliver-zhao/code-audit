@@ -15,12 +15,15 @@ is interrupted.
 | OSV-Scanner | `osv-scanner` | Dependency advisories from lockfiles | No |
 | Gitleaks | `gitleaks` | Secret detection; `--history` | No |
 | Trivy | `trivy` | IaC misconfigurations; package licenses (for the license model) | No |
+| TruffleHog | `trufflehog` | Secret detection (more detectors); `--verify-secrets`; `--history` | No |
 
 By default (`--profile standard`, no `--engines`) every installed engine
 runs. A missing engine is recorded as `missing` in `coverage.json` with a
 warning (`external tool not found: trivy (skipped)`); a failing or slow one
-as `failed` / `timeout` with a warning. Neither fails the scan or affects the
-other engines. Results of several engines that report the same problem are
+as `failed` / `timeout` with a warning (`trufflehog exited with code 1; its
+results were not used`, `trivy was killed by signal SIGSEGV; ...`; a tool's
+own output is never quoted when it can hold secrets). Neither fails the scan
+or affects the other engines. Results of several engines that report the same problem are
 merged: two findings in the same file, with overlapping lines and the same
 CWE, from different engines, become one finding that lists every engine in
 `provenance.engines` (dependency findings: same package, version and
@@ -58,6 +61,19 @@ cost the other one its results. Trivy before 0.53 keeps its scan cache in a
 single database file that two processes cannot open at once: there the
 license run gets a private `--cache-dir`.
 
+A report is used only when it has a known shape: an object with a `Results`
+array, or, for a tree without config files or packages, an object without
+`Results` but with Trivy's `SchemaVersion` and `ArtifactName` (what Trivy
+0.76.2 writes for an empty directory). Anything else at the top level (a
+JSON array, a renamed `Results`, a `Results` with no object in it) makes that
+run `failed` with a warning (`trivy report had an unexpected shape; ...`),
+never an empty success: a format change of a new Trivy release must not read
+as "no misconfigurations". Inside `Results`, entries that are not objects,
+have no `Class` or `Target`, or have none of `Misconfigurations` /
+`MisconfSummary` (config) or `Licenses` (license) are counted in a warning,
+and a `SchemaVersion` other than 2 is warned about; the rest of the report
+is used.
+
 ### Command line
 
 ```
@@ -88,6 +104,14 @@ trivy fs --scanners misconfig|license --format json --output <private file>
 | `--config`, `--ignorefile` (empty files) | The repository's `trivy.yaml` and `.trivyignore` are not read; Trivy also runs in a private working directory | `--untrusted` |
 | `--disable-telemetry`, `--skip-version-check` | No usage data, no update check | Trivy 0.63 and later (the flags do not exist before) |
 
+Each run also gets a private `TMPDIR` inside its `code-audit-trivy-*`
+directory. Trivy keeps the remote Terraform modules it downloads
+(`--trivy-terraform`) in `$TMPDIR/.aqua/cache`; with the private `TMPDIR`
+they are fetched again for every scan and removed with the run, instead of
+being shared through `/tmp/.aqua/cache` with other scans and other users of
+the machine. Trivy's own cache (`~/.cache/trivy`: the checks bundle) is not
+affected.
+
 Release differences:
 
 - `--skip-check-update` exists since Trivy 0.51; before that it was
@@ -108,6 +132,12 @@ Release differences:
 Online and without `--untrusted`, Trivy may update its checks bundle (from
 `mirror.gcr.io` by default, or the repository named in `trivy.yaml`), as it
 does when run by hand.
+
+`--offline-scan` does not stop Trivy's Terraform scanner from downloading
+remote modules (checked with Trivy 0.76.2: a raw `trivy fs --offline-scan`
+over a registry module still runs `git ls-remote` and connects to
+`registry.terraform.io`). Leaving `terraform` out of `--misconfig-scanners`
+is what keeps the default scan from fetching them.
 
 Flags verified against the Trivy CLI reference of `trivy filesystem`
 (`docs/docs/references/configuration/cli/trivy_filesystem.md` in the Trivy
@@ -147,10 +177,10 @@ in a `trivy.yaml`, passes are dropped.
 |---|---|
 | `ruleId` | `trivy:<ID>`, the ID in one stable form: `KSV017`, `AVD-KSV-0017` and `KSV-0017` (the form of current releases) are all `trivy:KSV-0017`; `DS002` is `trivy:DS-0002`, `AVD-AWS-0086` is `trivy:AWS-0086`. `provenance.rule` keeps the ID as reported |
 | `severity` | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`; anything else is `low` |
-| `confidence` | `high`; `medium` when the result is placed on another file (below) |
-| `file`, lines | `Target`, `CauseMetadata.StartLine` / `EndLine` (checked like every external line number). A check about the file as a whole (Trivy gives no line, for example "no USER instruction") is reported on line 1 and marked `provenance.unplaced: true` |
+| `confidence` | `high`; `medium` when the result is placed on another file (below) or a Helm result's place was inferred |
+| `file`, lines | `Target`, `CauseMetadata.StartLine` / `EndLine` (checked like every external line number, and clamped to the length of the file). A check about the file as a whole (Trivy gives no line, for example "no USER instruction") is reported on line 1 and marked `provenance.unplaced: true`. Helm: see below |
 | `cwe` | `CWE-16` (Configuration), always |
-| `evidence` | The first cause line of `CauseMetadata.Code`, else the message; redacted like other external evidence |
+| `evidence` | The first cause line of `CauseMetadata.Code`, else the message; for a Helm result the template's own line; for a remote module the line where the module is used; for a file in an archive the message. Redacted like other external evidence |
 | `message`, `remediation` | `Message` (else `Description`), `Resolution`; one line, capped, redacted |
 | `references` | `PrimaryURL` only when it is `https://` on `avd.aquasec.com` or `github.com`, plus the CWE |
 
@@ -159,6 +189,57 @@ with a warning. A result in a packaged chart (`chart.tgz:templates/pod.yaml`)
 is reported on the archive, line 1. A result in a remote Terraform module is
 reported where the audited tree uses the module (`CauseMetadata.Occurrences`)
 when Trivy says so, else dropped with a warning; both are `unplaced`.
+**Helm charts.** Trivy renders a chart and reports the lines of the
+rendered manifest, not of the template: values are substituted, a
+`# Source:` line comes first, `{{ if }}` blocks disappear, so the numbers
+drift (Trivy 0.76.2 reported `- name: c` of line 7 of a template as line 8)
+and the quoted code holds rendered values (from `values.yaml`) that are not
+in the template. For a result of a Helm target the first cause line Trivy
+quoted is looked up in the template (indexed once per file):
+
+1. Only the `---` documents that may hold the rendered resource are
+   searched: those whose `kind:` is the resource's or cannot be read
+   (templated), and whose `metadata.name` is the resource's or cannot be
+   read. The resource is `CauseMetadata.Resource`, else the Kubernetes kind
+   and name the message gives, in any of Trivy's forms (`Container 'x' of
+   Deployment 'x'`, `of 'deployment' 'x' in 'default' namespace`,
+   `container "x" of deployment "x"`, `deployment x in default namespace`).
+   When it cannot be told, every document is searched. The document is
+   **confirmed** only when the file has one document, or exactly one
+   document may hold the resource and its literal `kind:` is the
+   resource's; a document with a templated kind or name never confirms a
+   match for a resource it cannot be shown to hold.
+2. Candidates are template lines with the first cause line's text (without
+   a `{{ }}` expression) or its YAML key (`- name:`, `image:`).
+3. Each candidate is scored by how much of the rest of the cause block
+   follows it in order, at the same relative indentation (the same text
+   counts more than the same key). The reported number only breaks ties:
+   the rendered manifest is longer than the template (`include ... |
+   nindent` expands), so it is not a reliable guide.
+
+Outcomes:
+
+- `exact`: the first cause line's text, one best candidate, in the
+  confirmed document of the rendered resource. Confidence `high`; folds
+  like any other result.
+- `inferred`: any other best candidate. Confidence `medium`, `unplaced`.
+- `resource`: candidates that cannot be told apart, or none, in a known
+  document: the document's first line, confidence `medium`, `unplaced`.
+- `none`: line 1, confidence `medium`, `unplaced`.
+
+A result that is not `exact` never folds into a built-in hit and is never
+dropped as a duplicate: two resources can land on one guessed line, and an
+imprecise (marked) place is better than a lost result. Exact results of two
+resources are not duplicates either. The resource (`kind/namespace/name`,
+in `provenance.helmResource`) is part of a Helm result's fingerprint, so the
+scan's fingerprint dedupe never merges results of two resources that land on
+one line with the same evidence; results Trivy names no resource for get an
+occurrence number in the fingerprint instead. The end line is the last cause line
+matched, else the start plus the reported length, kept inside the document
+and the file. The evidence is always the template's own line, and
+`provenance.helmPlacement` names the outcome. A scan with guessed places
+warns with the count of each outcome.
+
 Duplicate results are reported once. At most 20,000 misconfigurations and
 50,000 license records are read from a report of at most 64 MiB; each entry
 is parsed on its own, so a malformed one is dropped without affecting the
@@ -218,7 +299,11 @@ a hit below `--min-confidence`, for example in a test path), it stays a full
 finding so that a hotspot or a down-weighted hit cannot take it out of the
 headline and `--fail-on`; the partner's rule id is recorded in
 `provenance.relatedRule`, and the result takes the partner's CWE when the
-partner is a finding (CWE-16 otherwise). Pairs that only partly match are not mapped: KSV-0030 (seccomp
+partner is a finding (CWE-16 otherwise). For `relatedRule` only, a partner
+that does not count may also start up to three lines above Trivy's range (a
+hotspot on the `containers:` line or a resource's opening line, Trivy's
+range on the list item or attribute below it), in the same resource when
+both can be told. Pairs that only partly match are not mapped: KSV-0030 (seccomp
 profile not set) and `k8s-seccomp-unconfined`, KSV-0023 (any hostPath) and
 `k8s-hostpath-mount`, KSV-0050 (manage RBAC resources) and
 `k8s-rbac-escalation-verbs`, AWS-0016 (log validation) and
@@ -257,3 +342,94 @@ directories; what the license model does with them is its decision.
   with its built-in rule.
 - With Trivy installed, a default scan runs it twice in parallel (up to 5.5
   minutes).
+
+## TruffleHog
+
+[TruffleHog](https://github.com/trufflesecurity/trufflehog) (AGPL-3.0) adds
+secret detectors to the built-in ones and Gitleaks. It is run as the user's
+own executable, as a separate process; code-audit contains none of its code
+or patterns. The security side (what is read, masked and never written) is
+in [security-model.md](security-model.md#trufflehog-engine-and---verify-secrets).
+Tested with TruffleHog 3.100.1 on Linux x86_64.
+
+### Command line
+
+```
+trufflehog filesystem <root> --json --no-update --no-verification
+           [--no-ignore-tag]                                (--untrusted, when `trufflehog --help` lists it)
+trufflehog filesystem <root> --json --no-update --exclude-paths=<private file>
+                                                            (scan --verify-secrets)
+```
+
+The working directory is the root; `TMPDIR` is a private
+`code-audit-trufflehog-*` directory (mode 0700) removed afterwards. Output is
+read from the pipe (at most 64 MiB, 10,000 results), never written to disk.
+The time limit is 10 minutes. Exit code 0 is success; anything else, a
+signal or a timeout makes the engine `failed` / `timeout` with a warning
+(`trufflehog exited with code 1; its results were not used`), and neither
+stdout nor stderr is quoted.
+
+### What it scans
+
+TruffleHog walks the whole root itself, including `.git/` (its object
+files) and `node_modules/`: without `--verify-secrets` code-audit passes no
+exclusion, and drops afterwards every result in `.git/` and (unless
+`--untrusted`) in the directories the scan excludes by default
+(`node_modules/`, `vendor/`, `dist/`, `build/`, ...), with a warning that
+gives the count. With `--verify-secrets` the same directories are excluded
+up front through `--exclude-paths`, so nothing there is read or sent to a
+provider. Results outside the root, without a file, or with a URL as file
+are dropped with a warning.
+
+Placement and confidence:
+
+- A result is placed on the line where its value is (the reported line when
+  the value is there, else the nearest occurrence), with confidence
+  `medium`; `high` only when TruffleHog verified it live.
+- An obvious placeholder value goes to `low` (`placeholder-value`).
+- In a generated lockfile (`package-lock.json`, `yarn.lock`, `poetry.lock`,
+  ...), an unverified result whose value lies inside a package-hash field
+  goes to `low` (`generated-lockfile`). The fields are npm, yarn and pnpm
+  `integrity` (also `resolution: {integrity: ...}`), the `#<sha>` of a
+  `resolved` URL, yarn and Cargo `checksum`, npm `shasum`, poetry / uv / pdm
+  `hash = "sha256:..."`, a Pipfile.lock `hashes` entry and go.sum `h1:`. On
+  TruffleHog 3.100.1 such hashes were reported as Box and TLy tokens. A
+  line with credentials in a URL (`https://<token>@github.com/...`, with or
+  without a password) never qualifies, nor does any other result there, and
+  verified results keep their confidence.
+- In an archive or a binary file (as the inventory classifies it: a binary
+  extension or a NUL byte; a file over the size limit is checked for a NUL
+  byte in its first 8 KiB), TruffleHog's line number belongs to a
+  decompressed member or to newline bytes of the binary: the result is
+  reported on line 1 with the evidence `[redacted secret]`, and the message
+  says so. Its confidence does not change, so a secret only TruffleHog can
+  see there still counts toward `--fail-on`.
+
+### Merging
+
+- Within TruffleHog: two detectors reporting the same value on the same
+  line are one finding listing both rules (`provenance.rules`). So are two
+  forms of one credential on one line, when one value contains the other or
+  both are connection strings with the same password (JDBC's
+  `jdbc:postgresql://host/db?user=u&password=p` and Postgres'
+  `postgresql://u:p@host`); never when one of them is verified.
+- With the built-in detectors and Gitleaks: by secret value on overlapping
+  lines (the same hash, or one value containing the other); when the other
+  finding's value is unknown (a private-key block), overlapping lines
+  decide. The same value on another line, or a different value on the same
+  line, stays a separate finding. Details in
+  [security-model.md](security-model.md#trufflehog-engine-and---verify-secrets).
+
+### Verification labels
+
+Only with `scan --verify-secrets` (CLI only; refused with `--offline`,
+`--profile quick`, `--untrusted` and over MCP) does a finding carry
+`secretVerification`:
+
+| Value | Meaning | Effect |
+|---|---|---|
+| `verified` | The provider accepted the credential | Confidence `high` (path context still lowers it); report: "verified live by TruffleHog"; kept apart from any finding of a different value |
+| `unverified` | Checked, not confirmed live (it may still be valid) | Nothing else changes; report: "checked by TruffleHog, not confirmed live"; carried into merges of related values too |
+
+Without `--verify-secrets` no finding has the field. A merged finding keeps
+the strongest state. The history scan (`--history`) never verifies.
