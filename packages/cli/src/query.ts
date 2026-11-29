@@ -28,6 +28,12 @@ import {
 
 class QueryError extends Error {}
 
+
+/** `file:line`, or for a version an engine resolved from a manifest `file (resolved by <engine>)`: it has no line. */
+function locationOf(item: { file: string; startLine: number; resolvedBy?: string }): string {
+  return item.resolvedBy ? `${item.file} (resolved by ${item.resolvedBy})` : `${item.file}:${item.startLine}`;
+}
+
 function takeValue(args: string[], index: number, flag: string): string {
   const value = args[index];
   if (!value || value.startsWith("--")) {
@@ -258,7 +264,7 @@ function runFindingsCommand(args: string[]): number {
   }
   for (const item of result.items) {
     process.stdout.write(
-      `${item.id} ${item.kind} ${item.severity} ${item.confidence} ${item.status} ${item.ruleId} ${item.file}:${item.startLine}\n`,
+      `${item.id} ${item.kind} ${item.severity} ${item.confidence} ${item.status} ${item.ruleId} ${locationOf(item)}\n`,
     );
   }
   process.stdout.write(
@@ -549,7 +555,7 @@ export async function runVerifyFixCommand(args: string[]): Promise<number> {
   } else {
     for (const check of result.checks) {
       process.stdout.write(
-        `${check.findingId} ${check.result} (${check.reason})${check.residue?.length ? " RESIDUE" : ""} ${check.ruleId} ${check.file}:${check.startLine}\n  ${check.detail}\n`,
+        `${check.findingId} ${check.result} (${check.reason})${check.residue?.length ? " RESIDUE" : ""} ${check.ruleId} ${locationOf(check)}\n  ${check.detail}\n`,
       );
     }
     if (result.hint) process.stdout.write(`${result.hint}\n`);

@@ -26,6 +26,51 @@ CWE, from different engines, become one finding that lists every engine in
 `provenance.engines` (dependency findings: same package, version and
 advisory).
 
+## OSV-Scanner
+
+OSV-Scanner runs as `osv-scanner scan source --format json --recursive
+<root>` (plus `--offline` with `--offline`). For manifests that are not locks
+(`requirements.txt`, `pom.xml`), OSV-Scanner 2.x resolves the transitive
+dependencies itself through deps.dev and reports them in a separate result
+entry of type `unknown`, at the versions it picked on the day of the scan.
+Checked with OSV-Scanner 2.7.1: for `flask==3.0.3` / `requests==2.31.0` it
+adds `certifi 2026.7.22` and `idna 3.9.0`; for a `pom.xml` with
+`spring-boot-starter-web 2.5.0` and `jackson-databind 2.9.8` it adds 15
+packages with 111 advisories (Tomcat, Spring, logback, SnakeYAML, ...), which
+`--no-resolve` would lose (Maven has no common lockfile, and the built-in
+parser reads only direct dependencies with literal versions).
+
+code-audit keeps that coverage but never presents such a version as pinned
+in the project. A package of an `unknown` entry that no project file pins
+becomes a record with `resolvedBy: "osv-scanner"`, no line (the report shows
+`<manifest> (resolved by osv-scanner...)`, SARIF names the file without a
+region, MCP `audit_findings` adds `resolved_by` and `pinned: false`;
+`start_line` is only the manifest's first line), and no SBOM component. How
+much it counts depends on how deterministic the resolution is:
+
+| Ecosystem | Resolution | Record |
+|---|---|---|
+| Maven (`pom.xml`) | Determined by the POM (nearest-wins, parent and BOM `dependencyManagement`): the version Maven would install. | `dependencyPath: "transitive, resolved by osv-scanner from pom.xml"`, confidence `medium`: counted in the headline and the exit code like other dependency findings. |
+| PyPI (`requirements.txt`) and any other | An unpinned sub-dependency floats with the newest release at install time; the version is the one on the day of the scan. | `dependencyPath: "transitive, resolved by osv-scanner from requirements.txt, not pinned in this project"`, confidence `low`: a low-confidence candidate, outside the headline and the exit code (unless `--min-confidence low`). |
+
+OSV-Scanner 2.7.1 resolves only `pom.xml` and `requirements.txt`; a
+`build.gradle`, a `package.json` without a lockfile and a `pyproject.toml`
+are not resolved (checked on Linux). A version range in a POM is resolved by
+OSV-Scanner like Maven would, on the day of the scan.
+
+The SBOM lists what the project's own files declare, so **Maven transitive
+dependencies are in the advisories but not in the SBOM**, and neither are
+resolved PyPI versions. A warning per manifest names the resolved packages,
+and the engine row of `coverage.json` counts them. A version that another
+project file of the same ecosystem pins (a `requirements-dev.txt`) is
+reported once, at that pin, not as resolved. When osv-scanner resolved a
+`pom.xml`, the built-in parser's "Maven results are partial" and "no matching
+lockfile found" warnings for it say so. `verify-fix` resolves the manifest
+again with osv-scanner to check such a record (see
+[docs/reports.md](reports.md)). Pin Python
+sub-dependencies in a lockfile (`pip-compile`, `uv lock`, `poetry lock`) to
+have them checked as installed versions.
+
 ## Trivy
 
 [Trivy](https://trivy.dev) (Apache-2.0) is used for two things only:

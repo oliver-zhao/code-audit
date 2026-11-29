@@ -1261,7 +1261,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       const base = { name: "osv-scanner", enabled: true, durationMs };
       if (result.ok) {
         return {
-          engine: { ...base, status: "ok", detail: `${result.findings.length} results, version ${version} (${durationMs} ms)` },
+          engine: { ...base, status: "ok", detail: `${result.findings.length} results, version ${version}${result.detail ? `, ${result.detail}` : ""} (${durationMs} ms)` },
           findings: result.findings,
           warnings: result.warnings,
           reportedFiles: result.reportedFiles,
@@ -1811,6 +1811,16 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
             : "no license policy",
         durationMs: Math.max(0, Date.now() - dependencyStarted),
       });
+    }
+    // The built-in parser reads only direct Maven dependencies; where
+    // osv-scanner resolved a pom.xml's transitives, say so in its warnings.
+    const osvResolved = new Set(externalSca.filter((finding) => finding.resolvedBy).map((finding) => finding.file));
+    for (let index = 0; index < warnings.length; index += 1) {
+      const warning = warnings[index] as string;
+      const file = [...osvResolved].find(
+        (name) => warning.startsWith(`${name}: Maven results are partial`) || warning.startsWith(`${name}: no matching lockfile found`),
+      );
+      if (file) warnings[index] = `${warning} (built-in parser; osv-scanner resolved the transitive dependencies of ${file}: see "resolved by osv-scanner")`;
     }
     for (const warning of licensePolicy.warnings) warnings.push(warning);
     if (options.failOnLicense === true && licensePolicy.policy === undefined) {

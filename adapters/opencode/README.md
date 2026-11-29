@@ -25,6 +25,37 @@ repo: `pnpm run link:local`, then add `bin/` to `PATH`). If that is not possible
 do not commit the resulting config) or `--mcp-command <path>`.
 `code-audit doctor --project .` reports whether the configured command resolves.
 
+OpenCode hands `opencode run` and `opencode mcp list` to its long-running
+`opencode serve`, which starts the MCP server with **its own** environment,
+not your shell's. The external scanners code-audit runs (`opengrep`,
+`osv-scanner`, `gitleaks`, `trivy`, `trufflehog`) are looked up on that
+`PATH`; when they are missing there the report says "not found on PATH". The
+installer therefore writes the absolute directories of the current `PATH`
+into the entry as `environment.PATH` when the command is an absolute path
+(`--absolute`, an absolute `--mcp-command`), and always with `--path-env`:
+
+```json
+{ "mcp": { "servers": { "code-audit": { "type": "local", "command": ["/abs/bin/code-audit-mcp"], "environment": { "PATH": "/home/me/.tools/bin:/usr/local/bin:/usr/bin:/bin" } } } } }
+```
+
+Never written, because the audited repository could put a program there that
+code-audit would then run as a scanner in every later session: relative
+entries (`.`, empty ones), directories inside the project (by real path, for
+example `<project>/node_modules/.bin` or an activated `<project>/.venv/bin`),
+and any `node_modules/.bin` or npx cache (`_npx`) directory. The install
+output names the directories it left out. `--no-path-env` leaves
+`environment` out. The value is captured at install time: re-run the install
+after changing `PATH`, and do not commit the file.
+
+The installer records a hash of the PATH it wrote in
+`.code-audit/installed.json`. A `PATH` in the entry with any other value was
+not written by code-audit (you wrote it, or it came with the repository):
+install leaves it as it is (whatever `--path-env` or `--no-path-env` says) and
+says so, and uninstall keeps the entry. Install also checks such a PATH like
+one it writes and warns, naming them, about relative entries and directories
+inside the project or of a package manager. Uninstall removes an entry whose
+PATH the installer wrote.
+
 The installer merges into an existing `opencode.json`/`opencode.jsonc` and
 never edits `~/.config/opencode`.
 `code-audit install --uninstall --host opencode --project .` removes the

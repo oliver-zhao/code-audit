@@ -86,7 +86,8 @@ export function renderAnnotations(
   interface Item {
     severity: Severity;
     file: string;
-    line: number;
+    /** Absent: a file-level annotation (a version resolved from a manifest has no line). */
+    line?: number;
     title: string;
     message: string;
   }
@@ -104,12 +105,14 @@ export function renderAnnotations(
   for (const pkg of groupVulnerablePackages(counting)) {
     const shown = pkg.advisoryIds.slice(0, 5).join(", ");
     const more = pkg.advisoryIds.length - 5;
+    const resolvedBy = pkg.advisories[0]?.resolvedBy;
     items.push({
       severity: pkg.maxSeverity,
       file: pkg.file,
-      line: pkg.line,
+      ...(resolvedBy ? {} : { line: pkg.line }),
       title: `${pkg.package}@${pkg.installed}`,
       message:
+        (resolvedBy ? `Resolved by ${resolvedBy} from ${pkg.file}, not a line of the file. ` : "") +
         `${pkg.package} ${pkg.installed} (${pkg.scope} dependency): ` +
         `${pkg.advisories.length} ${pkg.advisories.length === 1 ? "advisory" : "advisories"}, ` +
         `highest severity ${pkg.maxSeverity}: ${shown}${more > 0 ? ` +${more} more` : ""}. ` +
@@ -123,7 +126,7 @@ export function renderAnnotations(
   return items.slice(0, cap).map((item) => {
     const level =
       item.severity === "critical" || item.severity === "high" ? "error" : "warning";
-    return `::${level} file=${escapeAnnotationProperty(item.file)},line=${item.line},title=${escapeAnnotationProperty(item.title)}::${escapeAnnotationMessage(item.message)}`;
+    return `::${level} file=${escapeAnnotationProperty(item.file)}${item.line === undefined ? "" : `,line=${item.line}`},title=${escapeAnnotationProperty(item.title)}::${escapeAnnotationMessage(item.message)}`;
   });
 }
 
