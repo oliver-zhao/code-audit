@@ -1,6 +1,7 @@
 # code-audit
 
 [![CI](https://github.com/oliver-zhao/code-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/oliver-zhao/code-audit/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@s2stech/code-audit.svg)](https://www.npmjs.com/package/@s2stech/code-audit)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 A security audit plugin for coding agents, with a deterministic scanning core.
@@ -14,6 +15,13 @@ Codex, OpenCode, DSH) then reviews them through nine MCP tools: it reads the
 code around each candidate, records a verdict with a rationale, adds what the
 scanner missed and renders the final report. The same workflow is available
 to a person on the command line and to CI.
+
+```sh
+npm install -g @s2stech/code-audit    # Node.js 22 or later
+code-audit scan .                     # report in .audit/
+```
+
+More in [Installation](#installation) and [Usage](#usage).
 
 The scanner itself never calls a model. The split is deliberate:
 

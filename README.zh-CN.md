@@ -2,9 +2,18 @@
 
 [English](README.md)
 
+[![npm](https://img.shields.io/npm/v/@s2stech/code-audit.svg)](https://www.npmjs.com/package/@s2stech/code-audit)
+
 面向编程 agent 的代码安全审计插件，核心是一个确定性的扫描器。
 
 `code-audit` 扫描本地项目里的漏洞、硬编码密钥、有风险的配置和带已知漏洞的依赖，把候选结果连同证据写成 Markdown、JSON 和 SARIF 报告。编程 agent（Claude Code、Codex、OpenCode、DSH）再通过 9 个 MCP 工具复核：读候选位置附近的代码、给出带理由的判定、补充扫描器漏掉的问题、生成最终报告。同一套流程也可以由人在命令行里完成，或者接入 CI。
+
+```sh
+npm install -g @s2stech/code-audit    # 需要 Node.js 22 或更高
+code-audit scan .                     # 报告写到 .audit/
+```
+
+详见[安装](#安装)和[使用](#使用)。
 
 扫描器本身不调用任何大模型，分工是有意设计的：
 
