@@ -109,9 +109,16 @@ marketplace, Codex project trust. Details per host:
 
 ## Installation
 
-Requirements: **Node.js 22 or later**, git, and pnpm (`corepack enable`
-provides it; or `npm install -g pnpm`). macOS and Linux are tested; Windows is
-not. The packages are not published to npm yet, so install from a checkout:
+Requirements: **Node.js 22 or later** and git. macOS and Linux are tested;
+Windows is not. Install from npm:
+
+```sh
+npm install -g @s2stech/code-audit    # commands: code-audit and code-audit-mcp
+code-audit --version
+```
+
+Or build from a checkout, which also needs pnpm (`corepack enable` provides
+it; or `npm install -g pnpm`):
 
 ```sh
 git clone https://github.com/oliver-zhao/code-audit.git
@@ -147,9 +154,10 @@ or `gitleaks` are on your `PATH`, the scan runs them too and merges their
 results (see [Engines](#engines)); `doctor` shows which ones it found and
 where to get the others. code-audit never downloads tools or rule packs.
 
-**Update:** `git pull && pnpm install && pnpm build`. **Uninstall:** remove
-the checkout; per-project adapter files are removed with
-`code-audit install --uninstall --host <host>`.
+**Update:** `npm install -g @s2stech/code-audit@latest` (checkout:
+`git pull && pnpm install && pnpm build`). **Uninstall:**
+`npm uninstall -g @s2stech/code-audit` (checkout: remove it); per-project
+adapter files are removed with `code-audit install --uninstall --host <host>`.
 
 ## Usage
 

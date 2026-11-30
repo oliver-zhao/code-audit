@@ -61,7 +61,14 @@
 
 ## 安装
 
-要求：**Node.js 22 或更高**、git、pnpm（`corepack enable` 即可，或 `npm install -g pnpm`）。在 macOS 和 Linux 上测试过，Windows 没有测过。包还没有发布到 npm，需要从源码安装：
+要求：**Node.js 22 或更高**和 git。在 macOS 和 Linux 上测试过，Windows 没有测过。从 npm 安装：
+
+```sh
+npm install -g @s2stech/code-audit    # 命令：code-audit 和 code-audit-mcp
+code-audit --version
+```
+
+也可以从源码构建，这还需要 pnpm（`corepack enable` 即可，或 `npm install -g pnpm`）：
 
 ```sh
 git clone https://github.com/oliver-zhao/code-audit.git
@@ -93,7 +100,7 @@ External tools (detection only, not invoked):
 
 **可选的扫描器。** 不装任何别的东西也能用。如果 `PATH` 里有 `opengrep`、`osv-scanner` 或 `gitleaks`，扫描时会一并运行并合并结果，`doctor` 会显示找到了哪些。code-audit 不会替你下载工具或规则包。
 
-**更新：** `git pull && pnpm install && pnpm build`。**卸载：** 删除源码目录；装进项目的适配器文件用 `code-audit install --uninstall --host <host>` 移除。
+**更新：** `npm install -g @s2stech/code-audit@latest`（源码安装：`git pull && pnpm install && pnpm build`）。**卸载：** `npm uninstall -g @s2stech/code-audit`（源码安装：删除源码目录）；装进项目的适配器文件用 `code-audit install --uninstall --host <host>` 移除。
 
 ## 使用
 

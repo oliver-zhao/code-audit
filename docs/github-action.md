@@ -10,7 +10,7 @@ root) and a second, small Action for pull request comments
 - inline review comments on the changed lines plus one summary comment,
   posted by a separate workflow that never runs pull request code.
 
-code-audit is not published to npm yet: the Action builds the CLI from its
+The Action does not install code-audit from npm: it builds the CLI from its
 own source (`pnpm install --frozen-lockfile && pnpm build` in a copy under
 `$RUNNER_TEMP`) and runs it with Node 22. Nothing of the scanned repository
 is installed, built or executed.
