@@ -120,10 +120,11 @@ cd /path/to/project
 code-audit scan .                      # 加 --offline 可跳过 OSV.dev 查询
 ```
 
-结果写到项目内的 `.audit/<run-id>/`（请把 `.audit/` 加进 `.gitignore`），或用 `--out <dir>` 指定目录：
+结果写到项目内的 `.audit/<run-id>/`（请把 `.audit/` 加进 `.gitignore`），或用 `--out <dir>` 指定目录。终端只打印统计和报告的位置（`Report:` 是文件路径，`Open:` 是可以在浏览器打开的 `file://` 地址），具体问题在报告里看；在终端里运行时还会显示一行扫描进度。
 
 | 文件 | 用途 |
 |---|---|
+| `report.html` | 给人看：同一份报告的网页版，用浏览器打开（带目录、支持深浅色和打印；没有脚本，不从网络加载任何东西） |
 | `report.md` | 给人看：摘要、主要风险、每条结果的证据和修复建议 |
 | `findings.json` | 完整数据：结果、热点、抑制、判定 |
 | `results.sarif` | 给代码扫描工具（GitHub code scanning、IDE） |
@@ -206,6 +207,8 @@ Low-confidence candidates: 0 (not counted above)
 Hotspots: 2 (not counted above)
 Exit code: 1 - 13 findings count toward the exit code (severity >= high, confidence >= medium)
 Duration: 171 ms
+Report: /tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
+Open:   file:///tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
 Report directory: /tmp/code-audit-demo/20261127T143732Z-479f2b6d
 warning: offline mode: skipped OSV.dev queries (3 dependencies were not checked for vulnerabilities)
 ```

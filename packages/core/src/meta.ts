@@ -67,6 +67,7 @@ export const RUN_OUTPUT_FILES: ReadonlySet<string> = new Set([
   "findings.json",
   "report.md",
   "results.sarif",
+  "report.html",
   "verdicts.json",
   "agent-findings.json",
   // Line hashes of the files with findings, for verify-fix.
@@ -81,4 +82,5 @@ export const LATEST_OUTPUT_FILES: ReadonlySet<string> = new Set([
   "findings.json",
   "report.md",
   "results.sarif",
+  "report.html",
 ]);

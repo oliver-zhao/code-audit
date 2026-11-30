@@ -184,6 +184,9 @@ your tool list whose name ends with the bare name.
    rule) still have no verdict, and "Open proof gaps" lists each `proof_gap`
    with its `missing` fact: give the user both. While anything is
    unreviewed, never say the project has no issues.
+   End by telling the user where the report is: `audit_report` with
+   `format: "html"` returns the `path` of `report.html`, the same report as
+   one page for a browser, with your verdicts in it.
 
 ## Vetting a skill or plugin before install
 

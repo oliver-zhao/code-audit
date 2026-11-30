@@ -13,6 +13,7 @@ A scan writes a run directory, `<project>/.audit/<run-id>/` by default or
 | File | Content |
 |---|---|
 | `report.md` | The report for people (`--format md`). |
+| `report.html` | The same report as one self-contained page (`--format html`); see [HTML report](#html-report). |
 | `findings.json` | Every finding and hotspot with all fields, plus `run.summary` (`--format json`). |
 | `results.sarif` | SARIF 2.1.0 for code-scanning tools (`--format sarif`). |
 | `coverage.json` | Scanned and skipped files, engines and their status, warnings. |
@@ -23,8 +24,41 @@ A scan writes a run directory, `<project>/.audit/<run-id>/` by default or
 | `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`; `verify-fix` appends its results to `verdicts.json` (`fixes`). |
 
 `<project>/.audit/index.json` lists the runs of a project. With
-`--latest-link`, `findings.json`, `report.md` and `results.sarif` are also
-copied to `<out>/latest/`.
+`--latest-link`, `findings.json`, `report.md`, `results.sarif` and
+`report.html` are also copied to `<out>/latest/`.
+
+All four report formats are written unless `--format` names some of them.
+
+### HTML report
+
+`report.html` is built from the text of `report.md`: the same sections,
+numbers and wording, so the two cannot disagree. It adds a contents list of
+the sections, a colour for the severity words, a light and a dark theme
+(the browser's setting) and a print layout. It is one file: no script, no
+image and nothing loaded from the network (its Content-Security-Policy
+refuses those), and no link other than the ones to its own sections. Text
+from the audited
+repository (file names, code evidence, package names, rationales) reaches
+the page as text only. Open it with the `file://` address `code-audit scan`
+prints, or send the file to someone: it needs nothing else.
+
+### Terminal output
+
+`code-audit scan` prints the counts, the line that explains the exit code
+and where the report is: `Report:` the path of `report.html` (of `report.md`
+when the run has no page), `Open:` the same as a `file://` address, and
+last, as before, `Report directory:`. Findings are not listed in the
+terminal. Warnings go to stderr: the external tools that are not installed
+on one line, then the first twenty of the others and how many more there
+are (all of them are in the report under "Coverage and Limitations" and in
+`run.json`).
+
+While it runs, a scan started on a terminal shows one progress line on
+stderr (the step, a bar of the steps done and the seconds so far), which is
+removed when the scan ends. It is not shown with `--ci`, when `CI` is set,
+with `TERM=dumb` or when stderr is not a terminal, so the output a script
+reads is unchanged. The seconds advance while the scan waits for an external
+tool or the network, not inside the built-in steps.
 
 ## The numbers
 
@@ -241,9 +275,10 @@ and `countsTowardExitCode` per result), `run.summary` in `findings.json` and
 later `code-audit status <run>`, `code-audit report <run>` and the MCP
 `audit_status` / `audit_report` tools. After every `verdict` and
 `add-finding` (CLI and MCP) the derived files of the run are rendered again
-from the same state: `findings.json`, the counts in `run.json`, `report.md`
-and `results.sarif` when the run has them, and their copies in `latest/` when
-those belong to this run. `code-audit report <run> --format md|json|sarif`
+from the same state: `findings.json`, the counts in `run.json`, `report.md`,
+`results.sarif` and `report.html` when the run has them, and their copies in
+`latest/` when those belong to this run.
+`code-audit report <run> --format md|json|sarif|html`
 writes the requested file and refreshes the others in the same way.
 
 Verdicts are stored with their run. A new scan starts without them, so the

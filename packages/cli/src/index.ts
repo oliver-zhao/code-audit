@@ -56,13 +56,14 @@ import {
   type ProjectInstallStatus,
 } from "./install.js";
 import { isQueryCommand, runQueryCommand, runVerifyFixCommand } from "./query.js";
+import { reportLocationLines, scanProgressLine, terminalWarnings } from "./scanOutput.js";
 
 class CliError extends Error {}
 
 const USAGE = `code-audit ${TOOL_VERSION}
 
 Usage:
-  code-audit scan <path> [--profile quick|standard] [--format md,json,sarif]
+  code-audit scan <path> [--profile quick|standard] [--format md,json,sarif,html]
                         [--out <dir>] [--offline] [--no-external]
                         [--engines builtin,opengrep,semgrep,osv-scanner,gitleaks,trivy,trufflehog]
                         [--fail-on info|low|medium|high|critical]
@@ -85,7 +86,7 @@ Usage:
                         [--allow-sensitive-root]
   code-audit import <sarif-file>... [--into <run-id|run-dir>] [--root <dir>]
                         [--tool-name <name>] [--max-sarif-mib <n>] [--json]
-                        without --into: [--out <dir>] [--format md,json,sarif]
+                        without --into: [--out <dir>] [--format md,json,sarif,html]
                         [--fail-on <s>] [--min-confidence <c>] [--lang en|zh]
                         [--untrusted] [--no-baseline] [--no-ignore-file]
                         [--include-tests] [--rules <dir>]
@@ -118,7 +119,7 @@ Usage:
                          --severity <s> --cwe <cwe> [--confidence <c>]
                          [--source <s>] [--rule-id <id>] [--reviewer <name>]]
                         [--promote <hotspot-id|fingerprint>] [--json]
-  code-audit report <run-id|run-dir> [--format md|json|sarif|summary]
+  code-audit report <run-id|run-dir> [--format md|json|sarif|html|summary]
                         [--output <file>] [--json]
   code-audit verify-fix <run-id|run-dir> <finding-id|fingerprint> | --all
                         [--offline] [--allow-rules-change] [--json]
@@ -154,7 +155,7 @@ Usage:
 
 Scan options:
   --out <dir>            write the run to <dir>/<run-id> (default <path>/.audit)
-  --format <list>        report files to write: md,json,sarif (default: all)
+  --format <list>        report files to write: md,json,sarif,html (default: all)
   --offline              no OSV.dev queries; dependencies are listed, not checked
   --no-external          built-in engines only (same as --engines builtin)
   --engines <list>       engines to run; default: builtin plus every installed
@@ -660,7 +661,9 @@ async function runScan(args: string[]): Promise<number> {
   if (parsed.allowSensitiveRoot) allowSensitiveRoot(parsed.root);
   // Every use says plainly what verification does.
   if (parsed.verifySecrets) process.stderr.write(`NOTICE: ${VERIFY_SECRETS_NOTICE}\n`);
+  const progress = scanProgressLine(!parsed.ci);
   const result = await scanProject({
+    onProgress: progress.update,
     root: parsed.root,
     profile: parsed.profile,
     formats: parsed.formats,
@@ -697,7 +700,7 @@ async function runScan(args: string[]): Promise<number> {
     ...(parsed.vexMaxAgeDays !== undefined ? { vexMaxAgeDays: parsed.vexMaxAgeDays } : {}),
     ...(parsed.trivyTerraform ? { trivyTerraform: true } : {}),
     ...(parsed.verifySecrets ? { verifySecrets: true } : {}),
-  });
+  }).finally(() => progress.done());
   // `--sbom <format>=<file>`: a copy of the run's SBOM at the path named.
   if (parsed.sbom?.file) {
     const text = fs.readFileSync(path.join(result.runDir, SBOM_RUN_FILE[parsed.sbom.format]), "utf8");
@@ -726,7 +729,7 @@ async function runScan(args: string[]): Promise<number> {
     const warningAnnotations = renderWarningAnnotations(result.warnings);
     for (const line of warningAnnotations) process.stdout.write(`${line}\n`);
     // Only the files this run wrote (`--format` can leave some out).
-    const reportPaths = ["report.md", "results.sarif", "findings.json"]
+    const reportPaths = ["report.md", "report.html", "results.sarif", "findings.json"]
       .map((name) => path.join(result.runDir, name))
       .filter((file) => fs.existsSync(file));
     const stepSummaryText = renderStepSummaryMarkdown({
@@ -787,17 +790,14 @@ async function runScan(args: string[]): Promise<number> {
             ]
           : []),
         `Duration: ${result.durationMs} ms`,
+        ...reportLocationLines(result.runDir),
+        // Last line, as before: scripts read the run directory from it.
         `Report directory: ${result.runDir}`,
         "",
       ].join("\n"),
     );
-    for (const warning of result.warnings.slice(0, 20)) {
+    for (const warning of terminalWarnings(result.warnings)) {
       process.stderr.write(`warning: ${warning}\n`);
-    }
-    if (result.warnings.length > 20) {
-      process.stderr.write(
-        `warning: ${result.warnings.length - 20} more warnings; see run.json\n`,
-      );
     }
   }
 

@@ -177,10 +177,14 @@ code-audit scan .                      # add --offline to skip the OSV.dev looku
 ```
 
 The run is written to `.audit/<run-id>/` inside the project (add `.audit/` to
-its `.gitignore`), or to `<dir>/<run-id>/` with `--out <dir>`:
+its `.gitignore`), or to `<dir>/<run-id>/` with `--out <dir>`. The terminal
+shows the counts and where the report is (`Report:` the file, `Open:` its
+`file://` address for the browser); the findings themselves are in the report.
+On a terminal a progress line shows the step the scan is at.
 
 | File | For |
 |---|---|
+| `report.html` | People: the same report as one page for a browser (contents list, light and dark, printable; no script, nothing loaded from the network) |
 | `report.md` | People: summary, top risks, every finding with evidence and remediation |
 | `findings.json` | Complete data: findings, hotspots, suppressions, verdicts |
 | `results.sarif` | Code-scanning tools (GitHub code scanning, IDEs) |
@@ -284,6 +288,8 @@ Low-confidence candidates: 0 (not counted above)
 Hotspots: 2 (not counted above)
 Exit code: 1 - 13 findings count toward the exit code (severity >= high, confidence >= medium)
 Duration: 171 ms
+Report: /tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
+Open:   file:///tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
 Report directory: /tmp/code-audit-demo/20261127T143732Z-479f2b6d
 warning: offline mode: skipped OSV.dev queries (3 dependencies were not checked for vulnerabilities)
 ```
@@ -556,7 +562,8 @@ code-audit scan . --ci --format sarif,md --out audit-out --latest-link
   to `GITHUB_STEP_SUMMARY` when that is set, and under GitHub Actions emits
   one annotation per finding that counts toward the exit code (at most 50).
 - `--latest-link` copies the reports to `audit-out/latest/`
-  (`results.sarif`, `report.md`, `findings.json`), a stable path for upload
+  (`results.sarif`, `report.md`, `findings.json`, and `report.html` when
+  `--format` includes `html`), a stable path for upload
   steps.
 - The baseline in the scanned directory is picked up automatically.
   `--fail-on-existing` counts baseline findings again, `--no-baseline`
@@ -609,7 +616,7 @@ guarantees are in [docs/security-model.md](docs/security-model.md).
 | Flag | Default | Meaning |
 |---|---|---|
 | `--out <dir>` | `<path>/.audit` | Write the run to `<dir>/<run-id>/`. |
-| `--format md,json,sarif` | all three | Report files to write. |
+| `--format md,json,sarif,html` | all four | Report files to write. |
 | `--offline` | off | No OSV.dev queries; dependencies are listed but not checked. |
 | `--no-external` | off | Built-in engines only (same as `--engines builtin`). |
 | `--engines <list>` | builtin + installed tools | Any of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks`, `trivy`, `trufflehog`. |

@@ -141,7 +141,7 @@ Starts a scan in the background and returns immediately.
 | `offline` | boolean | false | Skip OSV.dev dependency queries (`--offline`). |
 | `failOn` | `info` \| `low` \| `medium` \| `high` \| `critical` | `high` | Severity threshold recorded in the run (`--fail-on`). |
 | `minConfidence` | `low` \| `medium` \| `high` | `medium` | Confidence threshold of the headline (`--min-confidence`). |
-| `formats` | list of `md`, `json`, `sarif` | all three | Report files to write (`--format`). |
+| `formats` | list of `md`, `json`, `sarif`, `html` | all four | Report files to write (`--format`). `html` is `report.html`, the Markdown report as one page for a browser. |
 | `engines` | list of `builtin`, `opengrep`, `semgrep`, `osv-scanner`, `gitleaks`, `trivy`, `trufflehog` | builtin + installed tools | Engines to run (`--engines`). TruffleHog always runs with `--no-verification` over MCP: `--verify-secrets` has no MCP equivalent. |
 | `lang` | `en` \| `zh` | `en` | Report language (`--lang`). |
 | `baseline` | string | `<root>/.code-audit-baseline.json` if present | Baseline file; must resolve inside the root (`--baseline`). |
@@ -755,7 +755,10 @@ Renders the report with the current verdicts.
 | `blind` | boolean | Only with `summary` (other formats are refused with `BLIND_FORMAT`): the summary without dismissals, review progress, reviewer labels and `triage`, with the headline counts as the scan left them. An independent reviewer should not call `audit_report` at all. |
 
 `summary` writes nothing and returns the review counts plus, in `text`, the
-same JSON document as `audit_status`. `md`, `json` and `sarif` write that
+same JSON document as `audit_status`. `html` writes `report.html` (the
+Markdown report as one page for a browser), refreshes the other derived
+files and returns its `path` with an empty `text`: give the user the path.
+`md`, `json` and `sarif` write that
 file into the run directory, refresh the other derived files from the same
 state, and return the text (cut to fit the response cap, with
 `truncated: true`; read the file at `path` for the whole report).

@@ -56,6 +56,7 @@ import {
   type ReportLang,
   type RepositoryControls,
 } from "./report.js";
+import { renderHtml } from "./reportHtml.js";
 import {
   loadRules,
   scanRules,
@@ -149,8 +150,21 @@ import type { RedactRange } from "./redact.js";
 export { defaultRulesDir, TOOL_NAME, TOOL_VERSION };
 export type { RepositoryControls };
 
-export type ReportFormat = "md" | "json" | "sarif";
-export const ALL_FORMATS: ReportFormat[] = ["md", "json", "sarif"];
+export type ReportFormat = "md" | "json" | "sarif" | "html";
+/** Every report format; all of them are written when none is named. */
+export const ALL_FORMATS: ReportFormat[] = ["md", "json", "sarif", "html"];
+
+/** The steps of a scan, in order, as `onProgress` reports them. */
+export const SCAN_PHASES = ["inventory", "rules", "secrets", "external", "dependencies", "report"] as const;
+export type ScanPhase = (typeof SCAN_PHASES)[number];
+export interface ScanProgress {
+  phase: ScanPhase;
+  /** 1-based position of the phase in `SCAN_PHASES`. */
+  step: number;
+  steps: number;
+  /** A count for the phase, when there is one (files, tools). */
+  count?: number;
+}
 
 export type EngineName =
   | "builtin"
@@ -173,6 +187,11 @@ export const ALL_ENGINES: EngineName[] = [
 
 export interface ScanOptions {
   root: string;
+  /**
+   * Called when a step of the scan starts (a step that does not run is not
+   * reported). For display only: what it throws is ignored.
+   */
+  onProgress?: (progress: ScanProgress) => void;
   profile?: "quick" | "standard";
   formats?: ReportFormat[];
   out?: string;
@@ -675,6 +694,19 @@ function trivyScopeFilter(
 }
 
 export async function scanProject(options: ScanOptions): Promise<ScanResult> {
+  const reportProgress = (phase: ScanPhase, count?: number): void => {
+    if (!options.onProgress) return;
+    try {
+      options.onProgress({
+        phase,
+        step: SCAN_PHASES.indexOf(phase) + 1,
+        steps: SCAN_PHASES.length,
+        ...(count !== undefined ? { count } : {}),
+      });
+    } catch {
+      // Display only.
+    }
+  };
   const started = (options.now ?? (() => new Date()))();
   const startedMs = Date.now();
   const validated = validateAuditRoot(options.root);
@@ -930,6 +962,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       }
     }
     // The SARIF files of `--import` are input, not source: never inventoried.
+    reportProgress("inventory");
     const inv = inventory(validated.root, {
       ownRunDirs: [runDir],
       untrusted,
@@ -937,6 +970,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ? { excludeFiles: options.imports.map((file) => path.resolve(file)) }
         : {}),
     });
+    if (builtinEnabled) reportProgress("rules", inv.files.length);
     const ruleScan = builtinEnabled
       ? scanRules(inv.files, ruleSet, { inlineIgnore: !noInlineIgnore })
       : emptyRuleScan();
@@ -958,6 +992,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       if (!values || values.size !== 1) return undefined;
       return values.values().next().value;
     };
+    if (builtinEnabled) reportProgress("secrets", inv.files.length + inv.toolOutput.length);
     const secretScan = builtinEnabled
       ? scanSecrets([...inv.files, ...inv.toolOutput], {
           lineRedactions: (file) => ruleScan.redactions.get(file),
@@ -1536,6 +1571,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           });
         })()
       : undefined;
+    if (externalTasks.length > 0) reportProgress("external", externalTasks.length);
     const outcomes = await Promise.all(externalTasks.map((task) => task()));
     // Current Gitleaks results by rule, file and secret (hash, in memory),
     // so that a secret of the history that is still there is reported once.
@@ -1774,6 +1810,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       }
     }
 
+    reportProgress("dependencies");
     // ---- Built-in SCA (skips lockfiles already covered by OSV-Scanner) ----
     const scaResult = builtinEnabled
       ? await runSca({
@@ -2589,6 +2626,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       records: recordsDigest([...findings, ...hotspots]),
       lines: sha256Hex(snapshotText),
     };
+    reportProgress("report");
     // Every file of the run is rendered before the first one is written.
     // With imported results none may exceed what the run store reads
     // (findings.json: half of it); otherwise the import is refused and
@@ -2599,8 +2637,11 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       ["coverage.json", `${JSON.stringify(coverage, null, 2)}\n`],
       ["findings.json", renderFindingsJson(findingsJsonRun(run), findings, hotspots)],
     ];
-    if (formats.includes("md")) runFiles.push(["report.md", renderMarkdown(reportContext)]);
+    const markdownText =
+      formats.includes("md") || formats.includes("html") ? renderMarkdown(reportContext) : "";
+    if (formats.includes("md")) runFiles.push(["report.md", markdownText]);
     if (formats.includes("sarif")) runFiles.push(["results.sarif", renderSarif(reportContext)]);
+    if (formats.includes("html")) runFiles.push(["report.html", renderHtml(reportContext, markdownText)]);
     if (dependencyAnalysis?.sbom) runFiles.push([dependencyAnalysis.sbom.file, dependencyAnalysis.sbom.text]);
     if (imported) {
       try {
@@ -2620,6 +2661,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       const produced = ["findings.json"];
       if (formats.includes("md")) produced.push("report.md");
       if (formats.includes("sarif")) produced.push("results.sarif");
+      if (formats.includes("html")) produced.push("report.html");
       writeLatestCopies(output, produced);
     }
 

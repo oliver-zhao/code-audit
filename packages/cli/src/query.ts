@@ -512,7 +512,7 @@ function runReportCommand(args: string[]): number {
   const formatValue = single(parsed.flags, "format") ?? "summary";
   const format = assertChoice(
     formatValue,
-    ["md", "json", "sarif", "summary"] as const,
+    ["md", "json", "sarif", "html", "summary"] as const,
     "--format",
   ) as ReportOutputFormat;
   const report = renderRunReport(parsed.ref, format, runOptions(parsed));

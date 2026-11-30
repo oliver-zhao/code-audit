@@ -13,7 +13,7 @@ code-audit skill https://github.com/org/skills --recursive
 code-audit skill ./plugins --recursive --json
 ```
 
-Options: `--recursive`, `--format md,json,sarif`, `--out <dir>`, `--offline`,
+Options: `--recursive`, `--format md,json,sarif,html`, `--out <dir>`, `--offline`,
 `--engines <list>` (`--no-external`), `--rules <dir>`, `--lang en|zh`,
 `--json` (print `skill.json` instead of text), `--allow-sensitive-root`.
 

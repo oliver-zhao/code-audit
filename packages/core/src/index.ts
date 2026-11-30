@@ -18,6 +18,7 @@ export * from "./pypi.js";
 export * from "./toml.js";
 export * from "./coverage.js";
 export * from "./report.js";
+export * from "./reportHtml.js";
 export * from "./safeFs.js";
 export * from "./runSchemas.js";
 export * from "./runstore.js";

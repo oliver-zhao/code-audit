@@ -340,8 +340,8 @@ describe("2. stored runs are counted with the shared model", () => {
     const verdict = recordVerdict(result.runDir, target.id, { status: "false_positive", rationale: "the value is a constant and never user input; see python/app.py:12 for the assignment" });
     expect(verdict.refreshed.map((file) => path.relative(path.dirname(result.runDir), file)).sort()).toEqual(
       [
-        ...["findings.json", "report.md", "results.sarif", "run.json"].map((name) => path.join(result.runId, name)),
-        ...["findings.json", "report.md", "results.sarif"].map((name) => path.join("latest", name)),
+        ...["findings.json", "report.html", "report.md", "results.sarif", "run.json"].map((name) => path.join(result.runId, name)),
+        ...["findings.json", "report.html", "report.md", "results.sarif"].map((name) => path.join("latest", name)),
       ].sort(),
     );
     const afterVerdict = runStatus(result.runDir);

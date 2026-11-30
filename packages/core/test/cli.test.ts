@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   CLEAN,
@@ -57,9 +58,14 @@ describe("CLI exit codes", () => {
     expect(result.status).toBe(1);
     const runDir = reportDir(result.stdout);
     expect(path.dirname(runDir)).toBe(out);
-    expect(result.stdout.trimEnd().endsWith(`Report directory: ${runDir}`)).toBe(
-      true,
-    );
+    // No page in this run (--format md,json,sarif): the report is report.md.
+    const reportFile = path.join(runDir, "report.md");
+    expect(
+      result.stdout
+        .trimEnd()
+        .endsWith(`Report: ${reportFile}\nOpen:   ${pathToFileURL(reportFile).href}\nReport directory: ${runDir}`),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(runDir, "report.html"))).toBe(false);
     for (const file of ["report.md", "findings.json", "results.sarif", "run.json", "coverage.json"]) {
       expect(fs.existsSync(path.join(runDir, file))).toBe(true);
     }

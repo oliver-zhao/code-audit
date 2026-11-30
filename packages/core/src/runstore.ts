@@ -53,6 +53,7 @@ import {
   type ReportContext,
   type RunPolicy,
 } from "./report.js";
+import { renderHtml } from "./reportHtml.js";
 import {
   loadRules,
   MAX_LONG_LINE_MATCHED,
@@ -3455,7 +3456,7 @@ export function scanTimeCounts(ref: string, options: ResolveRunOptions = {}) {
   };
 }
 
-export type ReportOutputFormat = "md" | "json" | "sarif" | "summary";
+export type ReportOutputFormat = "md" | "json" | "sarif" | "html" | "summary";
 
 export interface RunReportResult {
   runId: string;
@@ -3480,6 +3481,7 @@ const REPORT_FILE: Record<Exclude<ReportOutputFormat, "summary">, string> = {
   md: "report.md",
   json: "findings.json",
   sarif: "results.sarif",
+  html: "report.html",
 };
 
 function existsNoFollow(file: string): boolean {
@@ -3532,7 +3534,7 @@ interface DerivedArtifacts {
 /**
  * Everything in a run directory that is computed from the findings, the
  * agent-added findings and the verdicts: findings.json, the counts in
- * run.json, and report.md / results.sarif when the run has them (or when
+ * run.json, and report.md / results.sarif / report.html when the run has them (or when
  * `also` asks for them). All of it comes from the one counting model, with
  * the verdicts applied, so `status`, the files and the reports cannot
  * disagree. Nothing is written here.
@@ -3557,12 +3559,14 @@ function renderDerived(
   const files = new Map<string, string>();
   files.set("run.json", `${JSON.stringify(record, null, 2)}\n`);
   files.set("findings.json", findingsJsonText(current));
-  const wants = (format: "md" | "sarif"): boolean =>
+  const wants = (format: "md" | "sarif" | "html"): boolean =>
     also.includes(format) || existsNoFollow(path.join(run.runDir, REPORT_FILE[format]));
-  if (wants("md") || wants("sarif")) {
+  if (wants("md") || wants("sarif") || wants("html")) {
     const context = reportContextOf(current);
-    if (wants("md")) files.set("report.md", renderMarkdown(context));
+    const markdownText = wants("md") || wants("html") ? renderMarkdown(context) : "";
+    if (wants("md")) files.set("report.md", markdownText);
     if (wants("sarif")) files.set("results.sarif", renderSarif(context));
+    if (wants("html")) files.set("report.html", renderHtml(context, markdownText));
   }
   return { run: current, files };
 }

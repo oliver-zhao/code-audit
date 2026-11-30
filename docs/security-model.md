@@ -150,7 +150,7 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
 - **Writes stay inside the run directory** (and `<out>/latest/`, the run
   index, and a baseline path you name). Files are written to a temporary
   file and renamed into place, never through a symbolic link.
-- **Secrets are masked** in `report.md`, `findings.json`, `results.sarif`,
+- **Secrets are masked** in `report.md`, `report.html`, `findings.json`, `results.sarif`,
   CI annotations, the terminal, and the output of `read` / `search` /
   `audit_read` / `audit_search`: short values are masked completely,
   longer ones keep a few characters at each end. Masking is a property of
@@ -715,7 +715,7 @@ directories by content (a `run.json` that names this tool next to a
 run), so `--out reports/` inside the project is safe to reuse. The marker is
 data in the audited repository, so it decides little: only the fixed output
 file names (`run.json`, `findings.json`, `coverage.json`, `state.json`,
-`report.md`, `results.sarif`, `verdicts.json`, `agent-findings.json`) are
+`report.md`, `report.html`, `results.sarif`, `verdicts.json`, `agent-findings.json`) are
 exempt from rule matching (a report quotes vulnerable code), each one is
 listed in `coverage.json` with the reason `code-audit output`, and any other
 file in such a directory is scanned as usual. The exempt files still go

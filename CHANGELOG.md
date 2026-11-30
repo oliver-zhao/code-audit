@@ -7,6 +7,37 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **HTML report.** A scan now also writes `report.html`: the Markdown report
+  as one self-contained page for a browser, with a contents list, severity
+  colours, a light and a dark theme and a print layout. It is built from the
+  text of `report.md`, so the two always say the same. The page has no
+  script, no link other than to its own sections and loads nothing from the
+  network; text from the
+  audited repository reaches it as text only. `--format` (CLI) and `formats`
+  (`audit_start`) accept `html`; `code-audit report <run> --format html` and
+  `audit_report` with `format: "html"` write it for an existing run, and it
+  is re-rendered with every verdict like the other reports. `audit_report`
+  returns its path, not its text.
+- **Progress line.** `code-audit scan` on a terminal shows the step the scan
+  is at, a bar of the steps done and the seconds so far, on stderr; the line
+  is removed when the scan ends. Not shown with `--ci`, when `CI` is set or
+  when stderr is not a terminal. Library users get the same steps through
+  the new `onProgress` option of `scanProject`.
+
+### Changed
+
+- **`--format` defaults to all four formats** (`md,json,sarif,html`): a run
+  directory has one more file, `report.html`. Pass `--format md,json,sarif`
+  for the earlier set. The GitHub Action names its formats and is unchanged.
+- **Terminal output of `scan`.** Before the last line (`Report directory:`,
+  unchanged) the scan prints where the report is: `Report:` the path of
+  `report.html` (or `report.md`) and `Open:` its `file://` address. The
+  external tools that are not installed are named on one warning line
+  instead of one line each. With `--ci` the list of report files has
+  `report.html` when the run wrote it; nothing else changes there.
+
 ## [0.6.3] - 2026-11-30
 
 ### Changed
