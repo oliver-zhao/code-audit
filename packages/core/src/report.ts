@@ -6,6 +6,7 @@ import {
   SEVERITY_ORDER,
   confidenceAtLeast,
   isActionable,
+  isFloatingResolved,
   suppressionOverridden,
   severityAtLeast,
   type Confidence,
@@ -133,6 +134,7 @@ const EN = {
   unreviewed: "unreviewed",
   reviewNote: "Review progress",
   falsePositiveExcluded: "false positive(s) excluded",
+  reviewSuppressedApart: "{n} suppressed, not in these numbers",
   // Findings a reviewer dismissed; see `dismissedWarning`.
   dismissedSection: "Dismissed by review",
   dismissedNote:
@@ -361,9 +363,13 @@ const EN = {
   suppressionReviewNote:
     "A verdict on a suppressed finding is the reviewer's assessment and leaves the suppression in place; only a confirmed verdict counts the finding again (\u201coverridden by review\u201d).",
   suppressionOverriddenCell: "overridden by review: confirmed, counted again",
+  suppressionOverriddenFloatingCell:
+    "overridden by review: confirmed; the project does not pin this version, so it stays a low-confidence candidate",
+  warnSuppressionOverriddenFloating:
+    "a confirmed review overrode the suppression of {n} finding(s) on a version the project does not pin: {ids}. They stay low-confidence candidates (counted only with `--min-confidence low`); the suppression stays on record (section \"Suppressed findings\").",
   suppressionOverriddenHotspotCell: "overridden by review: confirmed, back in the hotspot list (hotspots are not counted)",
   suppressedOverriddenNote:
-    "Rows marked \u201coverridden by review\u201d are the exception: a confirmed verdict counts them again (hotspots return to the hotspot list).",
+    "Rows marked \u201coverridden by review\u201d are the exception: a confirmed verdict counts them again (hotspots return to the hotspot list; a version the project does not pin stays a low-confidence candidate).",
   suppressionOverriddenLabel: "Suppression overridden by review",
   fixedNote: "These baseline entries are no longer present in this run.",
   moreInBaseline: "{n} more fixed entries are omitted.",
@@ -443,6 +449,7 @@ const ZH: Labels = {
   unreviewed: "未复核",
   reviewNote: "复核进度",
   falsePositiveExcluded: "条误报已排除",
+  reviewSuppressedApart: "{n} 条已抑制，不计入以上数字",
   dismissedSection: "复核中被驳回的发现",
   dismissedNote:
     "本次运行中被复核者（宿主 Agent 或人工）标记为误报的全部发现与热点。它们不计入以上数字和退出码。复核 Agent 会读取被审计仓库的内容，可能被其误导：请逐条核对，从严重性最高的开始。",
@@ -661,8 +668,11 @@ const ZH: Labels = {
   suppressionReviewNote:
     "对被抑制发现记录的复核结论只代表复核者的评估，抑制保持不变；只有 confirmed 结论会让该发现重新计入统计（“被复核推翻”）。",
   suppressionOverriddenCell: "被复核推翻：confirmed，重新计入统计",
+  suppressionOverriddenFloatingCell: "被复核推翻：confirmed；项目未锁定该版本，仍为低置信度候选",
+  warnSuppressionOverriddenFloating:
+    "复核者以 confirmed 结论推翻了 {n} 条发现的抑制，但项目未锁定其版本：{ids}。它们仍是低置信度候选（仅在 `--min-confidence low` 时计入）；抑制记录仍保留（见“被抑制的发现”一节）。",
   suppressionOverriddenHotspotCell: "被复核推翻：confirmed，回到热点列表（热点不计入统计）",
-  suppressedOverriddenNote: "标为“被复核推翻”的行例外：confirmed 结论让它们重新计入统计（热点则回到热点列表）。",
+  suppressedOverriddenNote: "标为“被复核推翻”的行例外：confirmed 结论让它们重新计入统计（热点则回到热点列表；项目未锁定的版本仍为低置信度候选）。",
   suppressionOverriddenLabel: "抑制已被复核推翻",
   fixedNote: "以下基线条目在本次运行中已不存在。",
   moreInBaseline: "另有 {n} 条已修复条目已省略。",
@@ -1182,6 +1192,13 @@ export function repositoryControlsOf(run: Record<string, unknown>): RepositoryCo
  * - `likely`: confidence becomes what the engine reported before any
  *   lowering, and at least medium.
  *
+ * One exception: a version an engine resolved that the project does not pin
+ * and that floats (`isFloatingResolved`, a PyPI sub-dependency of an unlocked
+ * requirements.txt) keeps the scan's confidence under any verdict. The
+ * repository does not say which version is installed, so a reviewer cannot
+ * confirm it; the verdict is recorded and shown, the record stays a
+ * low-confidence candidate.
+ *
  * The confidence the scan left is kept in `confidenceBeforeVerdict`, so the
  * function is idempotent and a later verdict of another status brings the
  * scan's value back. Every place that counts or renders findings applies it
@@ -1195,7 +1212,8 @@ export function applyVerdictConfidence<T extends Finding>(finding: T): T {
     : undefined;
   const scanned = stored ?? finding.confidence;
   let target: Confidence = scanned;
-  if (finding.status === "confirmed") target = "high";
+  if (isFloatingResolved(finding)) target = scanned;
+  else if (finding.status === "confirmed") target = "high";
   else if (finding.status === "likely") {
     const original = confidenceOriginalOf(finding) ?? scanned;
     target = CONFIDENCE_ORDER[original] >= CONFIDENCE_ORDER.medium ? original : "medium";
@@ -1460,7 +1478,11 @@ export interface FindingSummary {
      * Records the scan suppressed (any mechanism) that a confirmed verdict
      * counts again: ids for the cover WARNING. Present when there are any.
      */
-    suppressionOverridden?: { total: number; ids: string[] };
+    /**
+     * `notCounted`: those of `ids` that stay low-confidence candidates under
+     * the confirmed verdict (a version the project does not pin).
+     */
+    suppressionOverridden?: { total: number; ids: string[]; notCounted?: string[] };
     /**
      * Findings a reviewer marked false positive in this run. Not something
      * the repository controls directly, but a reviewing agent reads the
@@ -1904,7 +1926,15 @@ export function summarizeFindings(
           }
         : {}),
       ...(overridden.length > 0
-        ? { suppressionOverridden: { total: overridden.length, ids: overridden.map((finding) => finding.id) } }
+        ? {
+            suppressionOverridden: {
+              total: overridden.length,
+              ids: overridden.map((finding) => finding.id),
+              ...(overridden.some(isFloatingResolved)
+                ? { notCounted: overridden.filter(isFloatingResolved).map((finding) => finding.id) }
+                : {}),
+            },
+          }
         : {}),
       dismissed: dismissedSummary(all, atFailOn),
       toolOutputFiles: controls.toolOutputFiles ?? 0,
@@ -2461,14 +2491,21 @@ export function reductionWarnings(summary: FindingSummary, lang: ReportLang = "e
     );
   }
   if (reductions.suppressionOverridden && reductions.suppressionOverridden.total > 0) {
-    const shown = reductions.suppressionOverridden.ids.slice(0, 10).map((id) => escapeMarkdown(id, 40));
-    const more = reductions.suppressionOverridden.total - shown.length;
-    lines.push(
-      fmt(l.warnSuppressionOverridden, {
-        n: reductions.suppressionOverridden.total,
-        ids: shown.join(", ") + (more > 0 ? ` ${fmt(l.warnDismissedMore, { n: more })}` : ""),
-      }),
-    );
+    const notCounted = new Set(reductions.suppressionOverridden.notCounted ?? []);
+    for (const [label, ids] of [
+      [l.warnSuppressionOverridden, reductions.suppressionOverridden.ids.filter((id) => !notCounted.has(id))],
+      [l.warnSuppressionOverriddenFloating, reductions.suppressionOverridden.ids.filter((id) => notCounted.has(id))],
+    ] as const) {
+      if (ids.length === 0) continue;
+      const shown = ids.slice(0, 10).map((id) => escapeMarkdown(id, 40));
+      const more = ids.length - shown.length;
+      lines.push(
+        fmt(label, {
+          n: ids.length,
+          ids: shown.join(", ") + (more > 0 ? ` ${fmt(l.warnDismissedMore, { n: more })}` : ""),
+        }),
+      );
+    }
   }
   if (reductions.toolOutputFiles > 0) {
     lines.push(fmt(l.warnToolOutput, { n: reductions.toolOutputFiles }));
@@ -2930,7 +2967,9 @@ function suppressedReviewCell(finding: Finding, l: Labels): string {
   const head = suppressionOverridden(finding)
     ? finding.kind === "hotspot"
       ? l.suppressionOverriddenHotspotCell
-      : l.suppressionOverriddenCell
+      : isFloatingResolved(finding)
+        ? l.suppressionOverriddenFloatingCell
+        : l.suppressionOverriddenCell
     : escapeMarkdown(review.status, 20);
   return `${head}${who ? ` (${neutralizeLinks(escapeMarkdown(redactText(who), 80))})` : ""}: ${reviewText(review.rationale, 200)}`;
 }
@@ -3193,13 +3232,25 @@ export function renderMarkdown(input: ReportContext): string {
   // ---- Title and review state ------------------------------------------
   heading(1, l.title);
   const reviewStats = context.reviewStats;
-  if (!reviewStats || reviewStats.reviewed === 0) {
+  // One ledger for every review number of this report: security and license
+  // records and hotspots that are not suppressed. A suppressed record is not
+  // part of it, with or without a verdict; it is named on its own.
+  const triage = triageCoverage([...context.findings, ...licenseRecords], allHotspots);
+  const reviewNoteText = reviewStats
+    ? `${l.reviewNote}: ${triage.findings.reviewed + triage.hotspots.reviewed} ${l.reviewed} / ` +
+      `${triage.findings.unreviewed + triage.hotspots.unreviewed} ${l.unreviewed}` +
+      (triage.suppressed > 0 ? ` · ${fmt(l.reviewSuppressedApart, { n: triage.suppressed })}` : "")
+    : "";
+  // Only a run someone has started to review loses the "not reviewed" line;
+  // a verdict on a suppressed record alone is not a review of the ledger.
+  const reviewStarted = triage.findings.reviewed + triage.hotspots.reviewed > 0;
+  if (!reviewStats || !reviewStarted) {
     lines.push(`> **${l.unverified}**`, ">");
   }
   lines.push(`> ${l.disclaimer}`, "");
-  if (reviewStats && reviewStats.reviewed > 0) {
+  if (reviewStats && reviewStarted) {
     lines.push(
-      `> ${l.reviewNote}: ${reviewStats.reviewed} ${l.reviewed} / ${reviewStats.unreviewed} ${l.unreviewed}` +
+      `> ${reviewNoteText}` +
         (reviewStats.falsePositive > 0
           ? ` (${reviewStats.falsePositive} ${l.falsePositiveExcluded})`
           : ""),
@@ -3207,11 +3258,9 @@ export function renderMarkdown(input: ReportContext): string {
     );
   }
   // While anything has no verdict the report must not read as a clean bill.
-  const triage = triageCoverage(context.findings, allHotspots);
   const unreviewedRecords = triage.findings.unreviewed + triage.hotspots.unreviewed;
   // Only a run someone has started to review gets the banner; a plain scan
   // already says "Candidate results, not reviewed" and keeps its wording.
-  const reviewStarted = triage.findings.reviewed + triage.hotspots.reviewed > 0;
   const coverLines: string[] = [];
   if (reviewStarted && unreviewedRecords > 0) {
     coverLines.push(
@@ -3411,9 +3460,7 @@ export function renderMarkdown(input: ReportContext): string {
     );
   }
   if (reviewStats) {
-    lines.push(
-      `- ${l.reviewNote}: ${reviewStats.reviewed} ${l.reviewed} / ${reviewStats.unreviewed} ${l.unreviewed}`,
-    );
+    lines.push(`- ${reviewNoteText}`);
   }
   lines.push("");
 

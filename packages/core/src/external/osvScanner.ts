@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type { Finding } from "../finding.js";
+import { deterministicResolution, type Finding } from "../finding.js";
 import {
   PathJailError,
   resolveInside,
@@ -386,20 +386,6 @@ export async function runOsvScanner(options: {
     ok: true,
     ...(details.length > 0 ? { detail: details.join(", ") } : {}),
   };
-}
-
-/**
- * Ecosystems whose manifest resolution OSV-Scanner 2.7.1 does from the
- * manifest itself, so the version is the one the build tool would install:
- * Maven (nearest-wins, parent and BOM dependencyManagement). OSV-Scanner
- * 2.7.1 resolves only pom.xml and requirements.txt (build.gradle, a lockless
- * package.json and pyproject.toml are not resolved); PyPI and anything else
- * counts as floating.
- */
-const DETERMINISTIC_RESOLUTION = new Set(["maven"]);
-
-function deterministicResolution(ecosystem: string): boolean {
-  return DETERMINISTIC_RESOLUTION.has(ecosystem.toLowerCase());
 }
 
 /** Dedupe key shared by built-in and OSV-Scanner SCA findings. */

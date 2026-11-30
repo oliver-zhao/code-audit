@@ -7,6 +7,34 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+Found by re-running the OpenCode and DSH host test on 0.6.1.
+
+### Fixed
+
+- A `likely` or `confirmed` verdict no longer raises the confidence of a
+  dependency version that OSV-Scanner resolved and the project does not pin
+  (a PyPI sub-dependency of an unlocked `requirements.txt`). In a DSH run a
+  `likely` verdict on such a record put it in the headline as "Critical 1",
+  while the scan warning in the same report said these records are outside the
+  headline and the exit code. The repository does not say which version is
+  installed, so a reviewer cannot establish it: the verdict is recorded and
+  shown, the record stays a low-confidence candidate, and the verdict answer
+  says so and tells the agent to have the version pinned. Maven records
+  (resolved from the POM itself) are raised as before. A confirmed verdict
+  that overrides the suppression of such a record is reported as overridden,
+  not as "counted again".
+- MCP `audit_verdict` without `status` now answers "status is required: pass
+  one of …" instead of "Invalid option: expected one of …".
+- The review numbers of the Markdown report come from one ledger. "Review
+  progress" counted a suppressed record without a verdict as unreviewed and
+  included license records, while "Review incomplete" and "Review coverage"
+  left both out, so the two disagreed. All three now count security and
+  license records and hotspots that are not suppressed; suppressed records
+  are named apart ("1 suppressed, not in these numbers"), and a verdict on a
+  suppressed record alone no longer removes the "not reviewed" line. The JSON
+  output, the MCP answers and the CLI lines "Reviewed: n / m" still count
+  every record.
+
 ## [0.6.1] - 2026-11-29
 
 Fixes found by running the real Trivy 0.76.2 and TruffleHog 3.100.1

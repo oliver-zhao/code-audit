@@ -206,4 +206,67 @@ describe("verdicts on a VEX-suppressed finding", () => {
     expect(section).toMatch(/back in the hotspot list \(hotspots are not counted\)/);
     expect(section).not.toMatch(/counted again/);
   });
+  it("the report's review numbers use one ledger: license records in, suppressed records named apart (0.6.1 host re-run N3)", async () => {
+    const root = path.join(temp, "ledger");
+    writeFile(root, "package.json", JSON.stringify({ name: "demo", version: "1.0.0", dependencies: { lodash: "4.17.20", gplpkg: "1.0.0" } }));
+    writeFile(
+      root,
+      "package-lock.json",
+      JSON.stringify({
+        name: "demo",
+        lockfileVersion: 3,
+        packages: {
+          "": { name: "demo", version: "1.0.0", dependencies: { lodash: "4.17.20", gplpkg: "1.0.0" } },
+          "node_modules/lodash": { version: "4.17.20", license: "MIT" },
+          "node_modules/gplpkg": { version: "1.0.0", license: "GPL-3.0-only" },
+        },
+      }),
+    );
+    writeFile(root, "vex.json", VEX);
+    writeFile(root, ".code-audit-license.yml", "deny: [GPL-*]\n");
+    writeFile(root, "app.py", "import subprocess\nfrom flask import request\n\n\ndef run():\n    return subprocess.check_output('cat ' + request.args.get('n'), shell=True)\n");
+    const result = await scanProject({ root, engines: ["builtin"], formats: ["md", "json"], http, now: () => new Date("2026-11-29T12:00:00Z") });
+    const license = result.findings.filter((finding) => finding.category === "license");
+    const security = result.findings.filter((finding) => finding.category !== "license" && finding.status !== "suppressed");
+    expect(license.length).toBeGreaterThan(0);
+    expect(security.length).toBeGreaterThan(0);
+    expect(result.findings.filter((finding) => finding.status === "suppressed")).toHaveLength(1);
+    // Review every security finding and hotspot, leave the license record and the suppressed one alone.
+    for (const finding of [...security, ...result.hotspots]) {
+      recordVerdict(result.runId, finding.id, { status: "needs_review", rationale: "looked at it", reviewer: "probe" }, { cwd: root });
+    }
+    const { renderRunReport } = await import("../src/runstore.js");
+    const text = renderRunReport(result.runId, "md", { cwd: root }).text;
+    const note = /Review progress: (\d+) reviewed \/ (\d+) unreviewed · 1 suppressed, not in these numbers/.exec(text);
+    const banner = /Review incomplete: (\d+) of (\d+) finding\(s\) and (\d+) of (\d+) hotspot\(s\) have no verdict/.exec(text);
+    expect(note, text.slice(0, 600)).not.toBeNull();
+    expect(banner, text.slice(0, 600)).not.toBeNull();
+    const [reviewed, unreviewed] = [Number(note?.[1]), Number(note?.[2])];
+    expect(reviewed).toBe(security.length + result.hotspots.length);
+    expect(unreviewed).toBe(license.length);
+    expect(Number(banner?.[1]) + Number(banner?.[3])).toBe(unreviewed);
+    expect(Number(banner?.[2])).toBe(security.length + license.length);
+    expect(Number(banner?.[4])).toBe(result.hotspots.length);
+    // The same numbers in the run details line and in the review coverage section.
+    expect(text).toContain(`- Review progress: ${reviewed} reviewed / ${unreviewed} unreviewed · 1 suppressed, not in these numbers`);
+    expect(text).toMatch(new RegExp(`Findings: ${security.length + license.length} · with a verdict ${security.length} · not reviewed ${license.length}`));
+    // With a verdict on the suppressed record nothing changes: it is not part of the ledger.
+    const suppressed = result.findings.find((finding) => finding.status === "suppressed");
+    recordVerdict(result.runId, suppressed?.id as string, { status: "needs_review", rationale: "checked the VEX claim", reviewer: "probe" }, { cwd: root });
+    const again = renderRunReport(result.runId, "md", { cwd: root }).text;
+    expect(again).toContain(`Review progress: ${reviewed} reviewed / ${unreviewed} unreviewed · 1 suppressed, not in these numbers`);
+  }, 60_000);
+  it("a verdict on the suppressed record alone keeps the report 'not reviewed' (review M2)", async () => {
+    const ctx = await vexRun("only-suppressed");
+    writeFile(ctx.root, "app.py", "import subprocess\nfrom flask import request\n\n\ndef run():\n    return subprocess.check_output('cat ' + request.args.get('n'), shell=True)\n");
+    const result = await scanProject({ root: ctx.root, engines: ["builtin"], formats: ["md", "json"], http, now: () => new Date("2026-11-29T12:30:00Z") });
+    const suppressed = result.findings.find((finding) => finding.status === "suppressed");
+    expect(result.findings.some((finding) => finding.status !== "suppressed")).toBe(true);
+    recordVerdict(result.runId, suppressed?.id as string, { status: "needs_review", rationale: "checked the VEX claim", reviewer: "probe" }, { cwd: ctx.root });
+    const { renderRunReport } = await import("../src/runstore.js");
+    const text = renderRunReport(result.runId, "md", { cwd: ctx.root }).text;
+    expect(text).toMatch(/not reviewed \(unverified\)/);
+    expect(text).not.toMatch(/^> Review progress:/m);
+    expect(text).toMatch(/- Review progress: 0 reviewed \/ \d+ unreviewed · 1 suppressed, not in these numbers/);
+  }, 60_000);
 });

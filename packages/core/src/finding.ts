@@ -590,6 +590,37 @@ export function confidenceAtLeast(
   return CONFIDENCE_ORDER[actual] >= CONFIDENCE_ORDER[threshold];
 }
 
+/**
+ * Ecosystems whose manifest resolution OSV-Scanner 2.7.1 does from the
+ * manifest itself, so the version is the one the build tool would install:
+ * Maven (nearest-wins, parent and BOM dependencyManagement). OSV-Scanner
+ * 2.7.1 resolves only pom.xml and requirements.txt (build.gradle, a lockless
+ * package.json and pyproject.toml are not resolved); PyPI and anything else
+ * counts as floating.
+ */
+const DETERMINISTIC_RESOLUTION = new Set(["maven"]);
+
+export function deterministicResolution(ecosystem: string): boolean {
+  return DETERMINISTIC_RESOLUTION.has(ecosystem.toLowerCase());
+}
+
+/**
+ * True for a dependency record whose version an engine resolved from a
+ * manifest that does not pin it, in an ecosystem where that version floats
+ * (PyPI: the newest release on the day of the scan). The project file says
+ * nothing about the version, so a reviewer who reads the repository cannot
+ * establish it either: no verdict raises the confidence of such a record
+ * (`applyVerdictConfidence`), and it stays outside the headline and the exit
+ * code until the project pins the version.
+ *
+ * Only osv-scanner sets `resolvedBy` today. An engine that resolves
+ * deterministically for another ecosystem must be added to
+ * `DETERMINISTIC_RESOLUTION`, or its records are never raised.
+ */
+export function isFloatingResolved(finding: { resolvedBy?: string; ecosystem?: string }): boolean {
+  return Boolean(finding.resolvedBy) && !deterministicResolution(finding.ecosystem ?? "");
+}
+
 export function isActionable(finding: Finding): boolean {
   return finding.status !== "false_positive" && finding.status !== "suppressed";
 }

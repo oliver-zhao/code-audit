@@ -196,4 +196,74 @@ describe("resolved dependency records", () => {
     expect(checked.notices.join("\n")).toMatch(/the run was scanned offline, so this check runs offline too/);
     expect(tool.invocations().length).toBe(before);
   });
+  it("a verdict never raises a floating resolved record into the counts; a Maven one is raised (0.6.1 host re-run N1)", async () => {
+    const { root, result } = await project("verdict", false);
+    const { recordVerdict, loadRun, runSummary, renderRunReport } = await import("../src/runstore.js");
+    const { applyVerdictConfidence } = await import("../src/report.js");
+    const certifi = result.findings.find((finding) => finding.package === "certifi");
+    const tomcat = result.findings.find((finding) => finding.package === "org.apache.tomcat.embed:tomcat-embed-core");
+    const before = runSummary(loadRun(result.runId, { cwd: root }));
+    for (const status of ["likely", "confirmed"] as const) {
+      const recorded = recordVerdict(
+        result.runId,
+        certifi?.id as string,
+        { status, rationale: "requests calls TLS through this bundle (requirements.txt:1)", reviewer: "probe" },
+        { cwd: root },
+      );
+      expect(recorded.notices.join("\n")).toMatch(/certifi 2026\.7\.22 is a version osv-scanner resolved.*does not pin.*stays a low-confidence candidate/s);
+      const run = loadRun(result.runId, { cwd: root });
+      const after = runSummary(run);
+      expect(after.total).toBe(before.total);
+      expect(after.lowConfidence.total).toBe(before.lowConfidence.total);
+      const stored = run.findings.find((finding) => finding.id === certifi?.id);
+      expect(applyVerdictConfidence({ ...(stored as NonNullable<typeof stored>), status }).confidence).toBe("low");
+    }
+    // The report keeps the record a low-confidence one, with its status, and the scan warning stays true.
+    const report = renderRunReport(result.runId, "md", { cwd: root }).text;
+    expect(report).toMatch(/certifi \| 2026\.7\.22 .*all low confidence.*confirmed/);
+    expect(report).toMatch(/outside the headline and the exit code/);
+    // Maven: the POM determines the version, so a confirmed verdict raises it like any other finding.
+    const maven = recordVerdict(
+      result.runId,
+      tomcat?.id as string,
+      { status: "confirmed", rationale: "pulled in through pom.xml:9", reviewer: "probe" },
+      { cwd: root },
+    );
+    expect(maven.notices.join("\n")).not.toMatch(/does not pin/);
+    const run = loadRun(result.runId, { cwd: root });
+    const stored = run.findings.find((finding) => finding.id === tomcat?.id);
+    expect(applyVerdictConfidence({ ...(stored as NonNullable<typeof stored>), status: "confirmed" }).confidence).toBe("high");
+  }, 60_000);
+
+  it("isFloatingResolved: only unpinned versions of ecosystems that float", async () => {
+    const { isFloatingResolved } = await import("../src/finding.js");
+    expect(isFloatingResolved({ resolvedBy: "osv-scanner", ecosystem: "PyPI" })).toBe(true);
+    expect(isFloatingResolved({ resolvedBy: "osv-scanner" })).toBe(true);
+    expect(isFloatingResolved({ resolvedBy: "osv-scanner", ecosystem: "Maven" })).toBe(false);
+    expect(isFloatingResolved({ ecosystem: "PyPI" })).toBe(false);
+  });
+  it("a confirmed verdict on a suppressed floating record overrides the suppression without claiming it counts (review M1)", async () => {
+    const root = path.join(temp, "suppressed-floating");
+    writeFile(root, ".code-audit-ignore", 'version: 1\nignore:\n  - advisory: "GHSA-dddd-eeee-ffff"\n    reason: "accepted for the test"\n');
+    const { result } = await project("suppressed-floating", false);
+    const { recordVerdict, loadRun, runSummary, renderRunReport } = await import("../src/runstore.js");
+    const certifi = result.findings.find((finding) => finding.package === "certifi");
+    expect(certifi).toMatchObject({ status: "suppressed", resolvedBy: "osv-scanner" });
+    const recorded = recordVerdict(
+      result.runId,
+      certifi?.id as string,
+      { status: "confirmed", rationale: "requests uses this bundle (requirements.txt:1)", reviewer: "probe" },
+      { cwd: root },
+    );
+    const notice = recorded.notices.join("\n");
+    expect(notice).toMatch(/overrides the suppression \(it stays on record\), but certifi 2026\.7\.22 is a version osv-scanner resolved/);
+    expect(notice).not.toMatch(/it counts again/);
+    const summary = runSummary(loadRun(result.runId, { cwd: root }));
+    expect(summary.reductions.suppressionOverridden).toMatchObject({ total: 1, notCounted: [certifi?.id] });
+    const report = renderRunReport(result.runId, "md", { cwd: root }).text;
+    expect(report).toMatch(/overrode the suppression of 1 finding\(s\) on a version the project does not pin/);
+    expect(report).not.toMatch(/which count again/);
+    expect(report).toMatch(/overridden by review: confirmed; the project does not pin this version/);
+    expect(report).not.toMatch(/confirmed, counted again/);
+  }, 60_000);
 });

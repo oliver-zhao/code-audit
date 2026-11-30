@@ -54,7 +54,7 @@ much it counts depends on how deterministic the resolution is:
 | Ecosystem | Resolution | Record |
 |---|---|---|
 | Maven (`pom.xml`) | Determined by the POM (nearest-wins, parent and BOM `dependencyManagement`): the version Maven would install. | `dependencyPath: "transitive, resolved by osv-scanner from pom.xml"`, confidence `medium`: counted in the headline and the exit code like other dependency findings. |
-| PyPI (`requirements.txt`) and any other | An unpinned sub-dependency floats with the newest release at install time; the version is the one on the day of the scan. | `dependencyPath: "transitive, resolved by osv-scanner from requirements.txt, not pinned in this project"`, confidence `low`: a low-confidence candidate, outside the headline and the exit code (unless `--min-confidence low`). |
+| PyPI (`requirements.txt`) and any other | An unpinned sub-dependency floats with the newest release at install time; the version is the one on the day of the scan. | `dependencyPath: "transitive, resolved by osv-scanner from requirements.txt, not pinned in this project"`, confidence `low`: a low-confidence candidate, outside the headline and the exit code (unless `--min-confidence low`). No verdict raises it: a `confirmed` or `likely` verdict is recorded and shown, but the repository does not say which version is installed, so the record stays low confidence until the project pins the version. |
 
 OSV-Scanner 2.7.1 resolves only `pom.xml` and `requirements.txt`; a
 `build.gradle`, a `package.json` without a lockfile and a `pyproject.toml`

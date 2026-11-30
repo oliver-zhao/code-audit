@@ -340,7 +340,11 @@ that OSV-Scanner resolved from a manifest and the project does not pin has
 `resolved_by: "osv-scanner"` and `pinned: false`, and no `start_line` /
 `end_line`: it has no line of its own (the same in `audit_verify_fix` checks;
 `audit_read` of the file without a line reads it from the top; see
-[docs/engines.md](engines.md#osv-scanner)). An item with a
+[docs/engines.md](engines.md#osv-scanner)). A `confirmed` or `likely`
+verdict on a floating one (PyPI) is recorded, but does not raise its
+confidence: the answer carries a notice, and the record stays a
+low-confidence candidate (counted only with `minConfidence: "low"`) until the
+project pins the version. An item with a
 verdict also has `independently_reviewed` (boolean), when it is true
 `independent_status` (the agreeing independent reviewer's own status, which
 can be weaker than the decision: `likely` for a `confirmed` finding) and, for `proof_gap`,

@@ -178,4 +178,13 @@ describe("MCP and VEX", () => {
     expect(mdAfter).toMatch(/VEX documents from the audited repository suppressed 1 dependency finding/);
     expect(mdAfter).toMatch(/a confirmed review overrode the suppression of 1 finding/);
   });
+  it("audit_verdict without status says the field is missing (0.6.1 host re-run N2)", async () => {
+    const missing = await raw("audit_verdict", { run_id: "20260101T000000Z-00000000", root: project, finding: "AUD-2026-0001", rationale: "x" });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toMatch(/status is required: pass one of confirmed, likely, needs_review, false_positive, proof_gap/);
+    expect(missing.content[0]?.text).not.toMatch(/Invalid option/);
+    const wrong = await raw("audit_verdict", { run_id: "20260101T000000Z-00000000", root: project, finding: "AUD-2026-0001", status: "true_positive", rationale: "x" });
+    expect(wrong.isError).toBe(true);
+    expect(wrong.content[0]?.text).toMatch(/status must be one of confirmed, likely, needs_review, false_positive, proof_gap/);
+  });
 });

@@ -1631,7 +1631,14 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
           .string()
           .min(1)
           .describe("Finding id (AUD-...) or fingerprint."),
-        status: z.enum(VERDICT_STATUSES),
+        status: z
+          .enum(VERDICT_STATUSES, {
+            error: (issue) =>
+              issue.input === undefined
+                ? `status is required: pass one of ${VERDICT_STATUSES.join(", ")}`
+                : `status must be one of ${VERDICT_STATUSES.join(", ")}`,
+          })
+          .describe("Required. Your decision on the finding."),
         rationale: z.string().min(1),
         evidenceLines: z
           .array(z.string())

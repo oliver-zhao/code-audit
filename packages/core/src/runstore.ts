@@ -9,6 +9,7 @@ import {
   createFinding,
   dedupeFindings,
   disambiguateFingerprints,
+  isFloatingResolved,
   SEVERITIES,
   severityAtLeast,
   sortFindings,
@@ -2378,6 +2379,15 @@ export function recordVerdict(
     const finding = findTarget(run, target);
     const strict = input.strictEvidence === true || run.verdictsDocument.strictEvidence === true;
     if (strict) assertStrictEvidence(input.status, shaped, finding);
+    // A version the scanner resolved that the project does not pin: no
+    // verdict raises it (`applyVerdictConfidence`), suppressed or not.
+    const floating = isFloatingResolved(finding) && (input.status === "confirmed" || input.status === "likely");
+    const floatingText =
+      `${printable(finding.package ?? "this package", 80)} ${printable(finding.installedVersion ?? "", 40)} is a version ` +
+      `${printable(finding.resolvedBy ?? "the scanner", 40)} resolved on the day of the scan; the project does not pin it, so the ` +
+      "repository cannot show which version is installed. The record stays a low-confidence candidate (counted only when " +
+      "the run counts low confidence, --min-confidence low). Tell the user to pin the package (a lockfile or an exact " +
+      "version) and scan again: a pinned version counts";
     if (finding.suppression) {
       const by = suppressionSourceText(finding);
       notices.push(
@@ -2389,14 +2399,19 @@ export function recordVerdict(
             ? `${finding.id} was suppressed by ${by}; your confirmed verdict overrides the suppression and puts the hotspot back in ` +
                 "the hotspot list (the suppression stays on record). Hotspots never count: promote it with audit_add_finding " +
                 "(hotspot_id) if it is a vulnerability"
-            : `${finding.id} was suppressed by ${by}; your confirmed verdict overrides the suppression: it counts again and ` +
-                "the report lists it as a suppression overridden by review (the suppression stays on record)",
+            : floating
+              ? `${finding.id} was suppressed by ${by}; your confirmed verdict overrides the suppression (it stays on record), ` +
+                  `but ${floatingText}`
+              : `${finding.id} was suppressed by ${by}; your confirmed verdict overrides the suppression: it counts again and ` +
+                  "the report lists it as a suppression overridden by review (the suppression stays on record)",
       );
     } else if (finding.kind === "hotspot" && (input.status === "confirmed" || input.status === "likely")) {
       notices.push(
         `${finding.id} is a hotspot: a ${input.status} verdict records your review but keeps it out of the counts; ` +
           "promote it with audit_add_finding (hotspot_id) if it is a vulnerability",
       );
+    } else if (floating) {
+      notices.push(`${finding.id}: your ${input.status} verdict is recorded and shown, but ${floatingText}`);
     }
     const evidence = checkEvidenceLocations(run, shaped);
     assertDismissalJustified(finding, input.status, rawRationale, input.evidenceLines, evidence.control !== undefined);
