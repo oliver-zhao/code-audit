@@ -1,6 +1,6 @@
 {
   "name": "@s2stech/code-audit-core",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "code-audit engine: inventory, built-in rules, secret detection, dependency advisories (OSV), findings, baseline and Markdown/JSON/SARIF reports",
   "keywords": [
     "security",

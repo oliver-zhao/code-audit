@@ -1,6 +1,6 @@
 {
   "name": "@s2stech/code-audit",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "code-audit command line: scan, review, report, baseline, host adapter install, and the code-audit-mcp server",
   "keywords": [
     "security",

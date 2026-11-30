@@ -10,7 +10,7 @@ A security audit plugin for coding agents, with a deterministic scanning core.
 
 `code-audit` scans a local project for vulnerabilities, hard-coded secrets,
 risky configuration and vulnerable dependencies, and writes the candidates
-with their evidence to Markdown, JSON and SARIF. A coding agent (Claude Code,
+with their evidence to Markdown, HTML, JSON and SARIF. A coding agent (Claude Code,
 Codex, OpenCode, DSH) then reviews them through nine MCP tools: it reads the
 code around each candidate, records a verdict with a rationale, adds what the
 scanner missed and renders the final report. The same workflow is available
@@ -18,7 +18,7 @@ to a person on the command line and to CI.
 
 ```sh
 npm install -g @s2stech/code-audit    # Node.js 22 or later
-code-audit scan .                     # report in .audit/
+code-audit scan .                     # prints where the report is: .audit/<run>/report.html
 ```
 
 More in [Installation](#installation) and [Usage](#usage).
@@ -207,7 +207,7 @@ code-audit findings <run> --severity high
 code-audit read <run> app/server.py --start 15 --end 25
 code-audit verdict <run> AUD-2026-0001 --status confirmed \
   --rationale "name comes from request.args and is formatted into the SQL text"
-code-audit report <run> --format md            # report.md now carries the verdicts
+code-audit report <run> --format md            # report.md and report.html now carry the verdicts
 ```
 
 All review commands are in [Reviewing findings](#reviewing-findings), all

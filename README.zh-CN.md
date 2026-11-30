@@ -6,11 +6,11 @@
 
 面向编程 agent 的代码安全审计插件，核心是一个确定性的扫描器。
 
-`code-audit` 扫描本地项目里的漏洞、硬编码密钥、有风险的配置和带已知漏洞的依赖，把候选结果连同证据写成 Markdown、JSON 和 SARIF 报告。编程 agent（Claude Code、Codex、OpenCode、DSH）再通过 9 个 MCP 工具复核：读候选位置附近的代码、给出带理由的判定、补充扫描器漏掉的问题、生成最终报告。同一套流程也可以由人在命令行里完成，或者接入 CI。
+`code-audit` 扫描本地项目里的漏洞、硬编码密钥、有风险的配置和带已知漏洞的依赖，把候选结果连同证据写成 Markdown、HTML、JSON 和 SARIF 报告。编程 agent（Claude Code、Codex、OpenCode、DSH）再通过 9 个 MCP 工具复核：读候选位置附近的代码、给出带理由的判定、补充扫描器漏掉的问题、生成最终报告。同一套流程也可以由人在命令行里完成，或者接入 CI。
 
 ```sh
 npm install -g @s2stech/code-audit    # 需要 Node.js 22 或更高
-code-audit scan .                     # 报告写到 .audit/
+code-audit scan .                     # 结束时打印报告位置：.audit/<run>/report.html
 ```
 
 详见[安装](#安装)和[使用](#使用)。
@@ -147,7 +147,7 @@ code-audit findings <run> --severity high
 code-audit read <run> app/server.py --start 15 --end 25
 code-audit verdict <run> AUD-2026-0001 --status confirmed \
   --rationale "name comes from request.args and is formatted into the SQL text"
-code-audit report <run> --format md            # report.md 现在带上了判定
+code-audit report <run> --format md            # report.md 和 report.html 现在都带上了判定
 ```
 
 ### 在 agent 里使用
@@ -308,7 +308,7 @@ code-audit scan fixtures/clean      --offline --no-external --out /tmp/ca-clean 
 - Semgrep 作为 Opengrep 的替代被支持，但从未在测试中实际运行过。
 - Windows 没有测试过。
 
-本版本的变化和已知局限见 [CHANGELOG.md](CHANGELOG.md)（0.6.3）。在公开项目上的实测结果和当时发现的已知局限记录在早期开发阶段的报告 [docs/M4_REPORT.md](docs/M4_REPORT.md) 和 [docs/PY1_REPORT.md](docs/PY1_REPORT.md) 里，其中的数字早于 0.3.0。
+本版本的变化和已知局限见 [CHANGELOG.md](CHANGELOG.md)（0.7.0）。在公开项目上的实测结果和当时发现的已知局限记录在早期开发阶段的报告 [docs/M4_REPORT.md](docs/M4_REPORT.md) 和 [docs/PY1_REPORT.md](docs/PY1_REPORT.md) 里，其中的数字早于 0.3.0。
 
 ## 许可证
 
