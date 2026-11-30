@@ -7,6 +7,8 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-11-30
+
 Found by re-running the OpenCode and DSH host test on 0.6.1.
 
 ### Fixed
@@ -844,7 +846,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.2
 [0.6.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.1
 [0.6.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.0
 [0.5.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.5.0
