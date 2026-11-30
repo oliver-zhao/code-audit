@@ -7,6 +7,19 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **The progress line moves inside the long steps.** On a large project the
+  line stood still, seconds included, while the rules and the secret
+  detectors went through the files (each can take a minute on 17,000
+  files). Those two steps now show the files done (`matching rules
+  (5210/17160 files)`), the bar advances inside the step, and listing the
+  files shows how many were found so far. A spinner at the end of the line
+  turns as long as the scan is working, also while it waits for an external
+  tool or the network. `onProgress` of `scanProject`
+  reports such a step again as it advances (at most every 100 ms) with the
+  new `done` field.
+
 ## [0.7.0] - 2026-11-30
 
 ### Added

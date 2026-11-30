@@ -54,11 +54,13 @@ are (all of them are in the report under "Coverage and Limitations" and in
 `run.json`).
 
 While it runs, a scan started on a terminal shows one progress line on
-stderr (the step, a bar of the steps done and the seconds so far), which is
+stderr (the step, a bar of the steps done, the seconds so far and a
+spinner), which is
 removed when the scan ends. It is not shown with `--ci`, when `CI` is set,
 with `TERM=dumb` or when stderr is not a terminal, so the output a script
-reads is unchanged. The seconds advance while the scan waits for an external
-tool or the network, not inside the built-in steps.
+reads is unchanged. The steps that go through the files one by one (the
+rules, the secret detectors) show the files done, and the bar advances
+inside them.
 
 ## The numbers
 

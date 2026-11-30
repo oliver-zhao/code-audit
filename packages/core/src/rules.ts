@@ -2153,6 +2153,8 @@ export interface RuleScanResult {
 }
 
 export interface RuleScanOptions {
+  /** Called before each file is looked at, with its 1-based position (display only). */
+  onFile?: (position: number, total: number) => void;
   /** Wall-clock budget for one file, in milliseconds. */
   fileBudgetMs?: number;
   /**
@@ -2254,7 +2256,10 @@ export function scanRules(
   const inlineIgnore = options.inlineIgnore !== false;
   const usePrefilter = options.prefilter !== false;
 
+  let position = 0;
   for (const file of files) {
+    position += 1;
+    options.onFile?.(position, files.length);
     if (!file.scannable || file.language === "unknown") continue;
 
     const applicable = ruleSet.rules.filter((rule) => ruleMatchesFile(rule, file));

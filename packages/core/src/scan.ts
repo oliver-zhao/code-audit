@@ -164,6 +164,11 @@ export interface ScanProgress {
   steps: number;
   /** A count for the phase, when there is one (files, tools). */
   count?: number;
+  /**
+   * How many of `count` are done, for the steps that go file by file. Such a
+   * step is reported again as it advances (a few times a second at most).
+   */
+  done?: number;
 }
 
 export type EngineName =
@@ -694,7 +699,7 @@ function trivyScopeFilter(
 }
 
 export async function scanProject(options: ScanOptions): Promise<ScanResult> {
-  const reportProgress = (phase: ScanPhase, count?: number): void => {
+  const reportProgress = (phase: ScanPhase, count?: number, done?: number): void => {
     if (!options.onProgress) return;
     try {
       options.onProgress({
@@ -702,10 +707,26 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         step: SCAN_PHASES.indexOf(phase) + 1,
         steps: SCAN_PHASES.length,
         ...(count !== undefined ? { count } : {}),
+        ...(done !== undefined ? { done } : {}),
       });
     } catch {
       // Display only.
     }
+  };
+  // Progress inside a step: at most one report every 100 ms.
+  let lastProgressMs = 0;
+  const fileProgress = (phase: ScanPhase) =>
+    options.onProgress
+      ? (position: number, total: number): void => {
+          const now = Date.now();
+          if (now - lastProgressMs < 100) return;
+          lastProgressMs = now;
+          reportProgress(phase, total, position - 1);
+        }
+      : undefined;
+  const withFileProgress = (phase: ScanPhase): { onFile?: (position: number, total: number) => void } => {
+    const onFile = fileProgress(phase);
+    return onFile ? { onFile } : {};
   };
   const started = (options.now ?? (() => new Date()))();
   const startedMs = Date.now();
@@ -964,6 +985,16 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // The SARIF files of `--import` are input, not source: never inventoried.
     reportProgress("inventory");
     const inv = inventory(validated.root, {
+      ...(options.onProgress
+        ? {
+            onDirectory: (filesSoFar: number): void => {
+              const now = Date.now();
+              if (now - lastProgressMs < 100) return;
+              lastProgressMs = now;
+              reportProgress("inventory", filesSoFar);
+            },
+          }
+        : {}),
       ownRunDirs: [runDir],
       untrusted,
       ...(options.imports && options.imports.length > 0
@@ -972,7 +1003,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     });
     if (builtinEnabled) reportProgress("rules", inv.files.length);
     const ruleScan = builtinEnabled
-      ? scanRules(inv.files, ruleSet, { inlineIgnore: !noInlineIgnore })
+      ? scanRules(inv.files, ruleSet, { inlineIgnore: !noInlineIgnore, ...withFileProgress("rules") })
       : emptyRuleScan();
     // Files recognised as the tool's own output are not matched against rules
     // but still go through the secret detectors.
@@ -995,6 +1026,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     if (builtinEnabled) reportProgress("secrets", inv.files.length + inv.toolOutput.length);
     const secretScan = builtinEnabled
       ? scanSecrets([...inv.files, ...inv.toolOutput], {
+          ...withFileProgress("secrets"),
           lineRedactions: (file) => ruleScan.redactions.get(file),
           onValue: (finding, value) => {
             if (value !== undefined) {

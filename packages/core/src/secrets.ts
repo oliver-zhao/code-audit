@@ -357,6 +357,8 @@ function isNonSecretValue(value: string): boolean {
 }
 
 export interface SecretScanOptions {
+  /** Called before each file is looked at, with its 1-based position (display only). */
+  onFile?: (position: number, total: number) => void;
   /**
    * Column ranges (per 1-based line) that a `redactEvidence` rule matched in a
    * file; they are masked in the evidence of secret findings on that line too.
@@ -403,7 +405,10 @@ export function scanSecrets(
   const warnings: string[] = [];
   let scannedFiles = 0;
 
+  let position = 0;
   for (const file of files) {
+    position += 1;
+    options.onFile?.(position, files.length);
     if (!file.scannable && !file.isLockfile) continue;
     const highConfidenceOnly = !file.scannable;
 

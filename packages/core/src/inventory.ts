@@ -457,6 +457,8 @@ function looksBinary(buffer: Buffer): boolean {
 }
 
 export interface InventoryOptions {
+  /** Called for each directory read, with the files listed so far (display only). */
+  onDirectory?: (filesSoFar: number) => void;
   excludes?: string[];
   maxFileSize?: number;
   /**
@@ -789,6 +791,7 @@ export function inventory(
   };
 
   const walk = (dir: string, parentInPackage: boolean, parentTreeRoot: string | undefined): void => {
+    options.onDirectory?.(files.length);
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });

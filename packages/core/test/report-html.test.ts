@@ -231,16 +231,26 @@ describe("report.html of a scan", () => {
     for (const match of html.matchAll(/href="#(s\d+)"/g)) expect(html).toContain(` id="${match[1]}"`);
   });
 
-  it("reports each step of the scan once, in order", () => {
-    expect(phases.map((progress) => progress.phase)).toEqual(
-      SCAN_PHASES.filter((phase) => phases.some((progress) => progress.phase === phase)),
-    );
-    expect(phases.map((progress) => progress.phase)).toEqual(expect.arrayContaining(["inventory", "rules", "secrets", "dependencies", "report"]));
+  it("reports the steps of the scan in order, and the file-by-file steps as they advance", () => {
+    const order = phases.map((progress) => progress.phase).filter((phase, index, all) => phase !== all[index - 1]);
+    expect(order).toEqual(SCAN_PHASES.filter((phase) => order.includes(phase)));
+    expect(order).toEqual(expect.arrayContaining(["inventory", "rules", "secrets", "dependencies", "report"]));
     for (const progress of phases) {
       expect(progress.steps).toBe(SCAN_PHASES.length);
       expect(progress.step).toBe(SCAN_PHASES.indexOf(progress.phase) + 1);
+      if (progress.done !== undefined) {
+        expect(["rules", "secrets"]).toContain(progress.phase);
+        expect(progress.done).toBeGreaterThanOrEqual(0);
+        expect(progress.done).toBeLessThan(progress.count as number);
+      }
     }
-    expect(phases.find((progress) => progress.phase === "rules")?.count).toBeGreaterThan(0);
+    const rules = phases.filter((progress) => progress.phase === "rules");
+    expect(rules[0]?.count).toBeGreaterThan(0);
+    expect(rules[0]?.done).toBeUndefined();
+    // At most one report every 100 ms inside a step: far fewer than the files.
+    expect(rules.length).toBeLessThan((rules[0]?.count as number) / 2);
+    const dones = rules.flatMap((progress) => (progress.done === undefined ? [] : [progress.done]));
+    expect(dones).toEqual([...dones].sort((left, right) => left - right));
   });
 
   it("is rendered in Chinese with --lang zh", async () => {
@@ -387,12 +397,14 @@ describe("what scan shows at a terminal", () => {
     const tty = { isTTY: true, write: (text: string) => written.push(text) };
     const line = scanProgressLine(true, tty, {});
     line.update(progress);
+    line.update({ phase: "rules", step: 2, steps: 6, count: 22, done: 11 });
     line.update({ phase: "external", step: 4, steps: 6, count: 3 });
     line.done();
     line.done();
     expect(written).toEqual([
-      "\r\x1b[2K[##----------] 2/6 matching rules (22 files)... 0s",
-      "\r\x1b[2K[######------] 4/6 running external tools (3)... 0s",
+      "\r\x1b[2K[##----------] 2/6 matching rules (22 files)... 0s |",
+      "\r\x1b[2K[###---------] 2/6 matching rules (11/22 files)... 0s /",
+      "\r\x1b[2K[######------] 4/6 running external tools (3)... 0s -",
       "\r\x1b[2K",
     ]);
     for (const [wanted, stream, env] of [

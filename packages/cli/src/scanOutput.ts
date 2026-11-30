@@ -14,10 +14,12 @@ const PROGRESS_TEXT: Record<ScanPhase, string> = {
   report: "writing reports",
 };
 
+const SPINNER = ["|", "/", "-", "\\"];
+
 /**
  * The progress line of a scan: one line on stderr, rewritten in place, and
- * removed when the scan ends: the step, a bar of the steps done and the
- * seconds since the start. Only on a terminal (never in CI
+ * removed when the scan ends: the step, a bar of the steps done, the
+ * seconds since the start and a spinner. Only on a terminal (never in CI
  * or when stderr is a file or a pipe), so nothing a script reads changes.
  */
 export function scanProgressLine(
@@ -28,18 +30,30 @@ export function scanProgressLine(
   const active = wanted && stream.isTTY === true && !env.CI && env.TERM !== "dumb";
   let shown = false;
   let last: ScanProgress | undefined;
+  let frame = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   const startedMs = Date.now();
   const draw = (): void => {
     if (!last) return;
     const width = 12;
-    const filled = Math.round(((last.step - 1) / last.steps) * width);
+    const within =
+      last.done !== undefined && last.count ? Math.min(1, Math.max(0, last.done / last.count)) : 0;
+    const filled = Math.floor(((last.step - 1 + within) / last.steps) * width);
     const bar = `${"#".repeat(filled)}${"-".repeat(width - filled)}`;
     const count =
-      last.count === undefined ? "" : last.phase === "external" ? ` (${last.count})` : ` (${last.count} files)`;
+      last.count === undefined
+        ? ""
+        : last.phase === "external"
+          ? ` (${last.count})`
+          : last.done !== undefined
+            ? ` (${last.done}/${last.count} files)`
+            : ` (${last.count} files)`;
     const seconds = Math.floor((Date.now() - startedMs) / 1000);
+    // A spinner at the end turns with every redraw: the sign that it is alive.
+    const spinner = SPINNER[frame % SPINNER.length];
+    frame += 1;
     stream.write(
-      `\r\x1b[2K[${bar}] ${last.step}/${last.steps} ${PROGRESS_TEXT[last.phase]}${count}... ${seconds}s`,
+      `\r\x1b[2K[${bar}] ${last.step}/${last.steps} ${PROGRESS_TEXT[last.phase]}${count}... ${seconds}s ${spinner}`,
     );
     shown = true;
   };
@@ -48,9 +62,9 @@ export function scanProgressLine(
       if (!active) return;
       last = progress;
       draw();
-      // The seconds keep counting while a step waits for a tool or the network.
+      // The seconds and the spinner keep going while a step waits for a tool or the network.
       if (!timer) {
-        timer = setInterval(draw, 1000);
+        timer = setInterval(draw, 150);
         timer.unref();
       }
     },
