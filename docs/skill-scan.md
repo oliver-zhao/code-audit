@@ -311,12 +311,12 @@ usual run files it holds `skill.json` and, with `md` in `--format`,
 the scan, `read` / `search` on such a run cannot show source lines.
 
 `skill.json` (`schemaVersion: 1`; the zod schema is exported as
-`SkillScanDocumentSchema` from `@code-audit/core`):
+`SkillScanDocumentSchema` from `@s2stech/code-audit-core`):
 
 ```json
 {
   "schemaVersion": 1,
-  "tool": { "name": "code-audit", "version": "0.6.2" },
+  "tool": { "name": "code-audit", "version": "0.6.3" },
   "target": { "input": "./downloads/pdf-helper.zip", "kind": "archive" },
   "recursive": false,
   "runId": "...",

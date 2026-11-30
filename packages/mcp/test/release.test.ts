@@ -16,7 +16,7 @@ import {
   scanRules,
   toolRootDir,
   type InventoryFile,
-} from "@code-audit/core";
+} from "@s2stech/code-audit-core";
 import { MCP_SERVER_VERSION, createAuditServer } from "../src/index.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -68,7 +68,7 @@ describe("release consistency", () => {
         bin?: Record<string, string>;
         dependencies?: Record<string, string>;
       };
-      expect(manifest.name).toBe(`@code-audit/${name}`);
+      expect(manifest.name).toBe(name === "cli" ? "@s2stech/code-audit" : `@s2stech/code-audit-${name}`);
       expect(manifest.private).toBeUndefined();
       expect(manifest.license).toBe("Apache-2.0");
       expect(manifest.type).toBe("module");
@@ -83,7 +83,7 @@ describe("release consistency", () => {
       expect(fs.existsSync(path.join(repoRoot, "packages", name, "README.md"))).toBe(true);
       // Workspace packages depend on each other by workspace range only.
       for (const [dependency, range] of Object.entries(manifest.dependencies ?? {})) {
-        if (dependency.startsWith("@code-audit/")) expect(range).toBe("workspace:*");
+        if (dependency.startsWith("@s2stech/")) expect(range).toBe("workspace:*");
       }
     }
     const cliManifest = json("packages/cli/package.json") as { bin: Record<string, string> };

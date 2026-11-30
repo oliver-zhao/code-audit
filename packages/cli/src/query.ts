@@ -24,7 +24,7 @@ import {
   type ResolveRunOptions,
   type Severity,
   type TraceStep,
-} from "@code-audit/core";
+} from "@s2stech/code-audit-core";
 
 class QueryError extends Error {}
 

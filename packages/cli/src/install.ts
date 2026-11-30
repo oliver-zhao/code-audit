@@ -7,7 +7,7 @@ import {
   parseTomlSubset,
   toolRootDir,
   validateAuditRoot,
-} from "@code-audit/core";
+} from "@s2stech/code-audit-core";
 
 /**
  * `code-audit install`: write a host adapter into a project.
@@ -186,7 +186,7 @@ const SKILL_HISTORY = [
   "b02361f1a60656cd01542de465b05cce7a8a35ff3ae66af6f361771f35fdabe2", // 0.4.0
   "92c9e8a705c8fb160e0ca8249635d7d0a094633b5f2d6c7768a85302c69eabb0", // 0.5.0
   "e65347c6c430ad82ddd8dfe4df2eac6bf8b8040705acb1cf978ce20d32e44866", // 0.6.0
-  "901930ecd1c2a6b048e7acf27aa14eb05f01c7c89b90aa880aada568f6965a8c", // 0.6.1, 0.6.2 (unchanged)
+  "901930ecd1c2a6b048e7acf27aa14eb05f01c7c89b90aa880aada568f6965a8c", // 0.6.1, 0.6.2, 0.6.3 (unchanged)
 ];
 
 function sha256(content: string): string {
@@ -299,7 +299,7 @@ function readCodexCommand(block: string): string | undefined {
 export function bundledMcpCommand(): string {
   const checkout = monorepoRootDir();
   if (checkout !== undefined) return path.join(checkout, "bin", "code-audit-mcp");
-  // <prefix>/node_modules/@code-audit/cli/dist/install.js
+  // <prefix>/node_modules/@s2stech/code-audit/dist/install.js
   const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const modulesDir = path.resolve(packageDir, "../..");
   const name = process.platform === "win32" ? "code-audit-mcp.cmd" : "code-audit-mcp";
@@ -318,14 +318,16 @@ export function bundledMcpCommand(): string {
 }
 
 /**
- * A launcher counts only when it leads into a `@code-audit` package: on POSIX
+ * A launcher counts only when it leads into one of our packages
+ * (`@s2stech/code-audit*`): on POSIX
  * package managers create it as a symbolic link to the package's script, so
  * an unrelated file that happens to have the same name is not taken.
  */
 function isOwnLauncher(file: string): boolean {
   if (process.platform === "win32") return true;
   try {
-    return fs.realpathSync(file).split(path.sep).includes("@code-audit");
+    const parts = fs.realpathSync(file).split(path.sep);
+    return parts.some((part, index) => part === "@s2stech" && (parts[index + 1] ?? "").startsWith("code-audit"));
   } catch {
     return false;
   }

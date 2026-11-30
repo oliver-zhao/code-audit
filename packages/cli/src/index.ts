@@ -39,8 +39,8 @@ import {
   SBOM_FORMATS,
   SBOM_RUN_FILE,
   type SbomFormat,
-} from "@code-audit/core";
-import { runMcpServer } from "@code-audit/mcp";
+} from "@s2stech/code-audit-core";
+import { runMcpServer } from "@s2stech/code-audit-mcp";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -1215,7 +1215,7 @@ async function runBaselineCommand(args: string[]): Promise<number> {
   if (!ref) throw new CliError("baseline requires a run id or run directory");
 
   const { effectiveFindings, loadRun, resolveBaselineOutput, writeBaselineFile } =
-    await import("@code-audit/core");
+    await import("@s2stech/code-audit-core");
   const loaded = loadRun(ref);
   for (const notice of loaded.notices) process.stderr.write(`warning: ${notice}\n`);
   // Every finding of the run that is not suppressed, including those a

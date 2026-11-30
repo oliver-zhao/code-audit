@@ -60,7 +60,7 @@ for (const relative of WORKSPACES) {
   if (!fs.existsSync(manifestPath)) continue;
   const manifest = readJson(manifestPath);
   for (const name of Object.keys(manifest.dependencies ?? {})) {
-    if (name.startsWith("@code-audit/")) continue;
+    if (name.startsWith("@s2stech/")) continue;
     queue.push({ name, from: path.dirname(manifestPath) });
   }
 }

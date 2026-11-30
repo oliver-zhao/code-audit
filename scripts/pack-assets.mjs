@@ -6,7 +6,7 @@
 // files a package needs at run time are copied into it before packing:
 //
 // - every package: LICENSE and NOTICE;
-// - @code-audit/core: `assets/`, which `toolRootDir()` (packages/core/src/meta.ts)
+// - @s2stech/code-audit-core: `assets/`, which `toolRootDir()` (packages/core/src/meta.ts)
 //   uses when the code does not run from a checkout: the rule files, the
 //   skill, and the adapter files the installer writes or the inventory
 //   recognises.
@@ -49,7 +49,7 @@ if (!clean) {
   for (const name of LEGAL) {
     fs.copyFileSync(path.join(repoRoot, name), path.join(packageDir, name));
   }
-  if (manifest.name === "@code-audit/core") {
+  if (manifest.name === "@s2stech/code-audit-core") {
     for (const relative of CORE_ASSETS) {
       const target = path.join(assetsDir, relative);
       fs.mkdirSync(path.dirname(target), { recursive: true });

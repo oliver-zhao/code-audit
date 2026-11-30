@@ -20,10 +20,10 @@ importers:
 
   packages/cli:
     dependencies:
-      '@code-audit/core':
+      '@s2stech/code-audit-core':
         specifier: workspace:*
         version: link:../core
-      '@code-audit/mcp':
+      '@s2stech/code-audit-mcp':
         specifier: workspace:*
         version: link:../mcp
 
@@ -38,12 +38,12 @@ importers:
 
   packages/mcp:
     dependencies:
-      '@code-audit/core':
-        specifier: workspace:*
-        version: link:../core
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
+      '@s2stech/code-audit-core':
+        specifier: workspace:*
+        version: link:../core
       zod:
         specifier: ^4.6.7
         version: 4.6.7

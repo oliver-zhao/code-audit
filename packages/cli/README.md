@@ -1,4 +1,4 @@
-# @code-audit/cli
+# @s2stech/code-audit
 
 The command line of [code-audit](https://github.com/oliver-zhao/code-audit), a
 deterministic source-code security scanner: built-in rules, secret detection

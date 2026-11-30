@@ -10,7 +10,7 @@ import path from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { allowSensitiveRoot, resetAllowedSensitiveRoots, validateAuditRoot } from "@code-audit/core";
+import { allowSensitiveRoot, resetAllowedSensitiveRoots, validateAuditRoot } from "@s2stech/code-audit-core";
 import { parseServerArgs, resolveServerBase } from "../src/index.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));

@@ -32,14 +32,16 @@ const FORBIDDEN =
   /(^|\/)(fixtures|test|tests|src|node_modules|\.tools|\.audit|\.tmp-test-[^/]*)\/|\.map$|\.tsbuildinfo$|\.test\.[cm]?[jt]s$/;
 
 const version = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version;
+/** npm name of a workspace package: the CLI is the unsuffixed one. */
+const packageName = (name) => (name === "cli" ? "@s2stech/code-audit" : `@s2stech/code-audit-${name}`);
 const tarballs = [];
 for (const name of ["core", "mcp", "cli"]) {
   run("pnpm", ["pack", "--pack-destination", packs], { cwd: path.join(repoRoot, "packages", name) });
-  const tarball = path.join(packs, `code-audit-${name}-${version}.tgz`);
+  const tarball = path.join(packs, `${packageName(name).slice(1).replace("/", "-")}-${version}.tgz`);
   tarballs.push(tarball);
   const files = run("tar", ["tzf", tarball]).split("\n").filter(Boolean);
   const size = fs.statSync(tarball).size;
-  process.stdout.write(`\n@code-audit/${name}: ${files.length} files, ${(size / 1024).toFixed(1)} kB packed\n`);
+  process.stdout.write(`\n${packageName(name)}: ${files.length} files, ${(size / 1024).toFixed(1)} kB packed\n`);
   const byTop = new Map();
   for (const file of files) {
     const top = file.split("/").slice(1, 2).join("/");
@@ -64,14 +66,14 @@ for (const name of ["core", "mcp", "cli"]) {
 
 process.stdout.write("\nInstalling the tarballs into an empty project (npm)...\n");
 // The tarballs are named both as dependencies and as overrides, so npm takes
-// @code-audit/* from the local files and never asks the registry for them
+// @s2stech/code-audit* from the local files and never asks the registry for them
 // (checked below: the packages are not published).
 const spec = Object.fromEntries(
-  ["core", "mcp", "cli"].map((name, index) => [`@code-audit/${name}`, `file:${tarballs[index]}`]),
+  ["core", "mcp", "cli"].map((name, index) => [packageName(name), `file:${tarballs[index]}`]),
 );
 fs.writeFileSync(
   path.join(app, "package.json"),
-  `${JSON.stringify({ name: "pack-check", private: true, dependencies: spec, overrides: { "@code-audit/core": spec["@code-audit/core"], "@code-audit/mcp": spec["@code-audit/mcp"] } }, null, 2)}\n`,
+  `${JSON.stringify({ name: "pack-check", private: true, dependencies: spec, overrides: { "@s2stech/code-audit-core": spec["@s2stech/code-audit-core"], "@s2stech/code-audit-mcp": spec["@s2stech/code-audit-mcp"] } }, null, 2)}\n`,
 );
 const npm = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel", "http"], {
   cwd: app,
@@ -84,7 +86,7 @@ if (npm.status !== 0) {
 const ownRequests = `${npm.stdout}${npm.stderr}`
   .split("\n")
   .filter((line) => /http fetch/.test(line) && /code-audit/i.test(line));
-check(ownRequests.length === 0, "npm made no registry request for @code-audit/* packages");
+check(ownRequests.length === 0, "npm made no registry request for @s2stech/code-audit* packages");
 const appReal = fs.realpathSync(app);
 const bin = (name) => path.join(app, "node_modules", ".bin", name);
 const cli = (args, options = {}) => {
@@ -173,6 +175,7 @@ const EXPECTED_TOOLS = [
   "audit_add_finding",
   "audit_report",
   "audit_skill",
+  "audit_verify_fix",
 ];
 check(
   JSON.stringify(tools.map((tool) => tool.name).sort()) === JSON.stringify([...EXPECTED_TOOLS].sort()),

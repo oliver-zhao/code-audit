@@ -1,6 +1,6 @@
 {
-  "name": "@code-audit/mcp",
-  "version": "0.6.2",
+  "name": "@s2stech/code-audit-mcp",
+  "version": "0.6.3",
   "description": "code-audit MCP server (stdio): audit_* tools for agent hosts",
   "keywords": [
     "security",
@@ -54,7 +54,7 @@
     "postpack": "node ../../scripts/pack-assets.mjs --clean"
   },
   "dependencies": {
-    "@code-audit/core": "workspace:*",
+    "@s2stech/code-audit-core": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
   }

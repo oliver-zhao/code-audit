@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { scanProject } from "@code-audit/core";
+import { scanProject } from "@s2stech/code-audit-core";
 import { createAuditServer } from "../src/index.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));

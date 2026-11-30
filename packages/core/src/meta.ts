@@ -3,10 +3,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Version of the tool. Must equal `version` in every package.json (tested). */
-export const TOOL_VERSION = "0.6.2";
+export const TOOL_VERSION = "0.6.3";
 export const TOOL_NAME = "code-audit";
 
-/** Directory of the `@code-audit/core` package (the parent of `dist/`). */
+/** Directory of the `@s2stech/code-audit-core` package (the parent of `dist/`). */
 function corePackageDir(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 }
@@ -42,7 +42,7 @@ let cachedToolRoot: string | undefined;
  * `skills/` and the adapter sources under `adapters/`.
  *
  * - In a checkout of the repository this is the repository root.
- * - In an installed package it is `<@code-audit/core>/assets`, a copy of those
+ * - In an installed package it is `<@s2stech/code-audit-core>/assets`, a copy of those
  *   directories made when the package is packed (`scripts/pack-assets.mjs`).
  */
 export function toolRootDir(): string {

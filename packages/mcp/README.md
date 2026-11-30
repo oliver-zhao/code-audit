@@ -1,4 +1,4 @@
-# @code-audit/mcp
+# @s2stech/code-audit-mcp
 
 The stdio [Model Context Protocol](https://modelcontextprotocol.io) server of
 [code-audit](https://github.com/oliver-zhao/code-audit). It exposes the audit
@@ -11,7 +11,7 @@ review.
 code-audit-mcp        # speaks MCP on stdin/stdout, diagnostics on stderr
 ```
 
-`@code-audit/cli` installs the same `code-audit-mcp` command together with the
+`@s2stech/code-audit` installs the same `code-audit-mcp` command together with the
 `code-audit` CLI; install this package on its own only when you need the
 server without the CLI.
 

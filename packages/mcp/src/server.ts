@@ -57,7 +57,7 @@ import {
   type VerdictRole,
   type VerdictStatus,
   redactText,
-} from "@code-audit/core";
+} from "@s2stech/code-audit-core";
 
 export const MCP_SERVER_NAME = "code-audit";
 /** The server reports the version of the tool it belongs to. */
@@ -762,7 +762,7 @@ async function startAudit(base: ServerBase, args: Record<string, unknown>): Prom
       : undefined;
   // `history`: true or a revision range, validated before the run starts
   // (the same check as `--history=<range>`).
-  const { parseHistoryOption } = await import("@code-audit/core");
+  const { parseHistoryOption } = await import("@s2stech/code-audit-core");
   const historyOption = parseHistoryOption(args.history);
   const history = historyOption ? (historyOption.range ?? true) : undefined;
   if (args.diffLines === true && !(typeof args.since === "string" && args.since.trim())) {

@@ -7,6 +7,18 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-11-30
+
+### Changed
+
+- The npm packages are renamed for publication under the `@s2stech` scope:
+  `@code-audit/cli` is now `@s2stech/code-audit`, `@code-audit/core` is
+  `@s2stech/code-audit-core` and `@code-audit/mcp` is
+  `@s2stech/code-audit-mcp`. The old names were never published. The commands
+  (`code-audit`, `code-audit-mcp`), the MCP server name and the adapter files
+  are unchanged; code that imports the library changes its import to
+  `@s2stech/code-audit-core`. No change in behaviour.
+
 ## [0.6.2] - 2026-11-30
 
 Found by re-running the OpenCode and DSH host test on 0.6.1.
@@ -846,7 +858,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.3
 [0.6.2]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.2
 [0.6.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.1
 [0.6.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.0
