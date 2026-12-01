@@ -7,6 +7,8 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-01
+
 ### Changed
 
 - **Fewer Python hotspots that cannot be a vulnerability.** On a 47,000-line
@@ -962,7 +964,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.7.1
 [0.7.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.7.0
 [0.6.3]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.3
 [0.6.2]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.6.2
