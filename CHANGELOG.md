@@ -9,6 +9,64 @@ Before 1.0, minor versions may contain breaking changes.
 
 ### Changed
 
+- **Fewer Python hotspots that cannot be a vulnerability.** On a 47,000-line
+  trading project the scan listed 209 hotspots and a reviewing model read
+  none of them; 164 were `execute` calls whose SQL text is a string literal.
+  The same project now has 39.
+  - `py-sql-api` no longer reports a call whose SQL text is a plain string
+    literal (also triple-quoted, or several adjacent literals). A variable,
+    a call or an attribute is still reported. As before, what stands behind
+    column 2,000 of a line is not matched (the scan warns about such lines),
+    so a literal followed by `+ x` out there now gives no hotspot.
+  - `py-sql-dynamic` now sees an f-string written over several lines: a
+    triple-quoted f-string whose placeholder is on a later line, and adjacent
+    f-string pieces where a later piece has the placeholder. Before, both
+    were reported by `py-sql-api` with the wrong message. The same applies to
+    every other Python rule that looks for a string built at runtime
+    (command execution among them). The text of the later lines of a
+    triple-quoted string is still not read, so a value formatted in there is
+    a hotspot, not a `py-sql-injection` finding.
+  - A placeholder that builds a list of parameter marks
+    (`IN ({",".join("?" * len(ids))})`) is a hotspot, not a
+    `py-sql-injection` finding.
+  - `py-path-api` no longer reports `os.path.join` when every segment after
+    the first is a literal or an ALL_CAPS constant and the first is a literal
+    or an expression that does not start with one
+    (`os.path.join("data", "x")`, `os.path.join(cur, _DATA_SUBPATH)`,
+    `os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "x.json")`).
+    Each join of a statement is now judged on its own: before, a join with a
+    variable was dropped when another join in the same statement had only
+    literals.
+  - `py-timing-unsafe-compare` runs only in a file that mentions signing,
+    hashing, a token, a secret, a credential or request headers somewhere:
+    `sig == trend` in signal processing code is no longer reported. A
+    comparison of a `sig` in a file with none of these words is not reported
+    either.
+- **The report says at the top what was not looked at.** Up to three lines
+  follow the summary numbers when they apply: requirements files (and
+  `Pipfile.lock` entries) without an exact version, which were not checked
+  for known vulnerabilities; an offline run, in which the built-in engine
+  checked no dependency at all; and source files in languages that have no
+  rules (MQL, PHP, Ruby, Kotlin, PowerShell outside a skill, SQL and
+  others), which are read for secrets only ("Coverage and Limitations" has
+  this line too). Before, these were visible only as a warning near the end
+  or not at all. A requirements file whose names are all pinned by another
+  file in the same directory (a `pip freeze`, a `uv.lock`) is not listed: its
+  warning then says where the versions were checked.
+- **The warning for a requirements file without exact versions says what
+  happened and what to do.** `26 unpinned entries not parsed (unresolved
+  transitive dependencies)` is now `26 entries have no exact version (a range
+  such as >=, or none) and were not checked for known vulnerabilities; to
+  cover them and their transitive dependencies, scan a file with exact
+  versions next to it (pip freeze > requirements-lock.txt in the project's
+  environment, or uv.lock / poetry.lock)`.
+- The `osv` engine line reads `325 dependency entries in the dependency
+  files, 308 distinct package versions queried` instead of `325 dependencies,
+  queried 308`: the difference is the same package version listed more than
+  once, and git or tarball sources.
+- **The skill tells the agent to read the hotspots.** Step 3 now asks for the
+  hotspot list after the findings, highest severity first, a verdict on each
+  one read, and a statement of how many are left when there are too many.
 - **The progress line moves inside the long steps.** On a large project the
   line stood still, seconds included, while the rules and the secret
   detectors went through the files (each can take a minute on 17,000

@@ -1888,9 +1888,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         ? "builtin engine not selected"
         : offline
           ? "offline mode; queries skipped"
-          : `${scaResult.packages.length} dependencies, queried ${scaResult.queriedPackages}` +
+          : `${scaResult.packages.length} dependency entries in the dependency files, ${scaResult.queriedPackages} distinct package versions queried` +
             (scaResult.unresolvedManifests.length > 0
-              ? `; ${scaResult.unresolvedManifests.length} manifest(s) with unresolved entries`
+              ? `; ${scaResult.unresolvedManifests.length} file(s) with entries that were not resolved or not checked (see Warnings)`
               : ""),
     });
 

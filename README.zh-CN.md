@@ -303,7 +303,7 @@ code-audit scan fixtures/clean      --offline --no-external --out /tmp/ca-clean 
 
 - 内置规则一次只匹配一条语句。Python 按逻辑行切分；C#、Java、JavaScript/TypeScript、Go、C/C++、Rust 由共用的 C 系词法分析器按语句切分；Dockerfile 按指令切分（含 `\` 续行）；跨行的 XML 开始标签算一个单元。其他文件类型（YAML、JSON、Terraform、shell、Markdown、Razor 等）逐行匹配，Terraform 的 HCL 不做解析。词法分析器分不清代码和字符串时（字符串没闭合、文件在注释或括号里结束），会放宽处理：该区域按普通行匹配，并给出警告。规则不跨语句、跨文件跟踪数据。Opengrep 数据流规则只在单个文件内跟踪，并且不经过类方法。
 - 不覆盖：授权与业务逻辑、竞态条件、密码学设计，以及任何需要运行代码才能发现的问题。XSS 只覆盖 C# 和 Razor 视图，以及 Go、Java、JavaScript、Python、Rust 里直接写入响应的情况，不覆盖一般的 HTML 模板文件：模板（`.html`、`.jinja`、`.vue`、`.svelte` 等）能识别但没有规则，Vue 和 Svelte 文件里的 `<script>` 也不会当作 JavaScript 分析。Spring Boot 配置只检查 `application*.yml` / `bootstrap*.yml`，不检查 `.properties` 文件。
-- 依赖结果取决于 lockfile 或固定的版本号，没有固定版本的条目在警告中计数。`pom.xml` 只读取版本号为字面值的直接依赖。没有自己 `packages.lock.json` 的 NuGet 项目只检查直接引用；版本范围、浮动版本和无法解析的 MSBuild 属性只在警告中计数，不做检查。来自 git 仓库或非 crates.io 仓库的 crate 只在警告中计数，不做检查。`yarn.lock`、`go.sum`、`composer.lock` 内置引擎不解析。
+- 依赖结果取决于 lockfile 或固定的版本号。没有确切版本的条目（如 `fastapi>=0.110`）不做漏洞检查，报告会在摘要里写明。Python 项目可以在 `requirements.txt` 旁边放一份带确切版本的文件：在项目实际运行的环境里执行 `pip freeze > requirements-lock.txt`，或使用 `uv.lock` / `poetry.lock`。`pom.xml` 只读取版本号为字面值的直接依赖。没有自己 `packages.lock.json` 的 NuGet 项目只检查直接引用；版本范围、浮动版本和无法解析的 MSBuild 属性只在警告中计数，不做检查。来自 git 仓库或非 crates.io 仓库的 crate 只在警告中计数，不做检查。`yarn.lock`、`go.sum`、`composer.lock` 内置引擎不解析。
 - 名为 `bin` 的目录默认不扫描（和 `build`、`dist`、`vendor` 等一样），Cargo 的 `src/bin` 除外；`--untrusted` 会读取它们。
 - Semgrep 作为 Opengrep 的替代被支持，但从未在测试中实际运行过。
 - Windows 没有测试过。

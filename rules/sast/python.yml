@@ -37,11 +37,20 @@ definitions:
   STARTREQ: '(?:\s*[\w.]{1,100}\(){0,4}\s*(?:{{REQ}})'
   # A plain (non f-) string literal on one line.
   STR: '[rbu]{0,2}(?:"(?:[^"\\\n]|\\.)*"|\x27(?:[^\x27\\\n]|\\.)*\x27)'
-  # The start of an f-string up to its first placeholder.
-  FSTR: '(?:f|fr|rf)(?:"(?:"")?[^"\n]{0,400}\{|\x27(?:\x27\x27)?[^\x27\n]{0,400}\{)'
+  # The start of an f-string up to its first placeholder. A triple-quoted
+  # f-string may have its first placeholder on a later line; the lexer blanks
+  # the literal text of those lines and the opening brace with it, so there
+  # the placeholder is seen as `name}`.
+  FSTR: '(?:f|fr|rf)(?:"""(?:[^"\\{}]|\\.|"(?!"")){0,8000}[{}]|\x27\x27\x27(?:[^\x27\\{}]|\\.|\x27(?!\x27\x27)){0,8000}[{}]|"(?:"")?[^"\n]{0,400}\{|\x27(?:\x27\x27)?[^\x27\n]{0,400}\{)'
+  # An f-string on one line without a placeholder (a piece of a statement
+  # written as adjacent literals, where a later piece has the placeholder).
+  FPLAIN: '(?:f|fr|rf)(?:"[^"\\\n{]{0,400}"|\x27[^\x27\\\n{]{0,400}\x27)'
+  # One or more adjacent plain (non f-) string literals, triple-quoted ones
+  # included: a constant.
+  PLAINSTRS: '(?:[rbu]{0,2}(?:"""(?:[^"\\]|\\.|"(?!"")){0,20000}"""|\x27\x27\x27(?:[^\x27\\]|\\.|\x27(?!\x27\x27)){0,20000}\x27\x27\x27|"(?!"")(?:[^"\\\n]|\\.){0,2000}"|\x27(?!\x27\x27)(?:[^\x27\\\n]|\\.){0,2000}\x27)\s*){1,40}'
   # A string built at runtime: f-string with a placeholder, literal followed
   # by + / % / .format(, or a name combined with a literal the same way.
-  DYN: '(?:(?:{{STR}}\s*){0,20}{{FSTR}}|(?:{{STR}}\s*){1,20}(?:\+|%\s*[\w(\[{]|\.format\()|[\w.\[\]]{1,200}\s*(?:\+\s*[rbuf]{0,2}["\x27]|%\s*[\w(]|\.format\())'
+  DYN: '(?:(?:(?:{{STR}}|{{FPLAIN}})\s*){0,20}{{FSTR}}|(?:{{STR}}\s*){1,20}(?:\+|%\s*[\w(\[{]|\.format\()|[\w.\[\]]{1,200}\s*(?:\+\s*[rbuf]{0,2}["\x27]|%\s*[\w(]|\.format\())'
   # The first argument of a sink is built at runtime or holds request data.
   # Written directly after the "\(" of the sink.
   DYNARG: '(?:\s*(?:{{DYN}})|{{FIRSTREQ}})'
@@ -54,11 +63,15 @@ definitions:
   # A placeholder, %s or concatenation in value position of a SQL statement
   # (after =, <, >, LIKE, IN ( or VALUES (),
   # or wrapped in SQL quotes. Values must be bound parameters, so this is never
-  # legitimate; a dynamic table or column name is not matched.
-  SQLVALUE: '(?:[=<>]|\bLIKE|\bIN\s*\(|\bVALUES\s*\()\s*(?:\\?[\x27"]?%?(?:\{[^{}:\n]{0,80}\}|%(?:\(\w{1,40}\))?s)|(?:\\?[\x27"]%?\s*)?["\x27]\s*\+)|\x27%?(?:%(?:\(\w{1,40}\))?s|\{[^{}:\n]{0,80}\})%?\x27'
+  # legitimate; a dynamic table or column name is not matched. A placeholder
+  # whose expression holds the literal '?' builds a list of bound-parameter
+  # marks with join (",".join("?" * len(ids))) and is not a value.
+  SQLVALUE: '(?:[=<>]|\bLIKE|\bIN\s*\(|\bVALUES\s*\()\s*(?:\\?[\x27"]?%?(?:\{(?![^{}\n]{0,80}join\s*\([^{}\n]{0,40}[\x27\"]\?[\x27\"])[^{}:\n]{0,80}\}|%(?:\(\w{1,40}\))?s)|(?:\\?[\x27"]%?\s*)?["\x27]\s*\+)|\x27%?(?:%(?:\(\w{1,40}\))?s|\{(?![^{}\n]{0,80}join\s*\([^{}\n]{0,40}[\x27\"]\?[\x27\"])[^{}:\n]{0,80}\})%?\x27'
   SQLWORD: '\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE|FROM|VALUES|DROP|CREATE|ALTER|PRAGMA|UNION|ORDER\s+BY)\b|sql|query|stmt|statement'
   SUBPROCESS: '(?:\bsubprocess\.(?:run|call|Popen|check_output|check_call)|(?<![\w.])(?:Popen|check_output|check_call))\s*\('
   TESTPATH: '(?:^|/)(?:tests?|testing)/|(?:^|/)(?:test_[^/]*|[^/]*_tests?|conftest)\.py$'
+  # A one-line string literal as a path segment.
+  PATHLIT: '[rbuRBU]?["\x27][^"\x27\n]{0,200}["\x27]'
   # An ALL_CAPS module constant as the first argument.
   CONSTARG: '\s*[A-Z][A-Z0-9_]{0,80}\s*[,)]'
 rules:
@@ -150,7 +163,9 @@ rules:
     languages: [python]
     patterns:
       - '(?:\.(?:execute|executemany|executescript|raw|read_sql|read_sql_query)|\bRawSQL|(?:(?<![\w.])|\b(?:sa|sqlalchemy|db)\.)text)\s*\(\s*{{DYN}}'
-      - '{{SQLWORD}}'
+      # The text of a triple-quoted f-string on its continuation lines is
+      # blanked by the lexer, so its SQL keywords cannot be seen.
+      - '{{SQLWORD}}|(?:f|fr|rf)(?:"""|\x27\x27\x27)[^\S\n]{0,200}\n'
     group: py-sql
     message: The SQL text is assembled with an f-string, concatenation, % or .format(), but not visibly in value position (for example a table name, a column list or a numeric %d). Confirm every interpolated part is a constant, an allowlisted identifier or a number.
     message_zh: SQL 文本由 f-string、拼接、% 或 .format() 拼装，但插入位置看起来不是取值位置（例如表名、列清单或数值 %d）。需确认每个插入部分都是常量、白名单内的标识符或数字。
@@ -166,10 +181,10 @@ rules:
     owasp: A03:2021
     languages: [python]
     pathExclude: '{{TESTPATH}}'
-    pattern: '\.(?:execute|executemany|executescript)\s*\('
+    pattern: '\.(?:execute|executemany|executescript)\s*\((?!\s*{{PLAINSTRS}}[,)])'
     group: py-sql
-    message: A database execute call is present; confirm the SQL text is constant and values are bound as parameters.
-    message_zh: 出现数据库 execute 调用；需确认 SQL 文本为常量且值通过参数绑定。
+    message: A database execute call takes its SQL text from a variable or an expression; confirm the text is constant and values are bound as parameters. A call whose SQL text is a plain string literal is not reported.
+    message_zh: 数据库 execute 调用的 SQL 文本来自变量或表达式；需确认文本为常量且值通过参数绑定。SQL 文本是普通字符串字面量的调用不报告。
     remediation: Use parameter placeholders and keep SQL text constant.
     remediation_zh: 使用参数占位符并保持 SQL 文本为常量。
     references:
@@ -665,11 +680,16 @@ rules:
     owasp: A01:2021
     languages: [python]
     pathExclude: '{{TESTPATH}}|(?:^|/)(?:setup|conf|noxfile|manage)\.py$|(?:^|/)docs?/'
-    pattern: '\bos\.path\.join\s*\('
-    notPattern: '\bos\.path\.join\s*\((?!\s*["\x27])(?:[^,()\n]|\([^()\n]{0,200}\)){1,200}(?:,\s*[rbu]?["\x27][^"\x27\n]{0,200}["\x27]\s*){1,20}(?:,\s*)?\)'
+    # Case-sensitive, so that an ALL_CAPS name can be told from a variable.
+    # Not reported (the lookahead, tested at each call so that a second join
+    # in the same statement is judged on its own): a first segment that is a
+    # literal or does not start with one, followed only by literals and
+    # ALL_CAPS constants.
+    flags: ''
+    pattern: '\bos\.path\.join\s*\((?!\s*(?:{{PATHLIT}}\s*|(?![rbufRBUF]{0,2}["\x27])(?=[^\s,)])(?:[^,()\n]|\((?:[^()\n]|\([^()\n]{0,200}\)){0,200}\)){1,200})(?:,\s*(?:{{PATHLIT}}|[A-Z_][A-Z0-9_]{1,80})\s*){1,20}(?:,\s*)?\))'
     group: py-path
-    message: A path is joined from segments; confirm no segment is influenced by untrusted input and the result stays inside the allowed directory. A join of a base directory with only literal segments is not reported.
-    message_zh: 路径由片段拼接；需确认各片段不受不可信输入影响，且结果位于允许目录内。基目录仅与字面量片段拼接时不报告。
+    message: A path is joined from segments; confirm no segment is influenced by untrusted input and the result stays inside the allowed directory. A join of a first segment with only literal segments or ALL_CAPS constants is not reported.
+    message_zh: 路径由片段拼接；需确认各片段不受不可信输入影响，且结果位于允许目录内。第一个片段之后只有字面量或全大写常量时不报告。
     remediation: Use basename or an allowlist, and verify the realpath.
     remediation_zh: 使用 basename 或白名单，并校验 realpath。
     references:

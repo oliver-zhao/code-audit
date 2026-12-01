@@ -80,6 +80,8 @@ export interface ScaPackage {
 export interface ParsedDependencies {
   packages: ScaPackage[];
   warnings: string[];
+  /** Names of the entries of a requirements file that give no exact version. */
+  unpinnedNames?: string[];
 }
 
 export interface HttpClient {
@@ -373,7 +375,7 @@ function pipOptionValue(
 
 type RequirementLine =
   | { kind: "pinned"; name: string; version: string }
-  | { kind: "unpinned" }
+  | { kind: "unpinned"; name: string }
   | { kind: "url" }
   | { kind: "other" };
 
@@ -396,7 +398,7 @@ function classifyRequirement(line: string): RequirementLine {
   if (optionIndex >= 0) rest = rest.slice(0, optionIndex);
   rest = rest.trim();
   if (rest.startsWith("(") && rest.endsWith(")")) rest = rest.slice(1, -1).trim();
-  if (rest === "") return { kind: "unpinned" };
+  if (rest === "") return { kind: "unpinned", name };
   if (!/^(?:===|==|~=|!=|<=|>=|<|>)/.test(rest)) return { kind: "other" };
   for (const clause of rest.split(",")) {
     const pinned = /^\s*(===|==)\s*([^\s,;]+)\s*$/.exec(clause);
@@ -405,7 +407,27 @@ function classifyRequirement(line: string): RequirementLine {
     if (!version || version.includes("*") || version.length > 128) continue;
     return { kind: "pinned", name, version };
   }
-  return { kind: "unpinned" };
+  return { kind: "unpinned", name };
+}
+
+function uncheckedVersions(count: number): string {
+  return `${count} ${count === 1 ? "entry has" : "entries have"} no exact version (a range such as >=, or none) and ${count === 1 ? "was" : "were"} not checked for known vulnerabilities`;
+}
+
+const UNCHECKED_ADVICE =
+  "; to cover them and their transitive dependencies, scan a file with exact versions next to it (`pip freeze > requirements-lock.txt` in the project's environment, or uv.lock / poetry.lock)";
+const UNCHECKED_WARNING =
+  /^.+: \d+ (?:entry has|entries have) no exact version \(a range such as >=, or none\) and (?:was|were) not checked for known vulnerabilities$/s;
+
+/**
+ * For the warning about dependency entries without an exact version: its
+ * text without the advice. Undefined for any other warning, also for one
+ * that only quotes these words in a file name: the whole text must have the
+ * form, so the report lifts nothing else into its summary.
+ */
+export function uncheckedDependenciesWarning(warning: string): string | undefined {
+  const head = warning.endsWith(UNCHECKED_ADVICE) ? warning.slice(0, -UNCHECKED_ADVICE.length) : warning;
+  return UNCHECKED_WARNING.test(head) ? head : undefined;
 }
 
 export function parseRequirements(
@@ -416,6 +438,7 @@ export function parseRequirements(
   const warnings: string[] = [];
   const packages: ScaPackage[] = [];
   let unpinned = 0;
+  const unpinnedNames: string[] = [];
   let urlEntries = 0;
   const root = options.root;
   const visited = options.visited ?? new Set<string>();
@@ -502,6 +525,7 @@ export function parseRequirements(
       urlEntries += 1;
     } else if (classified.kind === "unpinned") {
       unpinned += 1;
+      if (unpinnedNames.length < 2000) unpinnedNames.push(classified.name);
     } else if (classified.kind === "pinned") {
       packages.push({
         name: classified.name,
@@ -523,10 +547,10 @@ export function parseRequirements(
   }
   if (unpinned > 0) {
     warnings.push(
-      `${file}: ${unpinned} unpinned entries not parsed (unresolved transitive dependencies)`,
+      `${file}: ${uncheckedVersions(unpinned)}${UNCHECKED_ADVICE}`,
     );
   }
-  return { packages: pushUnique(packages), warnings };
+  return { packages: pushUnique(packages), warnings, ...(unpinnedNames.length > 0 ? { unpinnedNames } : {}) };
 }
 
 /** Dependencies declared by a project manifest (pyproject.toml or Pipfile). */
@@ -1011,9 +1035,7 @@ export function parsePipfileLock(
     );
   }
   if (unpinned > 0) {
-    warnings.push(
-      `${file}: ${unpinned} unpinned entries not parsed (unresolved transitive dependencies)`,
-    );
+    warnings.push(`${file}: ${uncheckedVersions(unpinned)}`);
   }
   if (packages.length === 0) {
     warnings.push(`${file}: no parseable Pipfile.lock dependencies found`);
@@ -2906,6 +2928,7 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   const incomplete: CollectedDependencies["incomplete"] = [];
   const coveredPackages: ScaPackage[] = [];
   const incompleteFiles = new Set<string>();
+  const unpinnedFiles: Array<{ file: string; names: string[]; warning: string }> = [];
   const markIncomplete = (file: string, reason: string): void => {
     if (incompleteFiles.has(file) || incomplete.length >= 1000) return;
     incompleteFiles.add(file);
@@ -3037,7 +3060,27 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
         warnings.push(warning);
       }
     }
+    if (parsed.unpinnedNames) {
+      const warning = parsed.warnings.find((text) => uncheckedDependenciesWarning(text) !== undefined);
+      if (warning) unpinnedFiles.push({ file: lockfile.relPath, names: parsed.unpinnedNames, warning });
+    }
     if (scanCapExceeded) break;
+  }
+  // A requirements file with ranges next to a file that pins every one of
+  // those names (a `pip freeze`, a uv.lock): the versions were checked there.
+  for (const entry of unpinnedFiles) {
+    const dir = dirOf(entry.file);
+    const pinnedIn = new Map<string, string>();
+    for (const pkg of packages) {
+      if (pkg.ecosystem === "PyPI" && pkg.file !== entry.file && dirOf(pkg.file) === dir) {
+        pinnedIn.set(normalizePackageName(pkg.name, "PyPI"), pkg.file);
+      }
+    }
+    if (!entry.names.every((name) => pinnedIn.has(normalizePackageName(name, "PyPI")))) continue;
+    const index = warnings.indexOf(entry.warning);
+    if (index < 0) continue;
+    const files = [...new Set(entry.names.map((name) => pinnedIn.get(normalizePackageName(name, "PyPI")) as string))].sort();
+    warnings[index] = `${entry.file}: ${entry.names.length} ${entry.names.length === 1 ? "entry has" : "entries have"} no exact version; ${entry.names.length === 1 ? "it is" : "all of them are"} pinned in ${files.slice(0, 3).join(", ")}${files.length > 3 ? ", ..." : ""} in the same directory, whose versions were checked`;
   }
   for (const [file, dropped] of overCap) {
     warnings.push(
@@ -3053,8 +3096,10 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   // Every (file, package, version) occurrence is kept so that each lockfile
   // pinning a vulnerable release gets its own finding.
   const uniquePackages = uniqueOccurrences(packages);
-  const unresolvedManifests = warnings.filter((warning) =>
-    warning.includes("unresolved transitive dependencies"),
+  const unresolvedManifests = warnings.filter(
+    (warning) =>
+      warning.includes("unresolved transitive dependencies") ||
+      uncheckedDependenciesWarning(warning) !== undefined,
   );
   return { packages: uniquePackages, warnings, unresolvedManifests, incomplete, coveredPackages };
 }

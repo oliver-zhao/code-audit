@@ -90,7 +90,8 @@ describe("lockfile parsers", () => {
       "Django@3.2.0",
       "flask@2.2.5",
     ]);
-    expect(parsed.warnings[0]).toContain("unresolved transitive dependencies");
+    expect(parsed.warnings[0]).toContain("requirements.txt: 1 entry has no exact version");
+    expect(parsed.unpinnedNames).toEqual(["requests"]);
   });
 
   it("parses poetry.lock blocks", () => {
@@ -296,7 +297,7 @@ describe("OSV SCA orchestration", () => {
       inventory: inventory(root),
       http: makeMockClient({ post: 0, get: 0 }),
     });
-    expect(result.warnings.join("\n")).toContain("unresolved transitive dependencies");
+    expect(result.warnings.join("\n")).toContain("not checked for known vulnerabilities");
     expect(result.unresolvedManifests.length).toBeGreaterThan(0);
     expect(result.degraded).toBe(false);
   });
@@ -1469,7 +1470,7 @@ describe("Pipfile.lock (real shape)", () => {
     expect(parsed.packages.find((pkg) => pkg.name === "urllib3")?.line).toBeLessThan(developStart);
     const text = parsed.warnings.join("\n");
     expect(text).toContain("2 direct URL/VCS entries cannot be checked");
-    expect(text).toContain("1 unpinned entries not parsed");
+    expect(text).toContain("1 entry has no exact version (a range such as >=, or none) and was not checked for known vulnerabilities");
   });
 
   it("does not throw on JSON that is not a lockfile", () => {
@@ -1560,7 +1561,7 @@ describe("requirements files (adversarial)", () => {
       "pytest:requirements/dev.txt",
     ]);
     expect(
-      result.warnings.filter((warning) => warning.includes("unpinned entries")),
+      result.warnings.filter((warning) => warning.includes("no exact version")),
     ).toHaveLength(1);
   });
 
@@ -1611,7 +1612,7 @@ describe("requirements files (adversarial)", () => {
     expect(parsed.packages.every((pkg) => pkg.scope === "unknown" && pkg.direct)).toBe(true);
     const text = parsed.warnings.join("\n");
     expect(text).toContain("8 direct URL/VCS entries cannot be checked");
-    expect(text).toContain("2 unpinned entries not parsed");
+    expect(text).toContain("2 entries have no exact version (a range such as >=, or none) and were not checked for known vulnerabilities; to cover them");
   });
 
   it("does not backtrack on very long lines", () => {

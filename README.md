@@ -745,8 +745,11 @@ The scan prints the reason, for example
   `<script>` blocks of Vue and Svelte files are not analysed as JavaScript.
   Spring Boot settings are checked in `application*.yml` /
   `bootstrap*.yml`, not in `.properties` files.
-- Dependency results depend on a lockfile or pinned versions; unpinned
-  entries are counted in a warning. `pom.xml` is read for direct dependencies
+- Dependency results depend on a lockfile or pinned versions; entries
+  without an exact version (`fastapi>=0.110`) are not checked, and the report
+  says so in its summary. For a Python project, put a file with exact
+  versions next to `requirements.txt`: `pip freeze > requirements-lock.txt`
+  in the environment the project runs in, or a `uv.lock` / `poetry.lock`. `pom.xml` is read for direct dependencies
   with literal versions only. A NuGet project without its own
   `packages.lock.json` is checked for its direct references only; version
   ranges, floating versions and unresolved MSBuild properties are counted in

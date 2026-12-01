@@ -1,7 +1,7 @@
 import os
 
 
-def fetch(cursor):
-    cursor.execute("SELECT 1")
+def fetch(cursor, statement, name):
+    cursor.execute(statement)
     os.system("ls -l")
-    return os.path.join("/data", "static.txt")
+    return os.path.join("/data", name)

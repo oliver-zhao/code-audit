@@ -106,6 +106,24 @@ describe("F1 rules: coverage", () => {
     expect(inv.files.filter((file) => file.relPath.startsWith("agents/f1/")).length).toBeGreaterThan(25);
   });
 
+  // Hotspots 0.3.0 reported on the clean fixtures that later versions leave
+  // out on purpose: an execute call whose SQL text is a plain string literal
+  // (py-sql-api) and a join of literals only (py-path-api) are constants.
+  const RETIRED_CLEAN_RESULTS = new Set([
+    "api/python/app.py:5:py-sql-api",
+    "api/python/app.py:7:py-path-api",
+    "python/app.py:12:py-sql-api",
+    "python/realistic/flask_app.py:30:py-sql-api",
+    "python/realistic/flask_app.py:40:py-sql-api",
+    "python/rules_injection.py:16:py-sql-api",
+    "python/rules_injection.py:17:py-sql-api",
+    "python/rules_injection.py:18:py-sql-api",
+    "python/taint_app.py:43:py-sql-api",
+    "python/taint_app.py:48:py-sql-api",
+    "python/taint_app.py:81:py-sql-api",
+    "python/taint_django.py:49:py-sql-api",
+  ]);
+
   it("keeps every result 0.3.0 reported on the fixtures, with the same rule id (no fingerprint churn)", async () => {
     const recorded = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "packages", "core", "test", "recorded", "fixtures-0.3.0-results.json"), "utf8"),
@@ -121,7 +139,10 @@ describe("F1 rules: coverage", () => {
         ),
       );
       expect(keys.length).toBeGreaterThan(40);
-      expect(keys.filter((key) => !now.has(key))).toEqual([]);
+      const retired = root === CLEAN ? RETIRED_CLEAN_RESULTS : new Set<string>();
+      expect(keys.filter((key) => !now.has(key) && !retired.has(key))).toEqual([]);
+      // A retired result that comes back must leave the list.
+      expect([...retired].filter((key) => now.has(key))).toEqual([]);
     }
   }, 120_000);
 

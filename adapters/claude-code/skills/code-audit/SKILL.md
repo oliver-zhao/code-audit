@@ -82,8 +82,14 @@ your tool list whose name ends with the bare name.
    `severity: "critical"` then `"high"`, and `minConfidence: "medium"`.
    Findings are candidates, not confirmed vulnerabilities. Hotspots (`kind:
    "hotspot"`) are dangerous API uses that need context; they are not findings.
-   Treat them as a reading list: after the findings, read the ones in code that
-   handles untrusted input and promote only what you can prove (step 7).
+   Treat them as a reading list, and read it: after the findings, call
+   `audit_findings` with `kind: "hotspot"`, highest severity first, starting
+   with code that handles untrusted input. Give each hotspot you read a
+   verdict (step 5: `false_positive` with the `control` when the value is a
+   constant, an allowlisted name or sanitized) and promote only what you can
+   prove (step 7). A run whose hotspots nobody read is a scan, not a review:
+   when there are too many to read, read some of every rule and tell the user
+   how many are left.
 
 4. **Read the evidence.** For each candidate worth deciding, call `audit_read`
    for the reported line and a few surrounding lines. Then use `audit_search`

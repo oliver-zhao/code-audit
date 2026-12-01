@@ -12,8 +12,12 @@ definitions:
   # Plain string literal; the body is bounded (unlike python.yml) because
   # py-hf-trust-remote-code tries it at every position of a call.
   STR: '[rbu]{0,2}(?:"(?:[^"\\\n]|\\.){0,200}"|\x27(?:[^\x27\\\n]|\\.){0,200}\x27)'
-  FSTR: '(?:f|fr|rf)(?:"(?:"")?[^"\n]{0,400}\{|\x27(?:\x27\x27)?[^\x27\n]{0,400}\{)'
-  DYN: '(?:(?:{{STR}}\s*){0,20}{{FSTR}}|(?:{{STR}}\s*){1,20}(?:\+(?!\s*[rbu]{0,2}["\x27])|%\s*[\w(\[{]|\.format\()|[\w.\[\]]{1,200}\s*(?:\+\s*[rbuf]{0,2}["\x27]|%\s*[\w(]|\.format\())'
+  # As in python.yml: a triple-quoted f-string may have its first placeholder
+  # on a later line (seen as `name}`), and an f-string piece without a
+  # placeholder may come before the piece that has one.
+  FSTR: '(?:f|fr|rf)(?:"""(?:[^"\\{}]|\\.|"(?!"")){0,8000}[{}]|\x27\x27\x27(?:[^\x27\\{}]|\\.|\x27(?!\x27\x27)){0,8000}[{}]|"(?:"")?[^"\n]{0,400}\{|\x27(?:\x27\x27)?[^\x27\n]{0,400}\{)'
+  FPLAIN: '(?:f|fr|rf)(?:"[^"\\\n{]{0,400}"|\x27[^\x27\\\n{]{0,400}\x27)'
+  DYN: '(?:(?:(?:{{STR}}|{{FPLAIN}})\s*){0,20}{{FSTR}}|(?:{{STR}}\s*){1,20}(?:\+(?!\s*[rbu]{0,2}["\x27])|%\s*[\w(\[{]|\.format\()|[\w.\[\]]{1,200}\s*(?:\+\s*[rbuf]{0,2}["\x27]|%\s*[\w(]|\.format\())'
   DYNARG: '(?:\s*(?:{{DYN}})|{{FIRSTREQ}})'
   TESTPATH: '(?:^|/)(?:tests?|testing)/|(?:^|/)(?:test_[^/]*|[^/]*_tests?|conftest)\.py$'
   SAMPLEPATH: '{{TESTPATH}}|(?:^|/)(?:examples?|samples?|docs?|tutorials?|demos?)/'
@@ -365,6 +369,10 @@ rules:
     cwe: CWE-208
     owasp: A02:2021
     languages: [python]
+    # `sig` is also "signal": the file must mention signing, hashing, a
+    # secret, a credential or request headers somewhere. A file that compares
+    # a `sig` and has none of these words is not reported.
+    filePattern: 'signature|hmac|hashlib|signed|signing|verif|jwt|secret|crypt|digest|token|api_?key|nacl|ed25519|ecdsa|\brsa\b|pkcs|webhook|headers?\b|x-[\w-]{0,40}sig|authoriz|password|credential'
     pathExclude: '{{TESTPATH}}'
     pattern: '(?:(?<![\w.])[\w.]{0,60}(?:signature|_sig|\bsig|hmac|_mac|digest|(?:csrf|auth|access|api|reset|session|bearer|refresh|secret|verification|confirm|confirmation)_?token|api_?key|secret)|\.(?:hex)?digest\s*\(\s*\))\s*[!=]=\s*(?!(?:None|True|False|0|1)\b|[rbuf]{0,2}["\x27]|[\[{(]|len\b)[A-Za-z_]|(?<![\w.])[A-Za-z_][\w.]{0,80}\s*[!=]=\s*(?:[\w.]{0,60}(?:signature|_sig|hmac|_mac|digest|(?:csrf|auth|access|api|reset|session|bearer|refresh|secret|verification|confirm|confirmation)_?token|api_?key|secret)(?![\w.])|[\w.]{1,80}\.(?:hex)?digest\s*\(\s*\))'
     notPattern: '\bcompare_digest\b|\bconstant_time_compare\b|\bother\.|(?:_type|_kind|_name|_len|_length|_count|_id|_index|_version|_algorithm|_alg|_size|_method|_format|_field|_header|_class|_mode|_url|_path|_file)\s*[!=]=|[!=]=\s*[\w.]{0,60}(?:sha\d{0,3}|md5|checksum|crc\d{0,2}|_hash)\b|(?:sha\d{0,3}|md5|checksum|_hash)\s*[!=]=|\b(?:sha\d{1,3}|md5|blake2[bs]|crc32)\s*\([^)\n]{0,200}\)\s*\.(?:hex)?digest\s*\(\s*\)|\b[A-Z][A-Z0-9_]{0,60}_MAC\b'

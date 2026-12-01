@@ -16,7 +16,12 @@ import {
 import type { CoverageReport } from "./coverage.js";
 import type { BaselineEntry } from "./baseline.js";
 import { localizeRule, type LoadedRule } from "./rules.js";
-import { compareVersions, normalizePackageName, versionComparator } from "./sca.js";
+import {
+  uncheckedDependenciesWarning,
+  compareVersions,
+  normalizePackageName,
+  versionComparator,
+} from "./sca.js";
 import { countPathContexts } from "./pathContext.js";
 import { redactText } from "./redact.js";
 import {
@@ -226,6 +231,13 @@ const EN = {
     "code {code} · secrets {secrets} · configuration/IaC {config} · dependency advisories {advisories}",
   lowPackages: "(vulnerable packages: {packages})",
   hotspotLine: "Review hotspots (dangerous API uses and look-alike dependency names, not counted above): {n}",
+  uncheckedDependenciesLine:
+    "Dependencies not checked for known vulnerabilities, in {n} file(s): no advisory listed here says anything about them",
+  offlineDependenciesLine:
+    "Offline run: the built-in engine checked no dependency for known vulnerabilities ({n} dependency file(s) found)",
+  unruledSourceLine:
+    "Source files in languages without rules (read for secrets only, their code was not analysed): {n}",
+  moreItems: "+{n} more",
   loweredLine: "Confidence lowered by the scan on {n} active findings",
   loweredLineOne: "Confidence lowered by the scan on 1 active finding",
   loweredReasons:
@@ -533,6 +545,11 @@ const ZH: Labels = {
   lowBreakdown: "代码 {code} · 密钥 {secrets} · 配置/IaC {config} · 依赖公告 {advisories}",
   lowPackages: "（涉及的包：{packages}）",
   hotspotLine: "复核热点（危险 API 的使用位置与仿冒嫌疑依赖名，不计入上表）：{n}",
+  uncheckedDependenciesLine:
+    "有 {n} 个文件中的依赖未做已知漏洞检查：本报告没有列出公告不代表它们没有漏洞",
+  offlineDependenciesLine: "离线运行：内置引擎没有对任何依赖做已知漏洞检查（发现 {n} 个依赖文件）",
+  unruledSourceLine: "没有规则覆盖的语言的源文件（仅做密钥检测，代码未分析）：{n}",
+  moreItems: "另有 {n} 项",
   loweredLine: "{n} 条有效发现的置信度被调低",
   loweredLineOne: "1 条有效发现的置信度被调低",
   loweredReasons: "路径上下文 {path} · 占位值 {placeholder} · 开发依赖 {dev}",
@@ -2866,6 +2883,70 @@ const CATEGORY_RANK: Record<HeadlineCategory, number> = {
   dependencies: 3,
 };
 
+/**
+ * Extensions of programming languages no built-in rule reads. A file with
+ * one of them is in the scan (secret detection reads every text file), but
+ * its code is not analysed, which a reader of the summary cannot guess from
+ * a table that only lists the languages that were.
+ */
+const UNRULED_SOURCE_EXTENSIONS = new Set([
+  "mq4", "mq5", "mqh", "php", "phtml", "rb", "erb", "kt", "kts", "swift", "scala", "dart", "lua",
+  "pl", "pm", "r", "m", "mm", "ex", "exs", "erl", "hs", "clj", "cljs", "groovy", "gradle", "vb",
+  "vbs", "fs", "fsx", "sql", "ps1", "psm1", "bat", "cmd", "sol", "pas", "asm", "zig", "nim", "cr",
+  "jl", "cob", "cbl", "f90", "abap", "apex", "trigger", "asp", "aspx", "ashx", "asmx", "ascx", "jsp",
+  "cfm", "php5", "cljc", "coffee",
+]);
+
+/** Files per extension among scanned source files of languages without rules, most first. */
+export function unruledSourceFiles(coverage: CoverageReport): Array<[string, number]> {
+  const counts = new Map<string, number>();
+  for (const file of coverage.scannedFiles ?? []) {
+    if (file.language !== "unknown" || !(file.loc > 0)) continue;
+    const base = file.path.slice(file.path.lastIndexOf("/") + 1);
+    const dot = base.lastIndexOf(".");
+    if (dot <= 0) continue;
+    const extension = base.slice(dot + 1).toLowerCase();
+    if (!UNRULED_SOURCE_EXTENSIONS.has(extension)) continue;
+    counts.set(extension, (counts.get(extension) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+function unruledSourceLine(context: ReportContext, l: Labels): string | undefined {
+  const types = unruledSourceFiles(context.coverage);
+  if (types.length === 0) return undefined;
+  const total = types.reduce((sum, [, count]) => sum + count, 0);
+  const shown = types.slice(0, 8).map(([extension, count]) => `\\*.${escapeMarkdown(extension)} ${count}`);
+  if (types.length > 8) shown.push(fmt(l.moreItems, { n: types.length - 8 }));
+  return `- ${fmt(l.unruledSourceLine, { n: total })} — ${shown.join(" · ")}`;
+}
+
+/**
+ * Summary lines for what the scan could not look at: dependency entries
+ * without an exact version, and source files in languages without rules.
+ * Both are in "Coverage and Limitations" too; they are repeated here because
+ * a reader who stops after the summary would take silence for a clean result.
+ */
+function coverageGapLines(context: ReportContext, l: Labels): string[] {
+  const lines: string[] = [];
+  if (context.offline && (context.coverage.manifests?.length ?? 0) > 0) {
+    lines.push(`- **${fmt(l.offlineDependenciesLine, { n: context.coverage.manifests.length })}**`);
+  }
+  // Without the advice, which stays in the Warnings list.
+  const unchecked = context.warnings
+    .map((warning) => uncheckedDependenciesWarning(warning))
+    .filter((warning): warning is string => warning !== undefined);
+  if (unchecked.length > 0 && !context.offline) {
+    const shown = unchecked.slice(0, 3).map((warning) => escapeMarkdown(singleLineText(warning, 300)));
+    if (unchecked.length > 3) shown.push(fmt(l.moreItems, { n: unchecked.length - 3 }));
+    lines.push(`- **${fmt(l.uncheckedDependenciesLine, { n: unchecked.length })}** — ${shown.join("; ")}`);
+  }
+  const unruled = unruledSourceLine(context, l);
+  if (unruled) lines.push(unruled);
+  if (lines.length > 0) lines.push("");
+  return lines;
+}
+
 /** Severity, then confidence, then production over non-production, then category. */
 function compareRisk(a: Finding, b: Finding): number {
   return (
@@ -3295,6 +3376,7 @@ export function renderMarkdown(input: ReportContext): string {
   section(l.summary);
   lines.push(
     ...renderHeadlineMarkdown(summary, context.lang, { reviewed: context.agentReviewed === true }),
+    ...coverageGapLines(context, REPORT_LABELS[context.lang]),
   );
   const incompleteHistory = context.coverage.history;
   if (incompleteHistory && (incompleteHistory.status === "failed" || incompleteHistory.status === "partial")) {
@@ -4078,6 +4160,8 @@ export function renderMarkdown(input: ReportContext): string {
     `- ${l.loc}: ${context.coverage.stats.loc}`,
     `- ${l.lockfileNote}`,
   );
+  const unruled = unruledSourceLine(context, l);
+  if (unruled) lines.push(unruled);
   // Files per path context, from coverage.json; `run.pathContext` when only
   // that is available.
   const coverageContext = context.coverage.pathContext;
