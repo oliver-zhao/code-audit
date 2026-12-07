@@ -115,11 +115,29 @@ describe("action.yml and the workflows", () => {
 
   it("declare the inputs and outputs of the specification", () => {
     const action = read("action.yml");
-    for (const input of ["fail-on", "min-confidence", "mode", "baseline", "engines", "upload-sarif", "comment", "version"]) {
+    for (const input of ["fail-on", "min-confidence", "mode", "baseline", "engines", "upload-sarif", "upload-report", "comment", "version"]) {
       expect(action).toMatch(new RegExp(`^  ${input}:`, "m"));
     }
-    for (const output of ["findings-count", "new-findings-count", "sarif-file", "exit-code"]) {
+    for (const output of ["findings-count", "new-findings-count", "sarif-file", "report-dir", "exit-code"]) {
       expect(action).toMatch(new RegExp(`^  ${output}:`, "m"));
+    }
+    // The report artifact: Markdown, HTML and JSON of the run, on every
+    // event, also when the comment artifact and code scanning are off.
+    expect(action).toMatch(/--format md,json,sarif,html/);
+    const reportStep = action.slice(action.indexOf("- name: Upload report artifact"), action.indexOf("- name: Result\n"));
+    expect(reportStep).toMatch(/if: always\(\) && steps\.prep\.outputs\.upload-report == 'true' && steps\.scan\.outputs\.report-dir != ''/);
+    expect(reportStep).not.toMatch(/outputs\.comment|upload-sarif/);
+    expect(reportStep).toMatch(/continue-on-error: true/);
+    for (const file of ["report.md", "report.html", "findings.json"]) {
+      expect(reportStep).toContain(`\${{ steps.scan.outputs.report-dir }}/${file}`);
+    }
+    expect(reportStep).toMatch(/name: \$\{\{ steps\.prep\.outputs\.artifact-name \}\}-report/);
+    // What is said about npm is what is true: the package exists.
+    for (const file of ["action.yml", "examples/ci/github-actions.yml", "examples/ci/gitlab-ci.yml", "docs/github-action.md"]) {
+      expect([file, /not published to npm/i.test(read(file))]).toEqual([file, false]);
+    }
+    for (const file of ["examples/ci/github-actions.yml", "examples/ci/gitlab-ci.yml"]) {
+      expect(read(file)).toContain("npm install -g @s2stech/code-audit@<version>");
     }
     expect(action).toMatch(/--untrusted/);
     expect(action).toMatch(/--diff-lines/);
@@ -742,6 +760,12 @@ describe("prepare.sh and the Scan step", () => {
     const scanOutputs = parseOutputs(scanOutput);
     expect(scanOutputs["exit-code"], scan.stderr).toMatch(/^[01]$/);
     expect(fs.existsSync(scanOutputs["sarif-file"] as string)).toBe(true);
+    // The directory that the report artifact is taken from.
+    expect(scanOutputs["report-dir"]).toBe(path.join(outputs.out as string, "latest"));
+    for (const file of ["report.md", "report.html", "findings.json"]) {
+      expect([file, fs.existsSync(path.join(scanOutputs["report-dir"] as string, file))]).toEqual([file, true]);
+    }
+    expect(outputs["upload-report"]).toBe("true");
     const findings = JSON.parse(fs.readFileSync(path.join(outputs.out as string, "latest", "findings.json"), "utf8"));
     const active = [...findings.findings, ...findings.hotspots].filter(
       (f: { status: string }) => f.status !== "suppressed",
@@ -774,6 +798,8 @@ describe("prepare.sh and the Scan step", () => {
       { INPUT_ARTIFACT_NAME: "a/b" },
       { INPUT_VERSION: "1.0; rm" },
       { INPUT_OFFLINE: "yes" },
+      { INPUT_UPLOAD_REPORT: "yes" },
+      { INPUT_UPLOAD_REPORT: "true\nupload-sarif=true" },
       { PR_BASE_SHA: "main" },
       { PR_NUMBER: "7 8" },
       { EVENT_NAME: "push", INPUT_MODE: "diff" },

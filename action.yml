@@ -62,12 +62,16 @@ inputs:
     description: Upload the data for pull request comments as an artifact (pull_request events only).
     required: false
     default: "true"
+  upload-report:
+    description: Upload report.md, report.html and findings.json of the run as the artifact <artifact-name>-report (every event). Evidence in them is redacted like everywhere else.
+    required: false
+    default: "true"
   artifact-name:
-    description: Name of the uploaded results artifact.
+    description: Name of the uploaded results artifact; the report artifact is <artifact-name>-report.
     required: false
     default: code-audit-results
   version:
-    description: Expected code-audit version. Empty means the version of this Action; any other value must equal it (code-audit is not published to npm yet).
+    description: Expected code-audit version. Empty means the version of this Action; any other value must equal it. The Action always builds code-audit from its own source at the ref you pin, never from npm, so this is a check, not a selector.
     required: false
     default: ""
 
@@ -81,6 +85,9 @@ outputs:
   sarif-file:
     description: Path of the SARIF report (paths relative to the repository root).
     value: ${{ steps.result.outputs.sarif-file }}
+  report-dir:
+    description: Directory of the run with report.md, report.html, findings.json and results.sarif (empty when the scan could not complete).
+    value: ${{ steps.scan.outputs.report-dir }}
   exit-code:
     description: Exit code of the scan (0 clean, 1 findings reached fail-on, 2 error).
     value: ${{ steps.scan.outputs.exit-code }}
@@ -108,6 +115,7 @@ runs:
         INPUT_OFFLINE: ${{ inputs.offline }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_UPLOAD_REPORT: ${{ inputs.upload-report }}
         INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         INPUT_VERSION: ${{ inputs.version }}
         EVENT_NAME: ${{ github.event_name }}
@@ -160,7 +168,7 @@ runs:
       run: |
         set -uo pipefail
         args=(scan "$TARGET" --untrusted --ci --latest-link --out "$OUT"
-              --format md,json,sarif --fail-on "$FAIL_ON"
+              --format md,json,sarif,html --fail-on "$FAIL_ON"
               --min-confidence "$MIN_CONFIDENCE" --engines "$ENGINES")
         if [ "$OFFLINE" = "true" ]; then args+=(--offline); fi
         if [ "$MODE" = "diff" ]; then args+=(--since "$BASE_SHA" --diff-lines); fi
@@ -173,6 +181,9 @@ runs:
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         if [ -f "$OUT/latest/results.sarif" ]; then
           echo "sarif-file=$OUT/latest/results.sarif" >> "$GITHUB_OUTPUT"
+        fi
+        if [ "$code" -lt 2 ] && [ -f "$OUT/latest/findings.json" ]; then
+          echo "report-dir=$OUT/latest" >> "$GITHUB_OUTPUT"
         fi
         if [ "$code" -ge 2 ]; then
           echo "::error::code-audit could not complete the scan (exit code $code)"
@@ -222,6 +233,22 @@ runs:
           ${{ steps.prep.outputs.out }}/latest/comment-data.json
           ${{ steps.prep.outputs.out }}/latest/results-repo.sarif
         if-no-files-found: error
+        retention-days: 7
+
+    - name: Upload report artifact
+      # Every event, with or without code scanning (a private repository
+      # without it has no other way to the report). Evidence is redacted in
+      # these files as in every output.
+      if: always() && steps.prep.outputs.upload-report == 'true' && steps.scan.outputs.report-dir != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.prep.outputs.artifact-name }}-report
+        path: |
+          ${{ steps.scan.outputs.report-dir }}/report.md
+          ${{ steps.scan.outputs.report-dir }}/report.html
+          ${{ steps.scan.outputs.report-dir }}/findings.json
+        if-no-files-found: warn
         retention-days: 7
 
     - name: Result

@@ -18,6 +18,17 @@ written by 0.7.1 still matches the same findings.
 
 ### Added
 
+- **GitHub Action: the report as an artifact.** In a private repository
+  without code scanning, `upload-sarif` has to be off, and with
+  `comment: "false"` the Action uploaded nothing, so the caller had no way
+  to the report.
+  - Input `upload-report` (default `true`): `report.md`, `report.html` and
+    `findings.json` of the run are uploaded as the artifact
+    `<artifact-name>-report`, on every event; a failed upload does not fail
+    the step.
+  - Output `report-dir`: the directory of the run on the runner.
+  - The Action's scan now writes `report.html` too
+    (`--format md,json,sarif,html`).
 - **Dockerfile base images.** Two rules, and a design note that says what
   can be decided from the text and what needs an image scanner
   ([docs/base-images.md](docs/base-images.md)):

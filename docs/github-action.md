@@ -52,8 +52,9 @@ The `workflows:` list in stage 2 must contain the `name:` of stage 1.
 | `offline` | `false` | `true`: no OSV.dev queries and no Maven Central lookups (dependencies are listed, not checked). |
 | `upload-sarif` | `true` | Upload `results.sarif` to code scanning (category `code-audit`). |
 | `comment` | `true` | Upload the artifact for the comment workflow (pull request events only). |
-| `artifact-name` | `code-audit-results` | Name of that artifact (use different names in a matrix). |
-| `version` | empty | Empty: the version of this Action. Any other value must equal it, otherwise the step fails (pick the Action ref of that release instead). |
+| `upload-report` | `true` | Upload `report.md`, `report.html` and `findings.json` of the run as the artifact `<artifact-name>-report`, on every event. This is how you get the report in a private repository without code scanning (set `upload-sarif: "false"` there). Evidence in these files is redacted like in every output. A failed upload does not fail the step. |
+| `artifact-name` | `code-audit-results` | Name of the comment artifact; the report artifact is `<artifact-name>-report` (use different names in a matrix). |
+| `version` | empty | Empty: the version of this Action. Any other value must equal it, otherwise the step fails (pick the Action ref of that release instead). The Action builds code-audit from its own source at the ref you pin; the npm package `@s2stech/code-audit` is for running the CLI yourself (see [examples/ci](../examples/ci)). |
 
 ## Outputs
 
@@ -62,6 +63,7 @@ The `workflows:` list in stage 2 must contain the `name:` of stage 1.
 | `findings-count` | Findings at or above `min-confidence` after the diff filter (the headline number of the report). |
 | `new-findings-count` | Findings not in the baseline; equal to `findings-count` without one. |
 | `sarif-file` | Path of the SARIF report uploaded to code scanning (`results-repo.sarif`: paths relative to the repository root). |
+| `report-dir` | Directory of the run on the runner: `report.md`, `report.html`, `findings.json`, `results.sarif`. Empty when the scan could not complete. Use it in a later step of the same job. |
 | `exit-code` | `0` clean, `1` findings reached `fail-on`, `2` the scan could not complete. |
 
 The step fails with the scan's exit code after SARIF and the artifact are

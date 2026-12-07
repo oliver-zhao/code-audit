@@ -39,7 +39,7 @@ code-audit scan .                     # 结束时打印报告位置：.audit/<ru
 | **C# / .NET** | `.cs`、Razor `.cshtml` / `.razor`、`web.config` 等 `*.config`、`appsettings*.json` | 57 | `packages.lock.json`、`*.csproj` / `*.fsproj` / `*.vbproj`（`PackageReference`）、`Directory.Build.props` / `.targets`、`Directory.Packages.props`、`packages.config` |
 | **Rust** | `.rs` | 38 | `Cargo.lock`（结合 `Cargo.toml` 和 workspace 成员区分直接依赖与开发依赖） |
 | **C / C++** | `.c`、`.h`、`.cc`、`.cpp`、`.cxx`、`.hpp`、`.hh`、`.hxx` | 46 | 无 |
-| **Dockerfile** | `Dockerfile`、`Dockerfile.*`、`*.dockerfile` | 13 | |
+| **Dockerfile** | `Dockerfile`、`Dockerfile.*`、`*.dockerfile` | 15 | |
 | **Docker Compose** | compose 文件 | 10 | |
 | **Kubernetes 清单** | 含 `apiVersion` 或 `securityContext` 的 `.yml`、`.yaml` | 26 | |
 | **Terraform** | `.tf`、`.tfvars`（AWS、Azure、GCP） | 35 | |
