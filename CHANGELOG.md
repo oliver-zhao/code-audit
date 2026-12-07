@@ -16,6 +16,23 @@ findings with `--untrusted`, 117 of them from `secret-generic-assignment` and
 therefore counts and exit codes do change (see each entry); a baseline
 written by 0.7.1 still matches the same findings.
 
+### Fixed
+
+- **`--untrusted` with `--ignore-file`, `--baseline` or `--vex` in a git
+  worktree or a submodule.** There `.git` is a file, and every such file
+  made the scan refuse the operator's files ("the boundary of the audited
+  repository cannot be determined"), so a CI result could not be reproduced
+  in a `git worktree` checkout. The file is now read (as text; nothing is
+  executed and no git configuration is used) and checked: a linked
+  worktree's and a submodule's are accepted and give the work-tree top, any
+  other is refused as before with the reason in the warning. The walk does
+  not stop at an accepted gitfile but goes on to the first `.git`
+  directory above, so a gitfile planted in a subdirectory cannot shrink the
+  boundary; for a submodule the superproject counts as the repository.
+  Details in
+  [docs/security-model.md](docs/security-model.md#repository-controlled-mechanisms).
+  No effect on fingerprints or baselines.
+
 ### Changed
 
 - **The two heuristic secret detectors report far less at medium or high

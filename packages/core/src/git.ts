@@ -552,6 +552,142 @@ function canonicalDir(dir: string): string {
   }
 }
 
+/*
+ * Gitfiles
+ * --------
+ * In a linked worktree (`git worktree add`) and in a submodule, `.git` is a
+ * FILE holding one line, `gitdir: <path>`, that points at the real git
+ * directory. The file comes from the audited tree and is untrusted. It is
+ * read as text here and used for one thing: to decide whether the directory
+ * that holds it is the top of a work tree. No git command is run on the
+ * strength of it and no configuration is read from where it points.
+ *
+ * Accepted shapes, both checked against the file system:
+ * - linked worktree: the git directory has a `commondir` file and a `gitdir`
+ *   file that points back at this `.git` file;
+ * - submodule: the git directory lies below `<ancestor>/.git/modules/`, where
+ *   `<ancestor>` is a parent directory whose `.git` is a directory.
+ * Anything else (a pointer at another repository, at a missing directory, a
+ * file with more than the one line, a symbolic link) is an error, and the
+ * caller refuses to draw a boundary from it.
+ */
+
+const MAX_GITFILE_BYTES = 4096;
+
+export type GitFileKind = "worktree" | "submodule";
+
+export type GitFileResult = { kind: GitFileKind; gitDir: string } | { error: string };
+
+function realDir(dir: string): string | undefined {
+  try {
+    const real = fs.realpathSync(dir);
+    return fs.statSync(real).isDirectory() ? real : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function smallTextFile(file: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > MAX_GITFILE_BYTES) return undefined;
+    const text = fs.readFileSync(file, "utf8");
+    return text.includes("\u0000") ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
+
+function isBelow(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+/** Read and check the gitfile `<dir>/.git`; see the comment above. */
+export function readGitFile(dirInput: string): GitFileResult {
+  const dir = realDir(dirInput);
+  if (dir === undefined) return { error: "the directory cannot be resolved" };
+  const text = smallTextFile(path.join(dir, ".git"));
+  if (text === undefined) return { error: "it is not a small regular text file" };
+  const match = /^gitdir: ([^\r\n]{1,4000})\r?\n?$/.exec(text);
+  if (!match) return { error: "it is not a single `gitdir: <path>` line" };
+  const gitDir = realDir(path.resolve(dir, (match[1] as string).trim()));
+  if (gitDir === undefined) return { error: "the git directory it points at does not exist" };
+  if (smallTextFile(path.join(gitDir, "HEAD")) === undefined) {
+    return { error: "the directory it points at is not a git directory (no HEAD)" };
+  }
+  // Linked worktree: `<gitDir>/gitdir` names this `.git` file.
+  const back = smallTextFile(path.join(gitDir, "gitdir"));
+  if (back !== undefined && smallTextFile(path.join(gitDir, "commondir")) !== undefined) {
+    const backPath = path.resolve(gitDir, back.replace(/\r?\n$/, ""));
+    const backDir = realDir(path.dirname(backPath));
+    if (path.basename(backPath) === ".git" && backDir === dir) return { kind: "worktree", gitDir };
+    return { error: "the worktree it points at belongs to another directory" };
+  }
+  // Submodule: below the `.git/modules/` of a parent directory.
+  let parent = path.dirname(dir);
+  for (let depth = 0; depth < 256; depth += 1) {
+    const parentGit = path.join(parent, ".git");
+    try {
+      if (fs.lstatSync(parentGit).isDirectory()) {
+        const modules = realDir(path.join(parentGit, "modules"));
+        if (modules !== undefined && isBelow(modules, gitDir)) return { kind: "submodule", gitDir };
+      }
+    } catch {
+      // no .git here
+    }
+    const next = path.dirname(parent);
+    if (next === parent) break;
+    parent = next;
+  }
+  return { error: "it points at neither a linked worktree nor a submodule git directory" };
+}
+
+export interface RepositoryBoundary {
+  /**
+   * Directories that are the top of a work tree holding `root`: every parent
+   * (and `root` itself) with a valid gitfile, up to and including the first
+   * one whose `.git` is a directory. A file below any of them belongs to the
+   * audited repository.
+   */
+  tops: string[];
+  /** A `.git` file on the way up that could not be accepted, and why. */
+  refused?: { gitFile: string; reason: string };
+}
+
+/**
+ * The work-tree tops around `root`, found by walking up the directory tree
+ * and reading `.git` entries; no git command is involved. The walk does not
+ * stop at a gitfile: a gitfile planted in a subdirectory must not hide the
+ * repository around it. It stops at the first `.git` DIRECTORY.
+ */
+export function repositoryBoundary(rootInput: string): RepositoryBoundary {
+  const tops: string[] = [];
+  let dir = canonicalDir(rootInput);
+  for (let depth = 0; depth < 256; depth += 1) {
+    const candidate = path.join(dir, ".git");
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.lstatSync(candidate);
+    } catch {
+      stat = undefined;
+    }
+    if (stat?.isDirectory()) {
+      tops.push(dir);
+      return { tops };
+    }
+    if (stat !== undefined) {
+      const read = readGitFile(dir);
+      if ("error" in read) return { tops, refused: { gitFile: candidate, reason: read.error } };
+      tops.push(dir);
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { tops };
+}
+
 /**
  * Resolve a run id or run directory to a baseline file path is handled by the
  * caller; this helper only checks whether a directory looks like a git repo,

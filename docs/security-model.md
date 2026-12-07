@@ -378,11 +378,35 @@ Paths are compared in canonical form (the real path with the file system's
 own spelling, Unicode NFC). Whether the file system ignores letter case is
 detected by looking (the same path with its case swapped names the same
 file), not assumed from the platform; on such a file system the comparison
-ignores case. When the root, or a directory between it and the work tree's
-top level, has a `.git` **file** (a gitfile: a linked worktree, a
-submodule, or a pointer to any other repository), the repository boundary
-cannot be known and operator files are refused with a warning that names
-that file. When the root is not inside a git work tree at all (an extracted
+ignores case.
+
+A `.git` **file** (a gitfile) marks a linked worktree (`git worktree add`)
+or a submodule; it holds one line, `gitdir: <path>`. The file comes from
+the audited tree, so it is read as text and used for one thing, finding
+where the work tree ends. No git command is run because of what it says
+and no git configuration is read from where it points. From the root
+upwards, every directory with a `.git` entry is looked at:
+
+- A `.git` **directory** is the top of the repository; the walk ends there.
+- A gitfile is accepted when the git directory it names exists, has a
+  `HEAD`, and is either a linked worktree's (it has a `commondir` file and
+  a `gitdir` file that points back at this very `.git` file) or a
+  submodule's (it lies below `<parent>/.git/modules/` of a parent directory
+  whose `.git` is a directory). The directory that holds an accepted
+  gitfile is a work-tree top, **and the walk goes on upwards**: a gitfile
+  with a fabricated git directory, planted in a subdirectory, cannot hide
+  the repository around it.
+- Any other gitfile (it points at another repository, at another
+  worktree's git directory, at nothing; it has more than the one line; it
+  is a symbolic link or larger than 4 KiB) makes the boundary unknowable,
+  and operator files are refused with a warning that names the file and
+  the reason, as for every gitfile before 0.7.2.
+
+An operator file is applied when it is outside the root, outside the work
+tree git reports, and outside every top found this way. For a linked
+worktree that is the worktree's own directory (a file in the main checkout,
+which is another work tree, is the operator's); for a submodule it is the
+submodule and its superproject. When the root is not inside a git work tree at all (an extracted
 archive, a plain directory), only the root itself is the boundary: an
 operator file in a parent directory is applied. Keep operator files outside
 any copy of the code you scan (the Action uses `$RUNNER_TEMP`).
@@ -393,10 +417,13 @@ code 2), with or without `--untrusted`; so is an operator `--baseline` under
 
 Known limits:
 
-- Linked worktrees and submodules (`.git` is a file): under `--untrusted`
-  every operator ignore file and baseline is refused (fail closed), so a
-  scan of a `git worktree add` checkout, or of a submodule directory, runs
-  without them and findings they would suppress come back.
+- A linked worktree that lies inside another git checkout (for example
+  `repo/.worktrees/feature`): the walk goes on above the worktree and finds
+  `repo/.git`, so an operator file kept anywhere in `repo/` is refused.
+  Keep it outside both.
+- A `.git` file that git itself would not accept the way described above
+  (git older than 2.5 worktrees, a submodule whose git directory was not
+  absorbed into the superproject's `.git/modules/`) is refused.
 - Third-party git remote helpers (git older than 2.44 only): the protocol
   overrides list the transports git ships (`ext`, `file`, `fd`, `ssh`, `git`,
   `http`, `https`, `ftp`, `ftps`). A remote helper installed on `PATH` (for

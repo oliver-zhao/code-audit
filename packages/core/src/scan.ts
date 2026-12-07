@@ -96,7 +96,13 @@ import {
   type BaselineDocument,
   type BaselineEntry,
 } from "./baseline.js";
-import { gitWorkTreeRoot, listChangedFiles, listChangedLines, type FileLineChanges } from "./git.js";
+import {
+  gitWorkTreeRoot,
+  listChangedFiles,
+  listChangedLines,
+  repositoryBoundary,
+  type FileLineChanges,
+} from "./git.js";
 import {
   HISTORY_ENGINE,
   sweepStaleTempEntries,
@@ -415,30 +421,6 @@ function isCaseInsensitiveFileSystem(dir: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * The first `.git` that is a file (not a directory) in `root` or a parent of
- * it up to `top` (inclusive); `undefined` when there is none. Without a work
- * tree only `root` itself is checked.
- */
-function gitFileBetween(root: string, top: string | undefined): string | undefined {
-  let dir = canonicalPath(root);
-  const stop = top === undefined ? dir : canonicalPath(top);
-  for (let depth = 0; depth < 256; depth += 1) {
-    const candidate = path.join(dir, ".git");
-    try {
-      const stat = fs.lstatSync(candidate);
-      if (!stat.isDirectory()) return candidate;
-    } catch {
-      // no .git here
-    }
-    if (dir === stop) return undefined;
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-  return undefined;
 }
 
 /**
@@ -790,13 +772,18 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   const workTree = boundaryNeeded
     ? await gitWorkTreeRoot(validated.root, { pathEnv: options.pathEnv })
     : undefined;
-  // A `.git` FILE (a gitfile: linked worktree, submodule, or one pointing at
-  // any other repository) between the root and its work tree's top level
-  // makes the repository boundary unknowable: refuse operator files.
-  const gitFileAt = boundaryNeeded ? gitFileBetween(validated.root, workTree) : undefined;
-  if (gitFileAt !== undefined && operatorFilesGiven) {
+  // A `.git` FILE (a gitfile) marks a linked worktree or a submodule. It is
+  // read as text and checked (`readGitFile`); the directory that holds a
+  // valid one is a work-tree top, and so is every such directory above it up
+  // to the first `.git` directory. A gitfile that points anywhere else (at
+  // another repository, at nothing) makes the boundary unknowable: operator
+  // files are refused, as they were for every gitfile before 0.7.2.
+  const boundary = boundaryNeeded ? repositoryBoundary(validated.root) : undefined;
+  const workTreeTops = boundary?.tops ?? [];
+  const gitFileAt = boundary?.refused?.gitFile;
+  if (boundary?.refused !== undefined && operatorFilesGiven) {
     operatorFileNotes.push(
-      `--ignore-file, --baseline and --vex are not applied with --untrusted: ${gitFileAt} is a file (a gitfile), not a directory, so the boundary of the audited repository cannot be determined`,
+      `--ignore-file, --baseline and --vex are not applied with --untrusted: ${boundary.refused.gitFile} is a file (a gitfile) and ${boundary.refused.reason}, so the boundary of the audited repository cannot be determined`,
     );
   }
   // Paths are compared in canonical form (real path with the file system's
@@ -806,7 +793,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     gitFileAt === undefined &&
     path.isAbsolute(file) &&
     !isInsideTree(validated.root, file, caseInsensitive) &&
-    (workTree === undefined || !isInsideTree(workTree, file, caseInsensitive));
+    (workTree === undefined || !isInsideTree(workTree, file, caseInsensitive)) &&
+    workTreeTops.every((top) => !isInsideTree(top, file, caseInsensitive));
   const operatorIgnoreFile =
     untrusted && explicitIgnoreFile !== undefined && outsideRepository(explicitIgnoreFile);
   const refusedIgnoreFile = untrusted && explicitIgnoreFile !== undefined && !operatorIgnoreFile;
@@ -866,7 +854,12 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     vexSources.push({
       abs,
       display: inside ? path.relative(fs.realpathSync(validated.root), fs.realpathSync(abs)).split(path.sep).join("/") : abs,
-      origin: inside || (workTree !== undefined && isInsideTree(workTree, abs, caseInsensitive)) ? "repository" : "operator",
+      origin:
+        inside ||
+        (workTree !== undefined && isInsideTree(workTree, abs, caseInsensitive)) ||
+        workTreeTops.some((top) => isInsideTree(top, abs, caseInsensitive))
+          ? "repository"
+          : "operator",
     });
   }
   // The repository's own VEX files: never with --untrusted.

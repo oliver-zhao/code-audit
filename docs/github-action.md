@@ -189,12 +189,15 @@ Limits, by design:
   posts what the artifact says, or nothing. Use branch protection with a
   required check from a workflow the pull request cannot alter if the scan
   must be a gate.
-- A `path:` that is a submodule, or a local run in a `git worktree`
-  checkout (`.git` is a file there), loses the base-commit ignore file and
-  baseline: under `--untrusted` the CLI refuses operator files when it
-  cannot tell where the repository ends, so findings they would suppress
-  come back and the step can fail. `actions/checkout` creates a `.git`
-  directory, so the default setup is not affected.
+- A `path:` that is a submodule, and a local run in a `git worktree`
+  checkout (`.git` is a file there), keep the base-commit ignore file and
+  baseline since 0.7.2: the CLI reads the `.git` file to find where the
+  work tree ends. An ignore file or baseline kept in the superproject of a
+  submodule, or in a directory above the worktree that is itself inside a
+  git checkout, still counts as part of the repository and is refused;
+  keep operator files outside every checkout (the Action uses
+  `$RUNNER_TEMP`). See
+  [security-model.md](security-model.md#repository-controlled-mechanisms).
 - On git older than 2.44, a third-party git remote helper on the runner's
   `PATH` that the repository enables is not covered by the protocol
   overrides (see `docs/security-model.md`); GitHub-hosted runners ship a
