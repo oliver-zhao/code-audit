@@ -10983,6 +10983,20 @@
       "ruleId": "ps-cert-validation-disabled",
       "language": "powershell",
       "kind": "finding"
+    },
+    {
+      "file": "duplicates/public/agent/agent.py",
+      "line": 7,
+      "ruleId": "py-command-injection",
+      "language": "python",
+      "kind": "finding"
+    },
+    {
+      "file": "duplicates/scripts/agent.py",
+      "line": 7,
+      "ruleId": "py-command-injection",
+      "language": "python",
+      "kind": "finding"
     }
   ],
   "opengrep": [

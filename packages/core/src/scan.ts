@@ -8,7 +8,9 @@ import {
   ADJUSTMENT_PATH_CONTEXT_PREFIX,
   ADJUSTMENT_COMMENT_CONTEXT,
   ADJUSTMENT_PLACEHOLDER,
+  MAX_IDENTICAL_FILE_BYTES,
   SECRET_VALUE_ADJUSTMENTS,
+  markIdenticalFiles,
   PATH_CONTEXTS,
   assignFindingIds,
   assignHotspotIds,
@@ -2282,6 +2284,31 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         folded.merged.has(finding.fingerprint) ? withPathContext(finding) : finding,
       );
       findings = assignFindingIds(sortFindings([...foldedFindings, ...addedImported]), started.getUTCFullYear());
+    }
+    // ---- The same result in files with identical content -----------------
+    // A script kept twice in a repository (scripts/agent.py and
+    // public/agent/agent.py) gives every result twice. The records stay as
+    // they are, one per file with its own fingerprint; each one names the
+    // other files, and the reports list the result once with every path.
+    {
+      const absOf = new Map(inv.files.map((file) => [file.relPath, file] as const));
+      const marked = markIdenticalFiles([...findings, ...hotspots], (rel) => {
+        const file = absOf.get(rel);
+        if (!file || file.size > MAX_IDENTICAL_FILE_BYTES) return undefined;
+        try {
+          return crypto.createHash("sha256").update(fs.readFileSync(file.absPath)).digest("hex");
+        } catch {
+          return undefined;
+        }
+      });
+      if (marked.size > 0) {
+        const apply = <T extends Finding>(finding: T): T => {
+          const others = marked.get(finding);
+          return others ? { ...finding, identicalFiles: others } : finding;
+        };
+        findings = findings.map(apply);
+        hotspots = hotspots.map(apply);
+      }
     }
     if (ignorePath) {
       for (let index = 0; index < ignoreEntries.length; index += 1) {

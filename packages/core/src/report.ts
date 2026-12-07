@@ -5,6 +5,7 @@ import {
   SEVERITIES,
   SEVERITY_ORDER,
   confidenceAtLeast,
+  identicalResultKey,
   isActionable,
   isFloatingResolved,
   suppressionOverridden,
@@ -237,6 +238,9 @@ const EN = {
     "Offline run: the built-in engine checked no dependency for known vulnerabilities ({n} dependency file(s) found)",
   unruledSourceLine:
     "Source files in languages without rules (read for secrets only, their code was not analysed): {n}",
+  identicalFile: "identical file",
+  identicalFilesLine:
+    "{n} of the results are in {files} files that have a byte-identical copy in the scan: each is counted per file and listed once, with every path",
   moreItems: "+{n} more",
   loweredLine: "Confidence lowered by the scan on {n} active findings",
   loweredLineOne: "Confidence lowered by the scan on 1 active finding",
@@ -550,6 +554,8 @@ const ZH: Labels = {
     "有 {n} 个文件中的依赖未做已知漏洞检查：本报告没有列出公告不代表它们没有漏洞",
   offlineDependenciesLine: "离线运行：内置引擎没有对任何依赖做已知漏洞检查（发现 {n} 个依赖文件）",
   unruledSourceLine: "没有规则覆盖的语言的源文件（仅做密钥检测，代码未分析）：{n}",
+  identicalFile: "内容相同的文件",
+  identicalFilesLine: "有 {n} 条结果位于 {files} 个在本次扫描中存在完全相同副本的文件里：按文件各计一条，列表中只列一次并给出所有路径",
   moreItems: "另有 {n} 项",
   loweredLine: "{n} 条有效发现的置信度被调低",
   loweredLineOne: "1 条有效发现的置信度被调低",
@@ -2848,7 +2854,15 @@ function contextTag(finding: Finding): string {
 function locationText(finding: Finding): string {
   // A version an engine resolved from a manifest has no line of its own.
   if (finding.resolvedBy) return `${escapeMarkdown(finding.file, PATH_TEXT_MAX)} (${resolvedText(finding)})${contextTag(finding)}`;
-  return `${escapeMarkdown(finding.file, PATH_TEXT_MAX)}:${finding.startLine}${contextTag(finding)}`;
+  const copies = IDENTICAL_COPIES.get(finding) ?? [];
+  const also =
+    copies.length === 0
+      ? ""
+      : ` (${identicalLabel}: ${copies
+          .slice(0, 3)
+          .map((copy) => `${escapeMarkdown(copy.file, PATH_TEXT_MAX)}${copy.id ? ` ${escapeMarkdown(copy.id)}` : ""}`)
+          .join(", ")}${copies.length > 3 ? `, +${copies.length - 3}` : ""})`;
+  return `${escapeMarkdown(finding.file, PATH_TEXT_MAX)}:${finding.startLine}${contextTag(finding)}${also}`;
 }
 
 /**
@@ -2950,6 +2964,14 @@ function coverageGapLines(context: ReportContext, l: Labels): string[] {
   }
   const unruled = unruledSourceLine(context, l);
   if (unruled) lines.push(unruled);
+  // Results that files with identical content repeat.
+  const repeated = [...context.findings, ...(context.hotspots ?? [])].filter(
+    (finding) => finding.status !== "suppressed" && (finding.identicalFiles?.length ?? 0) > 0,
+  );
+  if (repeated.length > 0) {
+    const files = new Set(repeated.map((finding) => finding.file));
+    lines.push(`- ${fmt(l.identicalFilesLine, { n: repeated.length, files: files.size })}`);
+  }
   if (lines.length > 0) lines.push("");
   return lines;
 }
@@ -2969,8 +2991,62 @@ function compareRisk(a: Finding, b: Finding): number {
 
 interface RuleGroup {
   ruleId: string;
-  /** Members in risk order; the first one represents the group. */
+  /**
+   * Members in risk order; the first one represents the group. A result
+   * that files with identical content repeat is in here once
+   * (`collapseIdentical`).
+   */
   findings: Finding[];
+  /** Number of records, the repeats in identical files included. */
+  total: number;
+}
+
+/**
+ * The repeats that a listed record stands for: the same result in files
+ * with identical content (`identicalFiles`). Filled by `collapseIdentical`,
+ * read by `locationText`. Records are never changed for this.
+ */
+const IDENTICAL_COPIES = new WeakMap<Finding, Finding[]>();
+/** "identical file" in the language of the report being rendered. */
+let identicalLabel = "identical file";
+
+/**
+ * One entry per result for a list of one rule: a record is dropped when a
+ * record before it is the same result in a file with identical content and
+ * both are in the same state (confidence, status, verdict, baseline state,
+ * path context), so nothing that differs between the copies is hidden.
+ */
+function collapseIdentical(findings: Finding[]): Finding[] {
+  if (!findings.some((finding) => (finding.identicalFiles?.length ?? 0) > 0)) return findings;
+  const kept: Finding[] = [];
+  const first = new Map<string, Finding>();
+  for (const finding of findings) {
+    const others = finding.identicalFiles ?? [];
+    if (others.length === 0) {
+      kept.push(finding);
+      continue;
+    }
+    const files = [finding.file, ...others].sort().join("\n");
+    const key = JSON.stringify([
+      files,
+      identicalResultKey(finding),
+      finding.severity,
+      finding.confidence,
+      finding.status,
+      finding.review?.status ?? "",
+      finding.baselineState ?? "",
+      finding.pathContext ?? "",
+    ]);
+    const primary = first.get(key);
+    if (primary) {
+      IDENTICAL_COPIES.set(primary, [...(IDENTICAL_COPIES.get(primary) ?? []), finding]);
+      continue;
+    }
+    first.set(key, finding);
+    IDENTICAL_COPIES.delete(finding);
+    kept.push(finding);
+  }
+  return kept;
 }
 
 /**
@@ -3015,7 +3091,9 @@ function groupByRule(findings: Finding[], keyOf: (finding: Finding) => string = 
   }
   const result: RuleGroup[] = [];
   for (const list of groups.values()) {
-    result.push({ ruleId: (list[0] as Finding).ruleId, findings: [...list].sort(compareRisk) });
+    // Risk order, then path: the copy that is listed is the same every time.
+    const ordered = [...list].sort((a, b) => compareRisk(a, b) || (a.file < b.file ? -1 : a.file > b.file ? 1 : a.startLine - b.startLine));
+    result.push({ ruleId: (list[0] as Finding).ruleId, findings: collapseIdentical(ordered), total: list.length });
   }
   return result.sort(
     (a, b) =>
@@ -3206,6 +3284,7 @@ export function renderMarkdown(input: ReportContext): string {
     ...(input.hotspots ? { hotspots: input.hotspots.map(applyVerdictConfidence) } : {}),
   };
   const l = REPORT_LABELS[context.lang];
+  identicalLabel = l.identicalFile;
   const minConfidence = context.minConfidence ?? "medium";
   const ruleById = new Map(context.rules.map((rule) => [rule.id, rule]));
   const ruleText = (
@@ -3413,7 +3492,7 @@ export function renderMarkdown(input: ReportContext): string {
     const more = group.findings.length - 1;
     risks.push({
       representative: first,
-      count: group.findings.length,
+      count: group.total,
       dependency: false,
       criticalHigh: group.findings.filter(isCriticalHigh).length,
       text:
@@ -3652,9 +3731,9 @@ export function renderMarkdown(input: ReportContext): string {
         categoryLabel[headlineCategory(first)],
         ...(first.cwe ? [escapeMarkdown(first.cwe)] : []),
         ...(first.owasp ? [escapeMarkdown(first.owasp)] : []),
-        (group.findings.length === 1
+        (group.total === 1
           ? l.groupMetaOne
-          : fmt(l.groupMeta, { n: group.findings.length })) +
+          : fmt(l.groupMeta, { n: group.total })) +
           (nonProduction > 0
             ? ` (${fmt(l.groupNonProd, { n: nonProduction })})`
             : ""),
@@ -3939,7 +4018,7 @@ export function renderMarkdown(input: ReportContext): string {
           first.severity,
           escapeMarkdown(group.ruleId),
           escapeMarkdown(ruleText(first).title),
-          String(group.findings.length),
+          String(group.total),
           shown.join("; ") +
             (more > 0 ? `; ${fmt(l.moreLocations, { n: more })}` : ""),
         ]),

@@ -102,6 +102,16 @@ written by 0.7.1 still matches the same findings.
 
 ### Changed
 
+- **A result in two identical files is listed once.** When a file is kept
+  twice in a repository (`scripts/server-agent.py` and
+  `code/frontend/public/agent/server-agent.py`), `report.md` and
+  `report.html` list each finding and hotspot once, with the other path
+  and the id of its record, and the summary says how many results this
+  concerns. `findings.json` and `results.sarif` keep one record per file,
+  each with the new field `identicalFiles`. **Fingerprints, counts, the
+  exit code, baselines and ignore entries do not change**: a copy is still
+  a file with the vulnerability in it. Copies that differ in confidence,
+  status, verdict, baseline state or path context are listed apart.
 - **`dockerfile-no-user` is medium, not high.** A Dockerfile without a
   `USER` instruction is a hardening gap, not a vulnerability by itself, and
   at high it alone failed the default `--fail-on high` build of every

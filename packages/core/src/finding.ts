@@ -279,6 +279,13 @@ export const FindingSchema = z
      */
     adjustments: z.array(z.string()).optional(),
     /**
+     * Other files of the scan with byte-for-byte the same content as `file`
+     * in which the same result (rule, lines, evidence) is reported too.
+     * Each copy keeps its own record and fingerprint; the reports list the
+     * result once with every path.
+     */
+    identicalFiles: z.array(z.string()).max(50).optional(),
+    /**
      * The confidence the scan left, present only while a `confirmed` or
      * `likely` verdict has raised `confidence` (see `applyVerdictConfidence`
      * in report.ts).
@@ -400,6 +407,7 @@ export interface FindingInit {
   pathContext?: PathContext;
   confidenceOriginal?: Confidence;
   adjustments?: string[];
+  identicalFiles?: string[];
   history?: FindingHistory;
   secretVerification?: "verified" | "unverified";
 }
@@ -649,4 +657,59 @@ export function isActionable(finding: Finding): boolean {
  */
 export function suppressionOverridden(finding: Finding): boolean {
   return finding.suppression !== undefined && finding.status !== "suppressed";
+}
+
+/** A file larger than this is not hashed to look for identical copies. */
+export const MAX_IDENTICAL_FILE_BYTES = 8 * 1024 * 1024;
+
+/** What makes two records "the same result" in two identical files. */
+export function identicalResultKey(finding: Pick<Finding, "ruleId" | "startLine" | "endLine" | "evidence" | "kind">): string {
+  return JSON.stringify([finding.ruleId, finding.startLine, finding.endLine, finding.evidence, finding.kind ?? "finding"]);
+}
+
+/**
+ * For each record, the other files with identical content in which the same
+ * result is reported: at most 50 paths, sorted. `hashOf` returns a content
+ * hash of a root-relative file, or undefined when the file is not to be
+ * compared. Only files that have a record are hashed, and only when another
+ * file has a record with the same key. Dependency and license records are
+ * left out: a lockfile row is per file by design.
+ */
+export function markIdenticalFiles<T extends Finding>(
+  records: readonly T[],
+  hashOf: (relPath: string) => string | undefined,
+): Map<T, string[]> {
+  const byKey = new Map<string, T[]>();
+  for (const record of records) {
+    if (record.category === "sca" || record.category === "license") continue;
+    const key = identicalResultKey(record);
+    const list = byKey.get(key);
+    if (list) list.push(record);
+    else byKey.set(key, [record]);
+  }
+  const hashes = new Map<string, string | undefined>();
+  const hash = (file: string): string | undefined => {
+    if (!hashes.has(file)) hashes.set(file, hashOf(file));
+    return hashes.get(file);
+  };
+  const result = new Map<T, string[]>();
+  for (const list of byKey.values()) {
+    if (new Set(list.map((record) => record.file)).size < 2) continue;
+    const filesByHash = new Map<string, Set<string>>();
+    for (const record of list) {
+      const digest = hash(record.file);
+      if (digest === undefined) continue;
+      const files = filesByHash.get(digest);
+      if (files) files.add(record.file);
+      else filesByHash.set(digest, new Set([record.file]));
+    }
+    for (const record of list) {
+      const digest = hash(record.file);
+      const files = digest === undefined ? undefined : filesByHash.get(digest);
+      if (!files || files.size < 2) continue;
+      const others = [...files].filter((file) => file !== record.file).sort().slice(0, 50);
+      if (others.length > 0) result.set(record, others);
+    }
+  }
+  return result;
 }
