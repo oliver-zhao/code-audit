@@ -72,6 +72,11 @@ and `code-audit-mcp`. Run it when you change `package.json` files, the
 `files` lists, `scripts/pack-assets.mjs`, or how rules, skills and adapter
 files are located (`toolRootDir()` in `packages/core/src/meta.ts`).
 
+### Releasing
+
+The steps of a release, the npm packages included, are in
+[docs/releasing.md](docs/releasing.md).
+
 ## Contributing rules
 
 How rules work and the schema are in [docs/rules.md](docs/rules.md). The

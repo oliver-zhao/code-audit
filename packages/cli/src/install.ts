@@ -188,7 +188,7 @@ const SKILL_HISTORY = [
   "e65347c6c430ad82ddd8dfe4df2eac6bf8b8040705acb1cf978ce20d32e44866", // 0.6.0
   "901930ecd1c2a6b048e7acf27aa14eb05f01c7c89b90aa880aada568f6965a8c", // 0.6.1, 0.6.2, 0.6.3 (unchanged)
   "bbc5d995000436843998414734c3850e3a691112b2ac10ac1e16548423f173a7", // 0.7.0
-  "a100658cc100c19ae8f92792cc97ab5ee9089c40b50f959ffbb565245c1100dd", // 0.7.1, 0.8.0 (unchanged)
+  "a100658cc100c19ae8f92792cc97ab5ee9089c40b50f959ffbb565245c1100dd", // 0.7.1, 0.8.0, 0.8.1 (unchanged)
 ];
 
 function sha256(content: string): string {

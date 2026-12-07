@@ -188,7 +188,7 @@ code-audit scan . --ci --format sarif,md --out audit-out --latest-link
 
 ### 审计不信任的仓库
 
-默认情况下，扫描会采纳仓库对自己的说明（抑制文件、baseline、行内忽略注释、`tests/` 和 `vendor/` 目录名、开发依赖标记），这是团队在自己 CI 里想要的行为；每一项只要改变了结果，都会以 `WARNING` 报出。`code-audit upload <run> --to <url>` 可以把一次运行的摘要（各项计数，以及每条发现的规则、严重度、位置和标题；不含证据和任何形式的密钥值）上报到监控平台，令牌只从环境变量 `CODE_AUDIT_UPLOAD_TOKEN` 读取，`--dry-run` 只打印不发送，详见 [docs/upload.md](docs/upload.md)。`scan` 本身不会把结果发到任何地方：它的联网只有向 OSV.dev 查询包名和版本、向 Maven Central 取 parent POM，加 `--offline` 两者都不做。
+默认情况下，扫描会采纳仓库对自己的说明（抑制文件、baseline、行内忽略注释、`tests/` 和 `vendor/` 目录名、开发依赖标记），这是团队在自己 CI 里想要的行为；每一项只要改变了结果，都会以 `WARNING` 报出。`code-audit upload <run> --to <url>` 可以把一次运行的摘要（各项计数，以及每条发现的规则、严重度、位置和标题；不含证据和任何形式的密钥值）上报到监控平台，令牌只从环境变量 `CODE_AUDIT_UPLOAD_TOKEN` 读取，`--dry-run` 只打印不发送；CI 里不知道运行 ID 时，用 `scan --out audit-out --latest-link` 扫描后执行 `code-audit upload audit-out/latest --to <url>`，上报的是 `latest` 对应的那次运行。详见 [docs/upload.md](docs/upload.md)。`scan` 本身不会把结果发到任何地方：它的联网只有向 OSV.dev 查询包名和版本、向 Maven Central 取 parent POM，加 `--offline` 两者都不做。
 
 审计别人写的代码时，用 `--untrusted` 一次全部关掉（唯一的例外：`name = "value"` 和 URL 凭据这两个启发式密钥检测在测试路径下、以及对占位符和编造数据的降级仍然保留，理由见 security-model 的 “Heuristic secret detectors”）。扫描器只读文件，不执行仓库代码，不安装依赖，不听从文件里的指令。详见 [docs/security-model.md](docs/security-model.md)。
 
@@ -311,7 +311,7 @@ code-audit scan fixtures/clean      --offline --no-external --out /tmp/ca-clean 
 - Semgrep 作为 Opengrep 的替代被支持，但从未在测试中实际运行过。
 - Windows 没有测试过。
 
-本版本的变化和已知局限见 [CHANGELOG.md](CHANGELOG.md)（0.8.0）。在公开项目上的实测结果和当时发现的已知局限记录在早期开发阶段的报告 [docs/M4_REPORT.md](docs/M4_REPORT.md) 和 [docs/PY1_REPORT.md](docs/PY1_REPORT.md) 里，其中的数字早于 0.3.0。
+本版本的变化和已知局限见 [CHANGELOG.md](CHANGELOG.md)（0.8.1）。在公开项目上的实测结果和当时发现的已知局限记录在早期开发阶段的报告 [docs/M4_REPORT.md](docs/M4_REPORT.md) 和 [docs/PY1_REPORT.md](docs/PY1_REPORT.md) 里，其中的数字早于 0.3.0。
 
 ## 许可证
 

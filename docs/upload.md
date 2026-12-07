@@ -11,9 +11,27 @@ code-audit upload <run-id|run-dir> --to https://monitor.example.com/api/runs
 code-audit upload <run> --dry-run             # print what would be sent; nothing is sent
 ```
 
+In a CI job the run id is not known in advance. Scan with `--latest-link`
+and name `<out>/latest`:
+
+```sh
+code=0
+code-audit scan . --ci --out audit-out --latest-link || code=$?
+# 0 and 1 are a finished scan; 2 is a scan that did not complete.
+if [ "$code" -lt 2 ]; then
+  code-audit upload audit-out/latest --to https://monitor.example.com/api/runs
+fi
+exit "$code"
+```
+
+Upload only after a scan that completed: after a failed one, `latest` is
+still the copy of an earlier run, or a directory that came with the
+checkout. An `--out` directory that the job creates empty avoids both.
+
 | Argument | Meaning |
 |---|---|
 | `<run-id\|run-dir>` | The run, as for `report` and `baseline`. Verdicts recorded for the run are applied first, as in the reports. |
+| `<out>/latest` | Also accepted: the directory `scan --latest-link` writes. It holds copies of the reports only, so `upload` reads the run id from `latest/findings.json` and reports the run directory of that id next to it (`<out>/<run-id>/`); the `runId` sent is that run's. `latest` is as new as the last scan that used `--latest-link`. When `latest` does not exist, is not a directory or is a symbolic link, names no run, or the run directory next to it is missing or has no `run.json` of that run, the command exits 2 and says which. |
 | `--to <url>` | Where to POST. `https` only; `http` is accepted for `localhost` and `127.0.0.1` (tests). No `user:password@` in the URL. A query string is sent as it is and never printed; do not put the token there. A redirect is not followed: it counts as a refusal. |
 | `--commit <sha>`, `--branch <name>` | Recorded in the payload. Without them: `GITHUB_SHA` / `GITHUB_REF_NAME` (the branch only when `GITHUB_REF_TYPE` is `branch` or unset: a tag is not a branch), else `CI_COMMIT_SHA` / `CI_COMMIT_BRANCH`, else the fields are left out. An empty variable counts as unset. git is not run for this. |
 | `--dry-run` | Print the JSON body to standard output (indented; the request sends the same value without the indentation). No network, no token needed. |
@@ -51,7 +69,7 @@ empty `engines` list.
 ```json
 {
   "schemaVersion": 1,
-  "tool": { "name": "code-audit", "version": "0.8.0" },
+  "tool": { "name": "code-audit", "version": "0.8.1" },
   "run": {
     "runId": "20261208T101500Z-1a2b3c4d",
     "finishedAt": "2026-12-08T10:15:07.412Z",
@@ -99,8 +117,8 @@ empty `engines` list.
 | `run.mode` | `diff` when the scan used `--since`, else `full`. |
 | `run.thresholds` | `--fail-on`, `--min-confidence`, and `newOnly`: a baseline was in force without `--fail-on-existing`. |
 | `run.exitCode` | 0 or 1, the exit code the run's findings give with its thresholds (with verdicts applied). |
-| `run.engines[].status` | `ok` (ran; also an engine that ran with a limitation), `failed`, `timeout`, `disabled` (not selected, not installed or skipped). |
-| `run.incomplete` | A closed list: `osv_offline` (`--offline`, or an OSV.dev query failed), `engine_failed`, `engine_timeout` (an external engine), `deps_unresolved` (a dependency file was not resolved, or entries had no version to check), `shallow_history` (`--history` on a shallow clone). |
+| `run.engines[].status` | `ok` (ran; also an engine that reported only a part of its results: see `engine_partial` below. No fifth value is sent), `failed`, `timeout`, `disabled` (not selected, not installed or skipped). |
+| `run.incomplete` | A list of these values (a later version may add one, as 0.8.1 did; a receiver should accept a value it does not know and treat the run as incomplete): `osv_offline` (`--offline`, or an OSV.dev query failed), `engine_failed`, `engine_timeout` (an external engine), `engine_partial` (since 0.8.1: at least one engine, built-in or external, completed only a part of its work, for example a scanner that reported some of its input or an import that dropped results; once, however many engines; the findings that are missing from this run must not be taken as fixed. Also sent when the secret scan of the git history as a whole was cut short. It is sent for every partial engine, including two cases in which no finding of the list can be missing: Trivy whose license scan failed, and TruffleHog under `--untrusted` in a version without `--no-ignore-tag`), `deps_unresolved` (a dependency file was not resolved, or entries had no version to check), `shallow_history` (`--history` on a shallow clone). |
 | `counts` | The numbers of the report cover, from the same computation as `run.summary` in `findings.json`: `bySeverity` and `byCategory` are the findings at or above `minConfidence`; `countingTowardExit` those of the list that decide the exit code; `baseline` is present only when a baseline was used (the numbers of the baseline comparison of the scan: all records, also those below the confidence threshold; in diff mode `fixed` includes findings that are merely out of scope); `suppressed` counts ignored findings; `hotspots` and `lowConfidence` are counts only. |
 | `counts.licensePolicy` | Optional, not in the first draft of this schema: `{ "countingTowardExit": n }`, present only when license-policy findings count toward the exit code (`--fail-on-license`). License findings are never in `findings` and never in the other counts, so with this field `run.exitCode` can be 1 while `countingTowardExit` is 0. |
 | `truncated` | `true` when the list below is shorter than the headline number. The counts are always whole. |

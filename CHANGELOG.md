@@ -7,6 +7,56 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-08
+
+Three changes to `code-audit upload`, from the first service that receives
+its reports. The payload stays schemaVersion 1: no field changed its meaning
+or its values, and `run.incomplete` gained one value.
+
+**Baselines:** nothing in this release changes a fingerprint, a count or an
+exit code of `scan`.
+
+### Fixed
+
+- **A run with a partly completed engine no longer looks complete to the
+  receiver.** An engine whose status is `partial` (a scanner that reported
+  only some of its input, an import that dropped results) was sent with the
+  status `ok` and nothing else, so a receiver took the run for a complete
+  one, counted every finding that was missing from it as fixed, and sent a
+  recovery notice. `run.incomplete` now holds `engine_partial` for such a
+  run: once, however many engines, built-in or external.
+  `run.engines[].status` is still `ok` for that engine, because receivers
+  validate the four values of the status and accept values of `incomplete`
+  they do not know. A receiver should not treat findings that are absent
+  from a run with `engine_partial` as fixed. It is also sent when the
+  secret scan of the git history as a whole was cut short (a shallow clone,
+  the commit, result or time limit) while each of two history tools
+  finished; `shallow_history` was missing in that case and is sent now.
+- **`import --into`: a second import of the same tool no longer hides that
+  the first one dropped results.** The coverage entry of the tool was
+  replaced, so a partial import followed by a complete one left the status
+  `ok`. It stays `partial`.
+- **`code-audit upload <out>/latest` works.** `latest/` (`scan
+  --latest-link`) holds copies of the reports and no `run.json`, so the
+  command refused it, and a CI job, which does not know the run id, had to
+  find the run directory with `ls`. `upload` now reads the run id from
+  `latest/findings.json` and reports the run directory of that id next to
+  it; the `runId` sent is that run's. A `latest` that does not exist, is not
+  a directory, is a symbolic link or names no run, and a run directory that
+  is missing or holds no `run.json` of that run, end the command with exit
+  code 2 and the reason. `scan` writes the same files as before.
+
+### Changed
+
+- **Releasing: the npm packages are part of a release.** 0.8.0 had a tag
+  and a GitHub Release and was never published to npm, so `npm i -g
+  @s2stech/code-audit` installed 0.7.1, which has no `upload`.
+  [docs/releasing.md](docs/releasing.md) lists the steps in order, and
+  `node scripts/check-release.mjs` compares the version in the source, the
+  git tag and the three packages on npm and exits 1 when they differ.
+  0.8.0 is not on npm; 0.8.1 is the first version there with everything
+  listed under 0.8.0.
+
 ## [0.8.0] - 2026-12-08
 
 Measured on a private project (Spring Boot, React and TypeScript, Python and
@@ -1183,7 +1233,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.8.1
 [0.8.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.8.0
 [0.7.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.7.1
 [0.7.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.7.0

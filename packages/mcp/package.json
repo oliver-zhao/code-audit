@@ -1,6 +1,6 @@
 {
   "name": "@s2stech/code-audit-mcp",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "code-audit MCP server (stdio): audit_* tools for agent hosts",
   "keywords": [
     "security",
