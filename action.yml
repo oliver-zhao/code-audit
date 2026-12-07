@@ -70,6 +70,14 @@ inputs:
     description: Name of the uploaded results artifact; the report artifact is <artifact-name>-report.
     required: false
     default: code-audit-results
+  report-to:
+    description: "URL of a monitoring service that receives a summary of the run (code-audit upload: counts, and per finding its rule, severity, location and title; never evidence or secret values). Only on push, schedule and workflow_dispatch events. Empty: nothing is reported."
+    required: false
+    default: ""
+  report-token:
+    description: Token for report-to; pass a secret. It reaches the command through the environment only.
+    required: false
+    default: ""
   version:
     description: Expected code-audit version. Empty means the version of this Action; any other value must equal it. The Action always builds code-audit from its own source at the ref you pin, never from npm, so this is a check, not a selector.
     required: false
@@ -251,6 +259,22 @@ runs:
           ${{ steps.scan.outputs.report-dir }}/findings.json
         if-no-files-found: warn
         retention-days: 7
+
+    - name: Report to the monitoring service
+      # Only when both inputs are given, and only for events whose result
+      # describes the repository (the script says so on a pull request). A
+      # failure here never changes the result of the Action.
+      if: always() && (inputs.report-to != '' || inputs.report-token != '')
+      continue-on-error: true
+      shell: bash
+      env:
+        SRC: ${{ steps.prep.outputs.src }}
+        REPORT_DIR: ${{ steps.scan.outputs.report-dir }}
+        REPORT_TO: ${{ inputs.report-to }}
+        CODE_AUDIT_UPLOAD_TOKEN: ${{ inputs.report-token }}
+        EVENT_NAME: ${{ github.event_name }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "$ACTION_PATH/scripts/action/report.sh"
 
     - name: Result
       if: always()

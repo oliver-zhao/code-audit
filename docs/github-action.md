@@ -54,6 +54,8 @@ The `workflows:` list in stage 2 must contain the `name:` of stage 1.
 | `comment` | `true` | Upload the artifact for the comment workflow (pull request events only). |
 | `upload-report` | `auto` | Upload `report.md`, `report.html` and `findings.json` of the run as the artifact `<artifact-name>-report`, on every event. `auto`: only in a **private or internal** repository; this is how you get the report there without code scanning (set `upload-sarif: "false"`). `true`: always; in a public repository every signed-in GitHub user can download workflow artifacts, and the report lists every finding of the branch with its location, so think before you set it. `false`: never. Evidence in these files is redacted like in every output. A failed upload does not fail the step. |
 | `artifact-name` | `code-audit-results` | Name of the comment artifact; the report artifact is `<artifact-name>-report` (use different names in a matrix). |
+| `report-to` | empty | URL of a monitoring service; see [Reporting to a monitoring service](#reporting-to-a-monitoring-service). |
+| `report-token` | empty | Token for `report-to`; pass a secret. |
 | `version` | empty | Empty: the version of this Action. Any other value must equal it, otherwise the step fails (pick the Action ref of that release instead). The Action builds code-audit from its own source at the ref you pin; the npm package `@s2stech/code-audit` is for running the CLI yourself (see [examples/ci](../examples/ci)). |
 
 ## Outputs
@@ -117,6 +119,55 @@ themselves, so this keeps their findings in scope too. Files over 20,000 lines o
 5,000 changed lines count as changed in full (a warning names them). The
 number of results left out is `scope.diffLinesFiltered` in `run.json` and
 `findings.json`, and is printed in the summary.
+
+## Reporting to a monitoring service
+
+With `report-to` and `report-token` the Action sends a summary of the run to
+a monitoring service after the scan (`code-audit upload`, see
+[upload.md](upload.md) for every field): counts, and for each finding its
+rule, severity, location and title. Evidence, messages and secret values are
+never sent.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: OWNER/code-audit@<sha>
+        with:
+          upload-sarif: "false"
+          report-to: https://monitor.example.com/api/v1/runs
+          report-token: ${{ secrets.CODE_AUDIT_REPORT_TOKEN }}
+```
+
+- **Events:** a report is sent on `push`, `schedule` and
+  `workflow_dispatch`. On `pull_request` (and every other event) nothing is
+  sent even when both inputs are set, and a notice says why: a pull request
+  is scanned in diff mode, and its result does not describe the state of
+  the repository.
+- **Both inputs or nothing:** with both empty the step does nothing. With
+  one of them empty it prints a notice and sends nothing (a secret is empty
+  in a pull request from a fork, for example).
+- **The token** is passed to the command as the environment variable
+  `CODE_AUDIT_UPLOAD_TOKEN`, never on a command line, and is not printed.
+  Its scope should be: reporting for one monitored item, and nothing else.
+  It cannot read data from the service. Store it as a repository or
+  environment secret.
+- **Failures do not count:** when the service cannot be reached, refuses the
+  upload or does not know the schema version, the step prints a warning and
+  the result of the Action stays that of the scan.
+- The commit and the branch come from `GITHUB_SHA` and `GITHUB_REF_NAME`.
 
 ## Permissions
 

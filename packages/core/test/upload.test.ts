@@ -593,3 +593,84 @@ describe("the command", () => {
     expect(everything(result)).not.toContain(TOKEN);
   });
 });
+
+describe("the report step of the GitHub Action", () => {
+  /** scripts/action/report.sh as the step runs it. */
+  function step(env: Record<string, string>): Promise<CliResult> {
+    return new Promise((resolve, reject) => {
+      const base: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
+      const child = spawn("bash", [path.join(REPO_ROOT, "scripts/action/report.sh")], {
+        env: { ...base, SRC: REPO_ROOT, REPORT_DIR: smallRun.runDir, GITHUB_SHA: "c0ffee", GITHUB_REF_NAME: "main", ...env },
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+  }
+
+  it("declares the inputs, passes the token through the environment and cannot fail the job", () => {
+    const action = fs.readFileSync(path.join(REPO_ROOT, "action.yml"), "utf8");
+    for (const input of ["report-to", "report-token"]) expect(action).toMatch(new RegExp(`^  ${input}:`, "m"));
+    const stepText = action.slice(action.indexOf("- name: Report to the monitoring service"), action.indexOf("- name: Result\n"));
+    expect(stepText).toContain("CODE_AUDIT_UPLOAD_TOKEN: ${{ inputs.report-token }}");
+    expect(stepText).toContain("REPORT_TO: ${{ inputs.report-to }}");
+    expect(stepText).toMatch(/continue-on-error: true/);
+    // Inputs reach the shell as environment variables only.
+    expect(stepText).toMatch(/run: bash "\$ACTION_PATH\/scripts\/action\/report\.sh"/);
+    expect(stepText.split("run:")[1]).not.toContain("${{");
+    const script = fs.readFileSync(path.join(REPO_ROOT, "scripts/action/report.sh"), "utf8");
+    expect(script).not.toMatch(/--token/);
+    expect(script.trimEnd().endsWith("exit 0")).toBe(true);
+  });
+
+  it("reports on push, schedule and workflow_dispatch", async () => {
+    for (const event of ["push", "schedule", "workflow_dispatch"]) {
+      const monitor = await service(() => ({ status: 200 }));
+      const result = await step({ EVENT_NAME: event, REPORT_TO: monitor.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+      await monitor.close();
+      expect([event, result.status, monitor.received.length]).toEqual([event, 0, 1]);
+      const sent = JSON.parse((monitor.received[0] as Received).body) as UploadPayload;
+      expect(sent.run).toMatchObject({ commit: "c0ffee", branch: "main", mode: "full" });
+      expect((monitor.received[0] as Received).authorization).toBe(`Bearer ${TOKEN}`);
+      expect(`${result.stdout}${result.stderr}`).not.toContain(TOKEN);
+    }
+  });
+
+  it("does not report a pull request, and says why", async () => {
+    const monitor = await service(() => ({ status: 200 }));
+    for (const event of ["pull_request", "pull_request_target", "merge_group", ""]) {
+      const result = await step({ EVENT_NAME: event, REPORT_TO: monitor.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+      expect([event, result.status]).toEqual([event, 0]);
+      expect(result.stdout).toMatch(/^::notice::code-audit - the result of a \S+ event is not reported to the monitoring service: a pull request is scanned in diff mode/);
+    }
+    await monitor.close();
+    expect(monitor.received).toEqual([]);
+  });
+
+  it("reports nothing without both inputs, without a finished scan, and never fails", async () => {
+    const monitor = await service(() => ({ status: 200 }));
+    const silent = await step({ EVENT_NAME: "push" });
+    expect([silent.status, silent.stdout, silent.stderr]).toEqual([0, "", ""]);
+    const noToken = await step({ EVENT_NAME: "push", REPORT_TO: monitor.url });
+    expect([noToken.status, noToken.stdout]).toEqual([0, expect.stringMatching(/^::notice::code-audit - report-to is set but report-token is empty/)]);
+    const noUrl = await step({ EVENT_NAME: "push", CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+    expect([noUrl.status, noUrl.stdout]).toEqual([0, expect.stringMatching(/^::notice::code-audit - report-token is set but report-to is empty/)]);
+    const noRun = await step({ EVENT_NAME: "push", REPORT_TO: monitor.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN, REPORT_DIR: "" });
+    expect([noRun.status, noRun.stdout]).toEqual([0, expect.stringMatching(/the scan did not complete/)]);
+    await monitor.close();
+    expect(monitor.received).toEqual([]);
+    // A bad URL (the CLI exits 2) and a refusing service: still exit 0.
+    const badUrl = await step({ EVENT_NAME: "push", REPORT_TO: "http://monitor.example.com/x", CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+    expect(badUrl.status).toBe(0);
+    expect(badUrl.stdout).toContain("::warning::code-audit - the report could not be sent");
+    const refusing = await service(() => ({ status: 403, body: { reason: "nope" } }));
+    const refused = await step({ EVENT_NAME: "push", REPORT_TO: refusing.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+    await refusing.close();
+    expect(refused.status).toBe(0);
+    expect(refused.stderr).toMatch(/warning: upload: .* refused the upload \(HTTP 403, nope\)/);
+    for (const result of [noToken, noUrl, noRun, badUrl, refused]) expect(`${result.stdout}${result.stderr}`).not.toContain(TOKEN);
+  });
+});

@@ -40,6 +40,12 @@ written by 0.7.1 still matches the same findings.
   - `scan` is unchanged: only `upload` sends results anywhere. See
     [docs/upload.md](docs/upload.md) and
     [docs/security-model.md](docs/security-model.md#sending-results-code-audit-upload).
+- **GitHub Action: `report-to` and `report-token`.** With both set, the
+  Action runs `code-audit upload` after the scan, on `push`, `schedule` and
+  `workflow_dispatch` only; on a pull request it prints a notice instead
+  (diff mode does not describe the repository). The token reaches the
+  command through the environment. A failed report never changes the
+  result of the Action.
 - **MCP: a long list of warnings no longer costs the triage lists.**
   `audit_status` and `audit_report` (format `summary`) shrink their answer
   to the response cap. They used to turn the triage lists (open proof
