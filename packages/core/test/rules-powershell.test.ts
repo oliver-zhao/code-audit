@@ -190,6 +190,22 @@ describe("PowerShell", () => {
     ).toEqual([]);
   });
 
+  it("has no regular expression with one group name twice (Node.js 22 cannot compile it)", () => {
+    // Every rule file: a duplicate named group in two alternatives is valid
+    // only from Node.js 23 on, and the whole rule set fails to load without it.
+    const duplicates: string[] = [];
+    for (const rule of ruleSet.rules) {
+      const sources = [rule.compiled.pattern, ...(rule.compiled.patterns ?? []), rule.compiled.notPattern].filter(
+        (pattern): pattern is RegExp => pattern instanceof RegExp,
+      );
+      for (const pattern of sources) {
+        const names = [...pattern.source.matchAll(/\(\?<([A-Za-z_]\w*)>/g)].map((match) => match[1]);
+        if (new Set(names).size !== names.length) duplicates.push(`${rule.id}: ${names.join(", ")}`);
+      }
+    }
+    expect(duplicates).toEqual([]);
+  });
+
   it("stays fast on hostile lines", () => {
     const long = `iex ${'"a" + '.repeat(20_000)}$x | ${"iwr ".repeat(20_000)}`;
     const started = Date.now();

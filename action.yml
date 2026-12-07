@@ -75,7 +75,7 @@ inputs:
     required: false
     default: ""
   report-token:
-    description: "Token for report-to. Pass it from a secret (report-token: ${{ secrets.NAME }}): GitHub masks only values that come from a secret, a literal in the workflow file is not masked. It reaches the command through the environment only."
+    description: "Token for report-to. Pass it from a repository or environment secret: GitHub masks only values that come from a secret, a literal in the workflow file is not masked. It reaches the command through the environment only."
     required: false
     default: ""
   version:

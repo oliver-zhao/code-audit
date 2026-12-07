@@ -141,6 +141,11 @@ describe("action.yml and the workflows", () => {
     }
     expect(action).toMatch(/--untrusted/);
     expect(action).toMatch(/--diff-lines/);
+    // A description is evaluated like any other value: an expression in it
+    // (`secrets.NAME` as an example) makes the Action fail to load.
+    for (const line of action.split("\n").filter((text) => /^\s*description:/.test(text))) {
+      expect([line.trim().slice(0, 60), line.includes("${{")]).toEqual([line.trim().slice(0, 60), false]);
+    }
     expect(action).toMatch(/using: composite/);
   });
 });
