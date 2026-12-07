@@ -727,6 +727,18 @@ describe("code-audit import (CLI)", () => {
     expect(into.status, into.stderr).toBe(0);
     expect(into.stdout).toContain("into");
     expect(into.stderr).toContain("outside the audit root");
+    // A later import of the same tool that drops nothing does not make the
+    // run whole: the results the first one dropped are still missing.
+    const engineStatus = (): unknown[] =>
+      (JSON.parse(fs.readFileSync(path.join(root, ".audit", runId, "coverage.json"), "utf8")) as { engines: Array<{ name: string; status: string }> }).engines
+        .filter((engine) => engine.name === "import:trivy")
+        .map((engine) => engine.status);
+    expect(engineStatus()).toEqual(["partial"]);
+    const whole = writeSarif(emptyDir(), "whole.sarif", sarifLog([{ uri: "src/render.js", line: 4 }], {}, "Trivy"));
+    const second = cli(["import", whole, "--into", runId, "--root", root]);
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.stderr).not.toContain("outside the audit root");
+    expect(engineStatus()).toEqual(["partial"]);
     const refused = cli(["import", path.join(SARIF_DIR, "trivy-config.sarif"), "--into", runId, "--root", root, "--fail-on", "low"]);
     expect(refused.status).toBe(2);
     expect(refused.stderr).toContain("only apply when import writes a new run");

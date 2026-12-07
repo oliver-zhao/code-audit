@@ -41,7 +41,7 @@ export const UPLOAD_MAX_FINDINGS = 1000;
 export const UPLOAD_MAX_BYTES = 512 * 1024;
 export const UPLOAD_TOKEN_ENV = "CODE_AUDIT_UPLOAD_TOKEN";
 
-export type UploadIncomplete = "osv_offline" | "engine_failed" | "engine_timeout" | "deps_unresolved" | "shallow_history";
+export type UploadIncomplete = "osv_offline" | "engine_failed" | "engine_timeout" | "engine_partial" | "deps_unresolved" | "shallow_history";
 export type UploadEngineStatus = "ok" | "failed" | "timeout" | "disabled";
 
 export interface UploadFinding {
@@ -179,7 +179,9 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function engineStatus(status: unknown): UploadEngineStatus {
-  // `partial` is an engine that ran and reported, with a note in the run.
+  // `partial` is an engine that ran and reported only a part. The status has
+  // four values that receivers validate, so it is sent as `ok`, and
+  // `engine_partial` in `run.incomplete` says that results are missing.
   if (status === "ok" || status === "partial") return "ok";
   if (status === "failed" || status === "error") return "failed";
   if (status === "timeout") return "timeout";
@@ -196,18 +198,31 @@ function incompleteOf(source: UploadSource, engines: UploadPayload["run"]["engin
   const external = engines.filter((engine) => !BUILTIN_ENGINE.test(engine.name));
   if (external.some((engine) => engine.status === "failed")) result.push("engine_failed");
   if (external.some((engine) => engine.status === "timeout")) result.push("engine_timeout");
+  // Any engine, built-in ones too: one entry however many engines it was.
+  const stored = Array.isArray(source.coverage.engines) ? source.coverage.engines.map((engine) => record(engine)) : [];
+  // The history scan as a whole as well: with two history tools each entry
+  // holds its own tool's status, and a limit of the whole scan (a shallow
+  // clone, the commit or result limit, the time) is only in `history`.
+  const history = record(source.coverage.history);
+  if (
+    history.status === "partial" ||
+    stored.some((engine) => typeof engine.name === "string" && engine.name !== "" && engine.enabled !== false && engine.status === "partial")
+  ) {
+    result.push("engine_partial");
+  }
   const unresolved = Array.isArray(sca.unresolvedManifests) ? sca.unresolvedManifests.length : 0;
   const unchecked = Array.isArray(sca.unchecked) ? sca.unchecked.length : 0;
   if (unresolved + unchecked > 0) result.push("deps_unresolved");
   // From what the history engine itself recorded (`--history` only), never
   // from the text of a warning, which can hold a path of the audited tree.
   const historyRan = args.history !== undefined && args.history !== false;
-  const coverageEngines = Array.isArray(source.coverage.engines) ? source.coverage.engines.map((engine) => record(engine)) : [];
+  const coverageEngines = stored;
   if (
     historyRan &&
-    coverageEngines.some(
-      (engine) => typeof engine.name === "string" && /history/.test(engine.name) && typeof engine.detail === "string" && engine.detail.includes(SHALLOW_HISTORY_DETAIL),
-    )
+    ((typeof history.detail === "string" && history.detail.includes(SHALLOW_HISTORY_DETAIL)) ||
+      coverageEngines.some(
+        (engine) => typeof engine.name === "string" && /history/.test(engine.name) && typeof engine.detail === "string" && engine.detail.includes(SHALLOW_HISTORY_DETAIL),
+      ))
   ) {
     result.push("shallow_history");
   }

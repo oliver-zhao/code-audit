@@ -819,6 +819,81 @@ export function resolveRunDir(
   return resolveRun(ref, options).runDir;
 }
 
+/**
+ * The run directory behind `<out>/latest` (`scan --latest-link`), for a
+ * command that is given that directory in a CI job, where the run id is not
+ * known in advance. `latest/` holds copies of the reports only; the run they
+ * are copies of is the directory next to it that is named by the run id in
+ * `latest/findings.json`. Returns undefined for a reference that is not a
+ * path ending in `latest`, or that is itself a run directory (run.json).
+ *
+ * The run id read from the copy is used as one path segment only, and the
+ * directory has to be a real directory whose run.json holds the same id.
+ */
+export function resolveLatestRunDir(ref: string, options: { cwd?: string } = {}): string | undefined {
+  const value = ref.trim();
+  if (!value) return undefined;
+  const direct = path.resolve(options.cwd ?? process.cwd(), value);
+  if (path.basename(direct) !== "latest") return undefined;
+  const shown = printable(value);
+  const hint = "scan with --out <dir> --latest-link writes <dir>/latest";
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(direct);
+  } catch {
+    throw new RunStoreError(`${shown} does not exist (${hint})`, "RUN_NOT_FOUND");
+  }
+  if (stat.isSymbolicLink()) {
+    throw new RunStoreError(`${shown} is a symbolic link; pass the run directory itself`, "RUN_DIR_ESCAPE");
+  }
+  if (!stat.isDirectory()) throw new RunStoreError(`${shown} is not a directory (${hint})`, "RUN_NOT_FOUND");
+  if (hasRunJson(direct)) return undefined;
+  let latestDir: string;
+  try {
+    latestDir = canonicalPath(direct);
+  } catch {
+    throw new RunStoreError(`${shown} cannot be read`, "RUN_NOT_FOUND");
+  }
+  let runId: unknown;
+  try {
+    const envelope = readRunFile(latestDir, "findings.json", FindingsEnvelopeSchema) as { run?: { runId?: unknown } } | undefined;
+    if (envelope === undefined) {
+      throw new RunStoreError(`${shown} holds no findings.json, so it does not say which run it is a copy of (${hint})`, "RUN_NOT_FOUND");
+    }
+    runId = envelope.run?.runId;
+  } catch (error) {
+    if (error instanceof RunStoreError && error.code === "RUN_NOT_FOUND") throw error;
+    throw new RunStoreError(`${shown}: findings.json cannot be read, so it does not say which run it is a copy of`, "RUN_NOT_FOUND");
+  }
+  if (typeof runId !== "string" || !isRunId(runId)) {
+    throw new RunStoreError(`${shown}: findings.json names no run id`, "RUN_NOT_FOUND");
+  }
+  const runDir = path.join(path.dirname(latestDir), runId);
+  const shownRun = printable(runId, 80);
+  let runStat: fs.Stats | undefined;
+  try {
+    runStat = fs.lstatSync(runDir);
+  } catch {
+    runStat = undefined;
+  }
+  if (!runStat || !runStat.isDirectory() || runStat.isSymbolicLink()) {
+    throw new RunStoreError(`${shown} is a copy of run ${shownRun}, and its run directory is not next to it`, "RUN_NOT_FOUND");
+  }
+  let stored: unknown;
+  try {
+    stored = (readRunFile(runDir, "run.json", RunRecordSchema) as Record<string, unknown> | undefined)?.runId;
+  } catch {
+    stored = undefined;
+  }
+  if (stored !== runId) {
+    throw new RunStoreError(
+      `${shown} is a copy of run ${shownRun}, and the run directory next to it is not complete (run.json is missing, not valid or of another run)`,
+      "RUN_NOT_FOUND",
+    );
+  }
+  return runDir;
+}
+
 export function readVerdicts(runDir: string): VerdictsDocument {
   return (
     (readRunFile(runDir, "verdicts.json", VerdictsSchema) as VerdictsDocument | undefined) ?? {
@@ -4245,7 +4320,13 @@ function importIntoLoadedRun(
   });
   // One coverage entry per engine: a later import replaces the earlier one.
   const importedNames = new Set(importedEngineEntries.map((entry) => entry.name));
-  const coverageEngines = (Array.isArray(run.coverage.engines) ? (run.coverage.engines as Array<{ name?: unknown }>) : []).filter(
+  const storedEngines = Array.isArray(run.coverage.engines) ? (run.coverage.engines as Array<{ name?: unknown; status?: unknown }>) : [];
+  // The results an earlier import of the same tool dropped are still
+  // missing from the run: its entry stays partial.
+  for (const entry of importedEngineEntries) {
+    if (storedEngines.some((earlier) => earlier?.name === entry.name && earlier.status === "partial")) entry.status = "partial";
+  }
+  const coverageEngines = storedEngines.filter(
     (entry) => !(typeof entry?.name === "string" && importedNames.has(entry.name)),
   );
   const coverage: Record<string, unknown> = {

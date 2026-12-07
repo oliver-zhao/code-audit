@@ -220,6 +220,8 @@ its rule, severity, location and title; never evidence or secret values):
 ```sh
 code-audit upload <run> --dry-run                                  # print what would be sent
 CODE_AUDIT_UPLOAD_TOKEN=... code-audit upload <run> --to https://monitor.example.com/api/runs
+# in CI, where the run id is not known: the run behind `scan --out audit-out --latest-link`
+CODE_AUDIT_UPLOAD_TOKEN=... code-audit upload audit-out/latest --to https://monitor.example.com/api/runs
 ```
 
 `scan` itself sends results nowhere: its only network use is the lookup of

@@ -349,13 +349,69 @@ describe("the payload (schemaVersion 1)", () => {
       { name: "osv-scanner", status: "disabled" },
       { name: "gitleaks-history", status: "ok" },
     ]);
-    expect(payload.run.incomplete).toEqual(["osv_offline", "engine_failed", "engine_timeout", "deps_unresolved", "shallow_history"]);
+    expect(payload.run.incomplete).toEqual(["osv_offline", "engine_failed", "engine_timeout", "engine_partial", "deps_unresolved", "shallow_history"]);
     // The words in a warning (a path of the audited tree can hold them) or
     // in a run without --history say nothing.
     const forged = buildUploadPayload(
       source([record(1)], { args: {}, warnings: ["the repository is a shallow clone/package.json: no matching lockfile found"] }),
     ).payload;
     expect(forged.run.incomplete).toEqual([]);
+  });
+
+  it("says engine_partial once when an engine reported only a part, and keeps its status ok", () => {
+    // A receiver that takes this run for a complete one would count every
+    // finding that is not in it as fixed.
+    const incomplete = (engines: Array<Record<string, unknown>>) => {
+      const { payload } = buildUploadPayload({ ...source([record(1)], { args: {} }), coverage: { engines } });
+      return { incomplete: payload.run.incomplete, statuses: payload.run.engines.map((engine) => engine.status) };
+    };
+    expect(
+      incomplete([
+        { name: "builtin-rules", enabled: true, status: "ok" },
+        { name: "trufflehog", enabled: true, status: "partial" },
+      ]),
+    ).toEqual({ incomplete: ["engine_partial"], statuses: ["ok", "ok"] });
+    // Several engines: one entry. A built-in engine counts as well.
+    expect(
+      incomplete([
+        { name: "builtin-rules", enabled: true, status: "partial" },
+        { name: "trivy", enabled: true, status: "partial" },
+        { name: "import:semgrep", enabled: true, status: "partial" },
+      ]),
+    ).toEqual({ incomplete: ["engine_partial"], statuses: ["ok", "ok", "ok"] });
+    // Next to a failure, both are said.
+    expect(
+      incomplete([
+        { name: "opengrep", enabled: true, status: "failed" },
+        { name: "trivy", enabled: true, status: "partial" },
+      ]).incomplete,
+    ).toEqual(["engine_failed", "engine_partial"]);
+    // Every engine ok, or the partial one not enabled: nothing.
+    expect(
+      incomplete([
+        { name: "builtin-rules", enabled: true, status: "ok" },
+        { name: "trivy", enabled: true, status: "ok" },
+        { name: "gitleaks", enabled: false, status: "partial" },
+      ]),
+    ).toEqual({ incomplete: [], statuses: ["ok", "ok", "disabled"] });
+    // Two history tools: each entry is its own tool's status, the limit of
+    // the whole scan is in `history`.
+    const both = buildUploadPayload({
+      ...source([record(1)], { args: { history: true } }),
+      coverage: {
+        engines: [
+          { name: "gitleaks-history", enabled: true, status: "ok", detail: "120 commits" },
+          { name: "trufflehog-history", enabled: true, status: "ok", detail: "120 commits" },
+        ],
+        history: { status: "partial", detail: `120 commits; ${SHALLOW_HISTORY_DETAIL}` },
+      },
+    }).payload;
+    expect(both.run.incomplete).toEqual(["engine_partial", "shallow_history"]);
+    expect(both.run.engines.map((engine) => engine.status)).toEqual(["ok", "ok"]);
+    // No value outside the four of the specification is ever sent.
+    for (const status of ["partial", "skipped", "missing", 7, null]) {
+      expect(["ok", "failed", "timeout", "disabled"]).toContain(incomplete([{ name: "x", enabled: true, status }]).statuses[0]);
+    }
   });
 
   it("sends the package fields of a dependency finding and nothing else of it", () => {
@@ -654,6 +710,117 @@ describe("the command", () => {
     expect(dry.status).toBe(0);
     expect(everything(dry)).not.toContain(TOKEN);
   });
+
+  it("sends engine_partial for a run with a partial engine, the same as --dry-run prints", async () => {
+    // The stored run of a scan, with one engine recorded as partial.
+    const runDir = path.join(temp, "out-partial", path.basename(smallRun.runDir));
+    fs.cpSync(smallRun.runDir, runDir, { recursive: true });
+    const coveragePath = path.join(runDir, "coverage.json");
+    const coverage = JSON.parse(fs.readFileSync(coveragePath, "utf8")) as { engines: Array<Record<string, unknown>> };
+    expect(coverage.engines.length).toBeGreaterThan(0);
+    const whole = JSON.parse((await cli(["upload", runDir, "--dry-run"])).stdout) as UploadPayload;
+    expect(whole.run.incomplete).not.toContain("engine_partial");
+    const engine = coverage.engines.find((item) => item.name === "trufflehog") as Record<string, unknown>;
+    expect(engine).toBeDefined();
+    Object.assign(engine, { enabled: true, status: "partial", detail: "2 of 5 chunks" });
+    fs.writeFileSync(coveragePath, JSON.stringify(coverage));
+    const monitor = await service(() => ({ status: 200 }));
+    const result = await cli(["upload", runDir, "--to", monitor.url], { CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+    await monitor.close();
+    expect([result.status, result.stderr, monitor.received.length]).toEqual([0, "", 1]);
+    const sent = JSON.parse((monitor.received[0] as Received).body) as UploadPayload;
+    expect(sent.run.incomplete).toContain("engine_partial");
+    expect(sent.run.incomplete.filter((item) => item === "engine_partial").length).toBe(1);
+    expect(sent.run.engines.find((engine) => engine.name === "trufflehog")).toEqual({ name: "trufflehog", status: "ok" });
+    expect(sent.schemaVersion).toBe(1);
+    const dry = await cli(["upload", runDir, "--dry-run"]);
+    expect(JSON.parse(dry.stdout)).toEqual(sent);
+  });
+
+  it("takes <out>/latest of scan --latest-link and reports the run it is a copy of", async () => {
+    const out = path.join(temp, "out-latest");
+    const scanned = await cli(["scan", smallProject("latest"), "--ci", "--latest-link", "--out", out, "--format", "md,json", "--offline", "--engines", "builtin"]);
+    expect(scanned.status).toBe(1);
+    const latest = path.join(out, "latest");
+    expect(fs.existsSync(path.join(latest, "run.json"))).toBe(false);
+    const runIds = fs.readdirSync(out).filter((name) => name !== "latest");
+    expect(runIds.length).toBe(1);
+    const runId = runIds[0] as string;
+    const monitor = await service(() => ({ status: 200 }));
+    const result = await cli(["upload", latest, "--to", monitor.url], { CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+    // A relative path with a trailing slash, as a CI script writes it.
+    const relative = await cli(["upload", `${path.relative(process.cwd(), latest)}/`, "--to", monitor.url], { CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+    await monitor.close();
+    expect([result.status, result.stderr, relative.status, monitor.received.length]).toEqual([0, "", 0, 2]);
+    expect(result.stdout).toContain(`upload: run ${runId}: `);
+    const sent = JSON.parse((monitor.received[0] as Received).body) as UploadPayload;
+    expect(sent.run.runId).toBe(runId);
+    expect(JSON.parse((monitor.received[1] as Received).body)).toEqual(sent);
+    // The same as for the run directory itself, sent or printed.
+    for (const ref of [latest, path.join(out, runId)]) {
+      const dry = await cli(["upload", ref, "--dry-run"]);
+      expect([dry.status, JSON.parse(dry.stdout)]).toEqual([0, sent]);
+    }
+
+    // A second scan into the same directory: `latest` follows it.
+    const again = await cli(["scan", smallProject("latest"), "--ci", "--latest-link", "--out", out, "--format", "md,json", "--offline", "--engines", "builtin"]);
+    expect(again.status).toBe(1);
+    const second = fs.readdirSync(out).filter((name) => name !== "latest" && name !== runId);
+    expect(second.length).toBe(1);
+    expect((JSON.parse((await cli(["upload", latest, "--dry-run"])).stdout) as UploadPayload).run.runId).toBe(second[0]);
+  }, 120_000);
+
+  it("exits 2 with the reason when latest is missing or its run directory is not complete", async () => {
+    const out = path.join(temp, "out-latest-broken");
+    const scanned = await cli(["scan", smallProject("latest-broken"), "--ci", "--latest-link", "--out", out, "--format", "md,json", "--offline", "--engines", "builtin"]);
+    expect(scanned.status).toBe(1);
+    const latest = path.join(out, "latest");
+    const runId = fs.readdirSync(out).filter((name) => name !== "latest")[0] as string;
+    const runDir = path.join(out, runId);
+    const monitor = await service(() => ({ status: 200 }));
+    const refused = async (ref: string, message: RegExp): Promise<void> => {
+      for (const args of [["upload", ref, "--to", monitor.url], ["upload", ref, "--dry-run"]]) {
+        const result = await cli(args, { CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+        expect([args[2], result.status, result.stdout]).toEqual([args[2], 2, ""]);
+        expect(result.stderr).toMatch(message);
+        expect(result.stderr).not.toContain(TOKEN);
+      }
+    };
+    // No latest at all (a scan without --latest-link).
+    await refused(path.join(temp, "out-small", "latest"), /latest does not exist \(scan with --out <dir> --latest-link writes <dir>\/latest\)/);
+    // run.json of the run is gone.
+    fs.renameSync(path.join(runDir, "run.json"), path.join(runDir, "run.json.away"));
+    await refused(latest, /is a copy of run \S+, and the run directory next to it is not complete/);
+    // run.json of another run.
+    const record = JSON.parse(fs.readFileSync(path.join(runDir, "run.json.away"), "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify({ ...record, runId: "another-run" }));
+    await refused(latest, /the run directory next to it is not complete/);
+    fs.renameSync(path.join(runDir, "run.json.away"), path.join(runDir, "run.json"));
+    expect((await cli(["upload", latest, "--dry-run"])).status).toBe(0);
+    // The run directory is gone, or is a link to another place.
+    fs.renameSync(runDir, path.join(out, "moved-away"));
+    await refused(latest, /its run directory is not next to it/);
+    fs.symlinkSync(path.join(out, "moved-away"), runDir);
+    await refused(latest, /its run directory is not next to it/);
+    fs.unlinkSync(runDir);
+    fs.renameSync(path.join(out, "moved-away"), runDir);
+    // latest names a run id that is a path, or none: never followed.
+    const findingsPath = path.join(latest, "findings.json");
+    const envelope = JSON.parse(fs.readFileSync(findingsPath, "utf8")) as { run: Record<string, unknown> };
+    fs.writeFileSync(findingsPath, JSON.stringify({ ...envelope, run: { ...envelope.run, runId: `../${path.basename(out)}/${runId}` } }));
+    await refused(latest, /findings\.json names no run id|findings\.json cannot be read/);
+    fs.rmSync(findingsPath);
+    await refused(latest, /holds no findings\.json/);
+    // latest is a file, or a link.
+    fs.rmSync(latest, { recursive: true });
+    fs.writeFileSync(latest, "x");
+    await refused(latest, /latest is not a directory/);
+    fs.rmSync(latest);
+    fs.symlinkSync(runDir, latest);
+    await refused(latest, /is a symbolic link/);
+    await monitor.close();
+    expect(monitor.received).toEqual([]);
+  }, 120_000);
 
   it("does not make scan send anything: only upload names the destination", async () => {
     const watcher = await service(() => ({ status: 200 }));

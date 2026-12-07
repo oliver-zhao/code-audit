@@ -104,6 +104,8 @@ Usage:
                         (--token is refused: an argument is visible in the
                         process list and in CI logs).
                         --dry-run prints what would be sent and sends nothing.
+                        <out>/latest of scan --latest-link is accepted as the
+                        run: the run it is a copy of is reported.
                         Exit code 0 also when the service cannot be reached
                         (a warning is printed); 2 for a usage error
   code-audit status <run-id|run-dir> [--root <dir>] [--json]
@@ -1312,7 +1314,8 @@ async function runUploadCommand(args: string[]): Promise<number> {
     if (error instanceof core.UploadUsageError) throw new Error(`upload: ${error.message}`);
     throw error;
   }
-  const loaded = core.loadRun(ref, root !== undefined ? { root } : {});
+  // `<out>/latest` of `scan --latest-link`: the run it is a copy of.
+  const loaded = core.loadRun(core.resolveLatestRunDir(ref) ?? ref, root !== undefined ? { root } : {});
   for (const notice of loaded.notices) process.stderr.write(`warning: ${notice}\n`);
   if (!Array.isArray(loaded.coverage.engines)) {
     process.stderr.write(
