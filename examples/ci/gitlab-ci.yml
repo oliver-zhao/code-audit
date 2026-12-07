@@ -18,7 +18,7 @@ code-audit:
     CODE_AUDIT_ARGS: "--ci --format sarif,md,html,json --out audit-out --latest-link"
   before_script:
     # From npm, at the version you reviewed: replace <version> (for example
-    # 0.7.1). git is needed for --since and the baseline workflow.
+    # 0.8.0). git is needed for --since and the baseline workflow.
     - apk add --no-cache git
     - npm install -g @s2stech/code-audit@<version>
   script:
