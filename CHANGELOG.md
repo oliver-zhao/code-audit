@@ -79,6 +79,13 @@ written by 0.7.1 still matches the same findings.
 
 ### Changed
 
+- **Documentation: code-audit is on npm.** The `version` input of the
+  Action and the CI examples (`examples/ci/github-actions.yml`,
+  `examples/ci/gitlab-ci.yml`) still said "not published to npm yet" and
+  built from a git checkout. The examples now install
+  `@s2stech/code-audit@<version>` and upload the HTML and JSON report as
+  well; the Action itself still builds from its own source at the ref you
+  pin, and its `version` input says so.
 - **The two heuristic secret detectors report far less at medium or high
   confidence.** `secret-generic-assignment` and `secret-url-credentials`
   still report every hit; what changed is the confidence, with the reason in

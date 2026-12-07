@@ -15,14 +15,12 @@ code-audit:
   image: node:22-alpine
   variables:
     # Fail only on new findings relative to the committed baseline.
-    CODE_AUDIT_ARGS: "--ci --format sarif,md --out audit-out --latest-link"
+    CODE_AUDIT_ARGS: "--ci --format sarif,md,html,json --out audit-out --latest-link"
   before_script:
-    # code-audit is not published to npm yet: build it from a pinned checkout.
-    # Replace <pin-to-commit-sha> with the commit of the release you want.
+    # From npm, at the version you reviewed: replace <version> (for example
+    # 0.7.1). git is needed for --since and the baseline workflow.
     - apk add --no-cache git
-    - git clone https://github.com/oliver-zhao/code-audit.git /tmp/code-audit
-    - (cd /tmp/code-audit && git checkout <pin-to-commit-sha> && corepack enable && pnpm install --frozen-lockfile && pnpm build)
-    - export PATH="/tmp/code-audit/bin:$PATH"
+    - npm install -g @s2stech/code-audit@<version>
   script:
     - code-audit scan . $CODE_AUDIT_ARGS
   artifacts:

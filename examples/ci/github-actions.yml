@@ -2,8 +2,9 @@
 #
 # This workflow checks out the repository, installs code-audit, runs a scan
 # that fails only on NEW findings relative to a committed baseline, uploads the
-# SARIF report to the GitHub code-scanning API, and uploads the Markdown report
-# as an artifact.
+# SARIF report to the GitHub code-scanning API, and uploads the report
+# (Markdown, HTML, JSON) as an artifact. In a private repository without code
+# scanning, remove the SARIF step and the security-events permission.
 #
 # The baseline workflow:
 #   1. Run `code-audit scan .` locally once (the run goes to .audit/<run-id>;
@@ -51,20 +52,12 @@ jobs:
           node-version: "22"
 
       - name: Install code-audit
-        # code-audit is not published to npm yet: build it from a pinned
-        # checkout. Replace <pin-to-commit-sha> with the commit of the release
-        # you want (for example the commit of tag v0.3.0).
-        run: |
-          git clone https://github.com/oliver-zhao/code-audit.git "$RUNNER_TEMP/code-audit"
-          cd "$RUNNER_TEMP/code-audit"
-          git checkout <pin-to-commit-sha>
-          corepack enable
-          pnpm install --frozen-lockfile
-          pnpm build
-          echo "$PWD/bin" >> "$GITHUB_PATH"
+        # From npm, at the version you reviewed: replace <version> (for
+        # example 0.7.1). An exact version, never a range or "latest".
+        run: npm install -g @s2stech/code-audit@<version>
 
       - name: Run code-audit
-        run: code-audit scan . --ci --format sarif,md --out audit-out --latest-link
+        run: code-audit scan . --ci --format sarif,md,html,json --out audit-out --latest-link
 
       - name: Upload SARIF to code scanning
         if: always()
@@ -72,9 +65,12 @@ jobs:
         with:
           sarif_file: audit-out/latest/results.sarif
 
-      - name: Upload Markdown report
+      - name: Upload the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: code-audit-report
-          path: audit-out/latest/report.md
+          path: |
+            audit-out/latest/report.md
+            audit-out/latest/report.html
+            audit-out/latest/findings.json
