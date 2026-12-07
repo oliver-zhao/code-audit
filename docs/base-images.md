@@ -19,8 +19,11 @@ image that is already reported for `latest`.
 
 ### The end-of-life table
 
-`dockerfile-eol-base-image` knows these official images (also with a
-`docker.io/` or `library/` prefix) and the .NET images of
+`dockerfile-eol-base-image` knows these official images, also behind a
+registry or namespace (`docker.io/library/node`,
+`registry.example.com:5000/team/node`, `quay.io/centos/centos`: a mirror
+of the image; the name has to be the last path segment, so
+`myorg/debian-tools:11` is another image), and the .NET images of
 `mcr.microsoft.com`. State of **7 December 2026**, taken from
 [endoflife.date](https://endoflife.date); "end of life" is the end of the
 free security updates of the project, not of a paid extended offer.

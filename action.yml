@@ -51,7 +51,7 @@ inputs:
     required: false
     default: builtin
   offline:
-    description: "true: no OSV.dev queries for dependency advisories."
+    description: "true: no network: no OSV.dev queries for dependency advisories and no Maven Central lookups of parent POMs."
     required: false
     default: "false"
   upload-sarif:
@@ -63,9 +63,9 @@ inputs:
     required: false
     default: "true"
   upload-report:
-    description: Upload report.md, report.html and findings.json of the run as the artifact <artifact-name>-report (every event). Evidence in them is redacted like everywhere else.
+    description: "Upload report.md, report.html and findings.json of the run as the artifact <artifact-name>-report. auto (default): only in a private or internal repository, because the artifacts of a public repository can be downloaded by every signed-in GitHub user. true: always. false: never. Evidence in the files is redacted like everywhere else."
     required: false
-    default: "true"
+    default: auto
   artifact-name:
     description: Name of the uploaded results artifact; the report artifact is <artifact-name>-report.
     required: false
@@ -119,6 +119,7 @@ runs:
         INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         INPUT_VERSION: ${{ inputs.version }}
         EVENT_NAME: ${{ github.event_name }}
+        REPO_PRIVATE: ${{ github.event.repository.private }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         PR_NUMBER: ${{ github.event.pull_request.number }}

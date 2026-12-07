@@ -1,3 +1,4 @@
+import { isHeuristicSecretFinding } from "../pathContext.js";
 import {
   ADJUSTMENT_COMMENT_CONTEXT,
   ADJUSTMENT_PLACEHOLDER,
@@ -67,9 +68,15 @@ function mergePair(first: Finding, second: Finding): Finding {
     (isPlaceholderAdjusted(first) || isPlaceholderAdjusted(second));
   // `unlikely-value` (prose, made-up data) is a judgement of the value like
   // the placeholder one: it survives when both engines made one of the two.
+  // All of this only between two heuristic secret results. A finding that a
+  // format rule or a code rule also reported (a provider token, a hard-coded
+  // JWT key) is never lowered because a `name = "value"` hit on the same
+  // line had a mock name, a comment around it or a made-up value.
+  const heuristicPair = isHeuristicSecretFinding(first) && isHeuristicSecretFinding(second);
   const valueJudged = (finding: Finding): boolean =>
     isPlaceholderAdjusted(finding) || (finding.adjustments?.includes(ADJUSTMENT_UNLIKELY_VALUE) ?? false);
   const bothUnlikely =
+    heuristicPair &&
     !bothPlaceholder &&
     (valueJudged(first) || importedOnly(first)) &&
     (valueJudged(second) || importedOnly(second)) &&
@@ -78,8 +85,8 @@ function mergePair(first: Finding, second: Finding): Finding {
   // engine's value: either engine's record is kept.
   const either = (reason: string): boolean =>
     (first.adjustments?.includes(reason) ?? false) || (second.adjustments?.includes(reason) ?? false);
-  const testName = either(ADJUSTMENT_TEST_NAME);
-  const inComment = either(ADJUSTMENT_COMMENT_CONTEXT);
+  const testName = heuristicPair && either(ADJUSTMENT_TEST_NAME);
+  const inComment = heuristicPair && either(ADJUSTMENT_COMMENT_CONTEXT);
   const a = restoreConfidence(first);
   const b = restoreConfidence(second);
   let merged = mergePairUnadjusted(a, b);

@@ -765,7 +765,8 @@ describe("prepare.sh and the Scan step", () => {
     for (const file of ["report.md", "report.html", "findings.json"]) {
       expect([file, fs.existsSync(path.join(scanOutputs["report-dir"] as string, file))]).toEqual([file, true]);
     }
-    expect(outputs["upload-report"]).toBe("true");
+    // auto: this event says nothing about a private repository.
+    expect(outputs["upload-report"]).toBe("false");
     const findings = JSON.parse(fs.readFileSync(path.join(outputs.out as string, "latest", "findings.json"), "utf8"));
     const active = [...findings.findings, ...findings.hotspots].filter(
       (f: { status: string }) => f.status !== "suppressed",
@@ -775,6 +776,18 @@ describe("prepare.sh and the Scan step", () => {
     // ...and the unchanged file is out of scope (diff mode).
     expect(active.some((f: { file: string }) => f.file === "old.py")).toBe(false);
     expect(findings.run.scope).toMatchObject({ since: setup.base, diffLines: true });
+    // (Last: preparing again empties the output directory.)
+    for (const [input, isPrivate, expected] of [
+      ["auto", "true", "true"],
+      ["auto", "false", "false"],
+      ["auto", "", "false"],
+      ["true", "false", "true"],
+      ["false", "true", "false"],
+    ] as const) {
+      const again = prepareEnv(setup, { INPUT_UPLOAD_REPORT: input, REPO_PRIVATE: isPrivate });
+      expect(runPrepare(again.env).status).toBe(0);
+      expect([input, isPrivate, parseOutputs(again.output)["upload-report"]]).toEqual([input, isPrivate, expected]);
+    }
   });
 
   it("reads the baseline from the base commit and rejects unsafe inputs", () => {

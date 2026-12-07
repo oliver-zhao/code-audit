@@ -138,7 +138,7 @@ Starts a scan in the background and returns immediately.
 | Argument | Type | Default | Meaning (CLI flag) |
 |---|---|---|---|
 | `root` | string | the base directory | Project directory to audit: the [base directory](#base-directory) or a directory inside it. |
-| `offline` | boolean | false | Skip OSV.dev dependency queries (`--offline`). |
+| `offline` | boolean | false | No network: skip the OSV.dev dependency queries and the Maven Central lookups of parent POMs and BOMs (`--offline`). |
 | `failOn` | `info` \| `low` \| `medium` \| `high` \| `critical` | `high` | Severity threshold recorded in the run (`--fail-on`). |
 | `minConfidence` | `low` \| `medium` \| `high` | `medium` | Confidence threshold of the headline (`--min-confidence`). |
 | `formats` | list of `md`, `json`, `sarif`, `html` | all four | Report files to write (`--format`). `html` is `report.html`, the Markdown report as one page for a browser. |
@@ -814,7 +814,7 @@ the tool answers, so there is no run to poll.
 |---|---|---|
 | `target` | string | Required. Local path inside the base directory: a skill or plugin directory, a `SKILL.md`, or a `.zip` / `.tar` / `.tar.gz` / `.tgz` archive. |
 | `recursive` | boolean | Give a verdict for every directory below `target` that holds a `SKILL.md`, `.claude-plugin/plugin.json` or `plugin.json`. |
-| `offline` | boolean | No OSV.dev queries; a package with dependencies is then `INCOMPLETE` at best. |
+| `offline` | boolean | No OSV.dev queries (and no Maven Central lookups); a package with dependencies is then `INCOMPLETE` at best. |
 
 Git URLs are refused with `GIT_URL_REFUSED`: over MCP the arguments come from
 a model, and a URL would let it make the server clone from the network. The
@@ -882,7 +882,7 @@ the run's `verdicts.json` (`fixes`); the verdict is not changed.
 |---|---|---|
 | `finding_id` | string | Finding id (`AUD-...`) or fingerprint to check. |
 | `all` | boolean | Check every finding whose status is `confirmed` or `likely`. Exactly one of `finding_id` and `all` (`INVALID_ARGUMENT` otherwise). |
-| `offline` | boolean | No OSV.dev queries: a dependency pinned to a version not known to be fixed is `inconclusive` (`offline`). |
+| `offline` | boolean | No OSV.dev queries (and no Maven Central lookups): a dependency pinned to a version not known to be fixed is `inconclusive` (`offline`). |
 
 ```json
 {

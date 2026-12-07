@@ -156,7 +156,8 @@ Usage:
 Scan options:
   --out <dir>            write the run to <dir>/<run-id> (default <path>/.audit)
   --format <list>        report files to write: md,json,sarif,html (default: all)
-  --offline              no OSV.dev queries; dependencies are listed, not checked
+  --offline              no network: no OSV.dev queries and no Maven Central
+                         lookups; dependencies are listed, not checked
   --no-external          built-in engines only (same as --engines builtin)
   --engines <list>       engines to run; default: builtin plus every installed
                          external scanner (opengrep is preferred over semgrep)

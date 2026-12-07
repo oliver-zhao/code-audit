@@ -100,6 +100,33 @@ describe("the same result in files with identical content", () => {
     expect(detail).toEqual(["src/agent.py:7", "tests/agent.py:7 `test`"]);
   });
 
+  it("counts every copy where the report counts, and carries nothing from one render to the next", async () => {
+    // Both copies in example paths: "2 locations (2 in ... paths)".
+    const root = project("examples", { "examples/a/x.py": SCRIPT, "examples/b/x.py": SCRIPT });
+    const run = await scan(root, "examples");
+    const markdown = fs.readFileSync(path.join(run.runDir, "report.md"), "utf8");
+    expect(markdown).toMatch(/· 2 locations \(2 in test, docs, example, vendored or generated paths\)/);
+    expect(markdown).toContain("(identical file: examples/b/x.py");
+    // A render of the same findings without the field has no trace of it.
+    const { renderMarkdown, buildReportContext } = await import("../src/report.js");
+    const { loadRules } = await import("../src/rules.js");
+    const { RULES_DIR } = await import("./helpers.js");
+    const strip = <T extends { identicalFiles?: string[] }>(record: T): T => {
+      const { identicalFiles: _gone, ...rest } = record;
+      return rest as T;
+    };
+    const plain = renderMarkdown(
+      buildReportContext(run.run, {
+        rules: loadRules(RULES_DIR).rules,
+        findings: run.findings.map(strip),
+        hotspots: run.hotspots.map(strip),
+        coverage: run.coverage,
+      }),
+    );
+    expect(plain).not.toMatch(/identical file|byte-identical/);
+    expect(plain.split("\n").filter((line) => line.startsWith("**AUD-")).length).toBe(2);
+  });
+
   it("finds the fixture pair", async () => {
     const run = await scan(path.join(VULNERABLE, "duplicates"), "fixture");
     expect(run.findings.map((record) => [record.file, record.ruleId, record.identicalFiles])).toEqual([

@@ -613,8 +613,10 @@ const ESSENTIAL_SUMMARY_KEYS = [
 
 /**
  * Shrink a run summary (audit_status, audit_report summary) until `wrap` of
- * it fits the response cap: first the triage lists become counts, then the
- * warnings and notices go, then the counting summary keeps only its exit
+ * it fits the response cap: first all but three warnings go (a project with
+ * several dependency files has dozens, and the report lists them all), then
+ * the triage lists become counts, then the remaining warnings and notices
+ * go, then the counting summary keeps only its exit
  * code, and last only the essential keys remain. The phase, the counts and
  * `dismissedWarning` are kept at every stage, and the result is always a
  * whole JSON value: fields are shortened, never the serialized text.
@@ -633,6 +635,10 @@ export function fitSummary(
     return { total: record.total, reviewed: record.reviewed, unreviewed: record.unreviewed };
   };
   const stages: Array<(input: Record<string, unknown>) => Record<string, unknown>> = [
+    (input) =>
+      Array.isArray(input.warnings) && input.warnings.length > 3
+        ? { ...input, warnings: input.warnings.slice(0, 3), warningsOmitted: input.warnings.length - 3 }
+        : input,
     (input) => {
       const triage = input.triage as Record<string, unknown> | undefined;
       if (!triage) return input;
@@ -652,7 +658,9 @@ export function fitSummary(
     },
     (input) => ({
       ...input,
-      ...(Array.isArray(input.warnings) ? { warnings: [], warningsOmitted: input.warnings.length } : {}),
+      ...(Array.isArray(input.warnings)
+        ? { warnings: [], warningsOmitted: input.warnings.length + Number(input.warningsOmitted ?? 0) }
+        : {}),
       ...(Array.isArray(input.notices) ? { notices: input.notices.slice(0, 1) } : {}),
     }),
     (input) => {

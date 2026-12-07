@@ -39,7 +39,11 @@ command line gives a person: see "MCP base directory" below.
 **Trusted:** the person or CI job that starts the tool and its command line;
 the code-audit installation (code, bundled rules); the machine, Node.js and
 the file system; the optional external scanners found on `PATH` and their
-own behaviour; OSV.dev responses (used as advisory data only).
+own behaviour; OSV.dev responses (used as advisory data only). Maven
+Central is trusted for one thing: the POMs it serves for a parent or BOM
+coordinate decide which version of a dependency is looked up. Their text is
+parsed with the same limits as a pom of the audited tree, and a wrong POM
+can change a version, not run anything.
 
 **Not a sandbox.** code-audit runs with the privileges of the user who starts
 it. It is a reader with a strict idea of where it may read and write, not an
@@ -125,7 +129,7 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
   as its path. The coordinates come from the audited repository, so they
   are checked first (letters, digits, `.`, `_`, `-`, `+`; no `/`, no `..`,
   no blank), the host is fixed, redirects are not followed, a response
-  over 2 MiB is discarded, at most 120 POMs are fetched per scan, and the
+  over 2 MiB is discarded, at most 250 POMs are fetched per scan, and the
   fetched text goes through the same bounded parser as a local pom. Maven
   is never run and no repository named in a pom is contacted. A parent
   that is a company's own (`com.corp:corp-parent`) is asked for on Maven

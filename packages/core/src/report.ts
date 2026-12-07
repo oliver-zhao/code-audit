@@ -18,7 +18,9 @@ import type { CoverageReport } from "./coverage.js";
 import type { BaselineEntry } from "./baseline.js";
 import { localizeRule, type LoadedRule } from "./rules.js";
 import {
+  uncheckedDependenciesText,
   uncheckedDependenciesWarning,
+  type UncheckedDependencies,
   compareVersions,
   normalizePackageName,
   versionComparator,
@@ -57,6 +59,12 @@ export interface ReportContext {
   hotspots?: Finding[];
   coverage: CoverageReport;
   warnings: string[];
+  /**
+   * Dependency files with entries that were not checked (`run.sca.unchecked`,
+   * counts from the parsers). Undefined for a run written before 0.8.0: the
+   * summary then reads the requirements warning of that version.
+   */
+  uncheckedDependencies?: UncheckedDependencies[];
   reviewStats?: {
     reviewed: number;
     unreviewed: number;
@@ -262,7 +270,7 @@ const EN = {
   // Reductions the audited repository controls; see `reductionWarnings`.
   warningWord: "WARNING",
   warnDemoted:
-    "{n} finding(s) at severity ≥ {failOn} do not count toward the exit code because the scan lowered their confidence below {minConfidence}: {reasons}. `--untrusted` turns all of these off.",
+    "{n} finding(s) at severity ≥ {failOn} do not count toward the exit code because the scan lowered their confidence below {minConfidence}: {reasons}. `--untrusted` turns all of these off, except what the two heuristic secret detectors (`secret-generic-assignment`, `secret-url-credentials`) lowered: for those give the flags named above.",
   warnDemotedPath: "path context (test, docs, example, vendored, generated) {n}, off with `--include-tests`",
   warnDemotedDev: "dev-only dependency {n}, off with `--include-dev`",
   warnDemotedOptional: "optional dependency {n}, off with `--include-dev`",
@@ -575,7 +583,7 @@ const ZH: Labels = {
   excludedVexPart: "，VEX 声明 {n}",
   warningWord: "警告",
   warnDemoted:
-    "{n} 条严重性 ≥ {failOn} 的发现因置信度被扫描调低到 {minConfidence} 以下而不计入退出码：{reasons}。使用 `--untrusted` 可关闭以上全部调整。",
+    "{n} 条严重性 ≥ {failOn} 的发现因置信度被扫描调低到 {minConfidence} 以下而不计入退出码：{reasons}。使用 `--untrusted` 可关闭以上全部调整，两个启发式密钥检测（`secret-generic-assignment`、`secret-url-credentials`）所做的调低除外：对它们请使用上面列出的开关。",
   warnDemotedPath: "路径上下文（测试、文档、示例、第三方、生成代码）{n}，用 `--include-tests` 关闭",
   warnDemotedDev: "仅开发依赖 {n}，用 `--include-dev` 关闭",
   warnDemotedOptional: "可选依赖 {n}，用 `--include-dev` 关闭",
@@ -1820,7 +1828,8 @@ export function summarizeFindings(
       lowered.pathContext += 1;
       known = true;
     }
-    if (reasons.some((reason) => reason.startsWith("placeholder"))) {
+    // With the other judgements of the value and the name, as in `demoted`.
+    if (reasons.some((reason) => reason.startsWith("placeholder") || reason === "unlikely-value" || reason === "test-name")) {
       lowered.placeholder += 1;
       known = true;
     }
@@ -2138,6 +2147,23 @@ export function countAdjustments(findings: readonly Finding[]): Record<string, n
  * policy at the top level, baseline and scope. Counts are added by
  * `renderFindingsJson` from the findings themselves.
  */
+/** `run.sca.unchecked`, checked field by field; nothing when the run has none. */
+function uncheckedOf(run: Record<string, unknown>): { uncheckedDependencies?: UncheckedDependencies[] } {
+  const sca = run.sca;
+  const list = typeof sca === "object" && sca !== null ? (sca as { unchecked?: unknown }).unchecked : undefined;
+  if (!Array.isArray(list)) return {};
+  const entries: UncheckedDependencies[] = [];
+  for (const item of list.slice(0, 1000)) {
+    if (typeof item !== "object" || item === null) continue;
+    const { file, count, kind } = item as Record<string, unknown>;
+    if (typeof file !== "string" || file.length === 0 || file.length > 1000) continue;
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > 10_000_000) continue;
+    if (kind !== "no-exact-version" && kind !== "maven-unresolved") continue;
+    entries.push({ file, count, kind });
+  }
+  return { uncheckedDependencies: entries };
+}
+
 export function findingsJsonRun(run: Record<string, unknown>): Record<string, unknown> {
   const args = recordOf(run.args);
   const { failOnLicense, ...policy } = runPolicy(run);
@@ -2156,6 +2182,7 @@ export function findingsJsonRun(run: Record<string, unknown>): Record<string, un
     ...(run.baseline ? { baseline: run.baseline } : {}),
     ...(run.scope ? { scope: run.scope } : {}),
     warnings: Array.isArray(run.warnings) ? run.warnings : [],
+    ...uncheckedOf(run),
   };
 }
 
@@ -2212,6 +2239,7 @@ export function buildReportContext(
     warnings: Array.isArray(run.warnings)
       ? run.warnings.filter((warning): warning is string => typeof warning === "string")
       : [],
+    ...uncheckedOf(run),
     minConfidence: policy.minConfidence,
     failOn: policy.failOn,
     failOnExisting: policy.failOnExisting,
@@ -2953,10 +2981,15 @@ function coverageGapLines(context: ReportContext, l: Labels): string[] {
   if (context.offline && (context.coverage.manifests?.length ?? 0) > 0) {
     lines.push(`- **${fmt(l.offlineDependenciesLine, { n: context.coverage.manifests.length })}**`);
   }
-  // Without the advice, which stays in the Warnings list.
-  const unchecked = context.warnings
-    .map((warning) => uncheckedDependenciesWarning(warning))
-    .filter((warning): warning is string => warning !== undefined);
+  // From the parsers' counts. A run written before these were recorded has
+  // the requirements warning only (without the advice, which stays in the
+  // Warnings list).
+  const unchecked =
+    context.uncheckedDependencies !== undefined
+      ? context.uncheckedDependencies.map((entry) => uncheckedDependenciesText(entry))
+      : context.warnings
+          .map((warning) => uncheckedDependenciesWarning(warning))
+          .filter((warning): warning is string => warning !== undefined);
   if (unchecked.length > 0 && !context.offline) {
     const shown = unchecked.slice(0, 3).map((warning) => escapeMarkdown(singleLineText(warning, 300)));
     if (unchecked.length > 3) shown.push(fmt(l.moreItems, { n: unchecked.length - 3 }));
@@ -2999,6 +3032,8 @@ interface RuleGroup {
   findings: Finding[];
   /** Number of records, the repeats in identical files included. */
   total: number;
+  /** Every record of the group, the repeats included: for what is counted. */
+  all: Finding[];
 }
 
 /**
@@ -3006,7 +3041,7 @@ interface RuleGroup {
  * with identical content (`identicalFiles`). Filled by `collapseIdentical`,
  * read by `locationText`. Records are never changed for this.
  */
-const IDENTICAL_COPIES = new WeakMap<Finding, Finding[]>();
+let IDENTICAL_COPIES = new WeakMap<Finding, Finding[]>();
 /** "identical file" in the language of the report being rendered. */
 let identicalLabel = "identical file";
 
@@ -3093,7 +3128,7 @@ function groupByRule(findings: Finding[], keyOf: (finding: Finding) => string = 
   for (const list of groups.values()) {
     // Risk order, then path: the copy that is listed is the same every time.
     const ordered = [...list].sort((a, b) => compareRisk(a, b) || (a.file < b.file ? -1 : a.file > b.file ? 1 : a.startLine - b.startLine));
-    result.push({ ruleId: (list[0] as Finding).ruleId, findings: collapseIdentical(ordered), total: list.length });
+    result.push({ ruleId: (list[0] as Finding).ruleId, findings: collapseIdentical(ordered), total: list.length, all: ordered });
   }
   return result.sort(
     (a, b) =>
@@ -3285,6 +3320,8 @@ export function renderMarkdown(input: ReportContext): string {
   };
   const l = REPORT_LABELS[context.lang];
   identicalLabel = l.identicalFile;
+  // Nothing of an earlier render is carried over.
+  IDENTICAL_COPIES = new WeakMap();
   const minConfidence = context.minConfidence ?? "medium";
   const ruleById = new Map(context.rules.map((rule) => [rule.id, rule]));
   const ruleText = (
@@ -3494,7 +3531,7 @@ export function renderMarkdown(input: ReportContext): string {
       representative: first,
       count: group.total,
       dependency: false,
-      criticalHigh: group.findings.filter(isCriticalHigh).length,
+      criticalHigh: group.all.filter(isCriticalHigh).length,
       text:
         `${categoryLabel[headlineCategory(first)]} — ${escapeMarkdown(groupTitle(first))} — ${locationText(first)}` +
         (more > 0 ? ` (${fmt(l.moreLocations, { n: more })})` : ""),
@@ -3721,7 +3758,7 @@ export function renderMarkdown(input: ReportContext): string {
     const text = ruleText(first);
     const hasRule = ruleById.has(group.ruleId);
     heading(3, `${escapeMarkdown(groupTitle(first))} — \`${escapeMarkdown(group.ruleId)}\``);
-    const nonProduction = group.findings.filter((finding) =>
+    const nonProduction = group.all.filter((finding) =>
       pathContextOf(finding),
     ).length;
     const severities = [...new Set(group.findings.map((finding) => finding.severity))];

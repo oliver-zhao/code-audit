@@ -18,6 +18,11 @@ written by 0.7.1 still matches the same findings.
 
 ### Added
 
+- **MCP: a long list of warnings no longer costs the triage lists.**
+  `audit_status` and `audit_report` (format `summary`) shrink their answer
+  to the response cap. They used to turn the triage lists (open proof
+  gaps, disputes) into counts first; they now keep three warnings and say
+  how many were left out before they touch the triage lists.
 - **PowerShell rules.** `*.ps1` and `*.psm1` are a source language now
   (they were read for secrets only, and listed under "languages without
   rules" since 0.7.1). Five rules to start with: `ps-download-execute`
@@ -34,10 +39,13 @@ written by 0.7.1 still matches the same findings.
   without code scanning, `upload-sarif` has to be off, and with
   `comment: "false"` the Action uploaded nothing, so the caller had no way
   to the report.
-  - Input `upload-report` (default `true`): `report.md`, `report.html` and
-    `findings.json` of the run are uploaded as the artifact
-    `<artifact-name>-report`, on every event; a failed upload does not fail
-    the step.
+  - Input `upload-report` (`auto`, `true`, `false`; default `auto`):
+    `report.md`, `report.html` and `findings.json` of the run are uploaded
+    as the artifact `<artifact-name>-report`, on every event; a failed
+    upload does not fail the step. `auto` uploads only in a private or
+    internal repository: the artifacts of a public repository can be
+    downloaded by every signed-in user, and until now the results of the
+    default branch went to code scanning only.
   - Output `report-dir`: the directory of the run on the runner.
   - The Action's scan now writes `report.html` too
     (`--format md,json,sarif,html`).
@@ -69,10 +77,11 @@ written by 0.7.1 still matches the same findings.
   imports), with property overrides of the child applied as Maven does.
   - Network: GET requests to `repo1.maven.org`, each carrying only a
     `groupId:artifactId:version`; coordinates are checked before use, no
-    redirect is followed, at most 120 POMs of at most 2 MiB per scan.
+    redirect is followed, at most 250 POMs of at most 2 MiB per scan.
     Maven is never run. Not with `--offline`; with `--untrusted` as for
-    the OSV.dev lookup. A Spring Boot 3.2 project needs about 40 requests
-    (half a second).
+    the OSV.dev lookup. A Spring Boot 3.2 project needs 2 requests when
+    its dependencies are the starters, about 50 (half a second) when one
+    of them is managed by an imported BOM or by nothing.
   - What stays without a version is named in a warning and, new, in the
     "Dependencies not checked for known vulnerabilities" line of the
     report summary, with the POMs that could not be read.
@@ -145,7 +154,9 @@ written by 0.7.1 still matches the same findings.
   - `comment-context`, one step: the hit is inside a comment (Java,
     JavaScript, TypeScript, C#, Go, C, C++, Rust, Python).
   - The same value judgement is applied to Gitleaks' `generic-api-key`, and
-    the adjustments are kept when the two engines' results are merged.
+    the adjustments are kept when these two results are merged. A finding
+    that any other rule reported as well (a provider-format token, a
+    hard-coded key found by a code rule) never takes them over.
   - `--include-placeholders` now also undoes `unlikely-value` and
     `test-name`.
 - **Test paths.** A hit of the heuristic secret detectors (and of Gitleaks'

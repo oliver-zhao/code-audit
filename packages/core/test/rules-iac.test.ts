@@ -702,6 +702,10 @@ describe("Dockerfile base images", () => {
       "eclipse-temurin:17-jre-focal",
       "registry.example.com:5000/mirror/node:22.1-buster",
       "ghcr.io/acme/tool:2.0-alpine3.18",
+      // A mirror of an official image behind a registry or namespace.
+      "localhost:5000/node:18",
+      "registry.example.com:5000/team/python:3.8-slim",
+      "quay.io/centos/centos:stream8",
       "--platform=linux/amd64 debian:10 AS build",
     ];
     expect(baseRules(eol)).toEqual(eol.map((_, index) => `${index + 1} eol-base-image`));

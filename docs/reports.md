@@ -264,19 +264,27 @@ lowered finding says so itself:
   Each one lowers and is recorded; none drops the finding:
   - `unlikely-value`, to low: the value is **prose** (it has a blank, CJK
     characters or full-width punctuation: `apiKey: 'Opsgenie API Key'`,
-    `'API Key(自定义请求头)'`), or it is **made-up data**: words joined by
-    `-`, `_` or `.`, at most four digits in all, each word in one letter case
-    and with a vowel, and at least one of them a credential or placeholder
-    word (`password123`, `mock-token-seed`, `real-token`, `cron-token-abc`,
-    `some-token-value`). `hunter2-prod` and `Summer2024` have no such word
-    and keep their confidence; so does `token-xkcdqwrtplm`. For a URL
-    password only the made-up form is judged.
+    `'API Key(自定义请求头)'`; a leading `Bearer `, `Basic `, `Token ` is a
+    scheme, and what follows it is judged), or it is **made-up data**: words
+    joined by `-`, `_` or `.`, at most four digits in all, each word in one
+    letter case and with a vowel, and at least one of them a credential word
+    (`password`, `secret`, `token`, `key`, ...) or a placeholder word
+    (`mock`, `fake`, `test`, `example`, ...): `password123`,
+    `mock-token-seed`, `real-token`, `cron-token-abc`, `some-token-value`.
+    `hunter2-prod`, `Summer2024` and `Winter2024-admin` have no such word
+    and keep their confidence; so does `token-xkcdqwrtplm`. This also means
+    that a weak real password of this shape (`Password2024`) is reported at
+    low. For a URL password only the made-up form is judged.
   - `test-name`, to low: a part of the name before the credential word is
     `mock`, `mocked`, `fake`, `dummy`, `test`, `example`, `sample`, `stub` or
-    `fixture` (`MOCK_UNVERIFIED_PASSWORD`, `test.db.password`).
+    `fixture` (`MOCK_UNVERIFIED_PASSWORD`, `test.db.password`; not
+    `example` before a domain label, as in `example_com_api_key`).
   - `comment-context`, one step: the match is inside a comment (`//` and
     `/* */` in Java, JavaScript, TypeScript, C#, Go, C, C++ and Rust; `#` in
-    Python; a docstring is a string, not a comment). An example in a Javadoc
+    Python; a docstring is a string, not a comment). Comments are found
+    with a small scanner of its own that knows strings and the common
+    regular-expression literals; where it is wrong the cost is this one
+    step. A line over 20,000 characters is not looked at. An example in a Javadoc
     block is not code, but a real password pasted into a comment still
     shows: `password = "..."` goes from high to medium and counts.
   - HTML entities are decoded before the value is judged, so
@@ -285,10 +293,13 @@ lowered finding says so itself:
   - `--include-placeholders` undoes `placeholder-value`, `unlikely-value` and
     `test-name` (not `comment-context`); `--untrusted` alone does not, for
     these two detectors.
-  - When Gitleaks reports the same value, the merged finding keeps
-    `unlikely-value` only if Gitleaks' generic rule got it too (the same
-    test is applied to its value); `test-name` and `comment-context` are
-    kept whichever engine recorded them.
+  - When Gitleaks' generic rule reports the same value, the merged finding
+    keeps `unlikely-value` only if that rule got it too (the same test is
+    applied to its value); `test-name` and `comment-context` are kept
+    whichever of the two recorded them. When the other result is from any
+    other rule (a provider-format token, a code rule such as a hard-coded
+    JWT key), the merged finding carries **none** of these adjustments: a
+    `name = "value"` hit on the same line never lowers it.
 - **Gitleaks results:** rules with a provider-specific token format are high
   confidence; rules that decide by a keyword and entropy (`generic-api-key`,
   `curl-auth-*`, `hashicorp-tf-password`, `kubernetes-secret-yaml`) are

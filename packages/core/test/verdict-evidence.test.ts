@@ -531,6 +531,7 @@ describe("verdict storage stays bounded (H2, harness t4)", () => {
 
   it("stores each entry once and caps entries per finding", () => {
     const finding = ctx.pick("high")[0] as Finding;
+    const findingsJsonBefore = fs.statSync(path.join(ctx.runDir, "findings.json")).size;
     ctx.verdict(finding, { status: "likely", rationale: "p".repeat(4000), reviewer: "p" });
     const sizes: number[] = [];
     for (let index = 1; index < MAX_VERDICTS_PER_FINDING; index += 1) {
@@ -553,8 +554,11 @@ describe("verdict storage stays bounded (H2, harness t4)", () => {
     // The run is still readable by every tool.
     expect(runStatus(ctx.runId, ctx.options).phase).toBe("complete");
     // findings.json carries a short history, not 50 full rationales.
+    // Measured as growth over the file before the verdicts (it used to be
+    // an absolute 2 MB, which the file passed once the fixtures grew): 50
+    // rationales of 4000 characters would add 200 kB.
     const findingsJson = fs.statSync(path.join(ctx.runDir, "findings.json")).size;
-    expect(findingsJson).toBeLessThan(2_000_000);
+    expect(findingsJson - findingsJsonBefore).toBeLessThan(60_000);
   }, 120_000); // 50 verdicts, each re-rendering a large run: slow hosts need more than the default.
 
   it("refuses a verdict that would make verdicts.json unreadable, and writes nothing", () => {

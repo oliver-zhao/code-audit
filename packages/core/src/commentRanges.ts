@@ -14,6 +14,9 @@
 
 export type CommentRanges = Map<number, Array<[number, number]>>;
 
+/** A longer line is not looked at (the secret heuristics skip it too). */
+export const MAX_COMMENT_LINE_LENGTH = 20_000;
+
 const CLIKE = new Set(["csharp", "java", "javascript", "typescript", "go", "c", "cpp", "rust"]);
 
 /** True when the language has comment syntax this module knows. */
@@ -40,8 +43,16 @@ export function commentRanges(lines: readonly string[], language: string): Comme
   let block = false;
   let longString: string | undefined;
   const multilineBacktick = language === "javascript" || language === "typescript" || language === "go";
+  const js = language === "javascript" || language === "typescript";
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
     const line = lines[lineNumber] as string;
+    // Minified code or data: nothing on such a line is called a comment, and
+    // whatever was open is closed (the secret detectors skip these lines).
+    if (line.length > MAX_COMMENT_LINE_LENGTH) {
+      block = false;
+      longString = undefined;
+      continue;
+    }
     let index = 0;
     if (block) {
       const close = line.indexOf("*/");
@@ -82,11 +93,21 @@ export function commentRanges(lines: readonly string[], language: string): Comme
         index += 1;
         continue;
       }
-      if (char === "/" && line[index + 1] === "/") {
+      // A backslash outside a string escapes the next character (a regular
+      // expression literal, a line continuation): neither opens anything.
+      if (char === "\\") {
+        index += 2;
+        continue;
+      }
+      // `[/` is inside a regular-expression character class (`/[/*]/`): no
+      // comment starts there. (`\/` was skipped above: `/https?:\/\//`,
+      // `/\/*$/`.)
+      const inRegex = index > 0 && line[index - 1] === "[";
+      if (char === "/" && line[index + 1] === "/" && !inRegex) {
         add(lineNumber, index, line.length);
         break;
       }
-      if (char === "/" && line[index + 1] === "*") {
+      if (char === "/" && line[index + 1] === "*" && !inRegex) {
         const close = line.indexOf("*/", index + 2);
         if (close < 0) {
           add(lineNumber, index, line.length);
@@ -98,6 +119,18 @@ export function commentRanges(lines: readonly string[], language: string): Comme
         continue;
       }
       if (char === '"') {
+        // C# verbatim string: no backslash escapes, `""` is a quote.
+        if (language === "csharp" && index > 0 && (line[index - 1] === "@" || (line[index - 1] === "$" && line[index - 2] === "@"))) {
+          let close = index + 1;
+          while (close < line.length) {
+            if (line[close] === '"') {
+              if (line[close + 1] === '"') close += 2;
+              else break;
+            } else close += 1;
+          }
+          index = close + 1;
+          continue;
+        }
         index = closeOfString(line, index, char);
         continue;
       }
@@ -113,9 +146,10 @@ export function commentRanges(lines: readonly string[], language: string): Comme
       if (char === "'") {
         // A character literal or a JavaScript string; a Rust lifetime or an
         // apostrophe with no close nearby is skipped as one character.
-        const close = closeOfString(line, index, char);
-        const js = language === "javascript" || language === "typescript";
-        index = close <= line.length && (js || close - index <= 10) ? close : index + 1;
+        // The search for the close is bounded, so a line of lone quotes
+        // costs a constant per quote.
+        const close = closeOfString(line, index, char, js ? 4000 : 12);
+        index = close <= line.length ? close : index + 1;
         continue;
       }
       index += 1;
@@ -128,9 +162,10 @@ export function commentRanges(lines: readonly string[], language: string): Comme
  * Index after the quote that closes the string opened at `open`; one past
  * `line.length + 1` when the line ends first.
  */
-function closeOfString(line: string, open: number, quote: string): number {
+function closeOfString(line: string, open: number, quote: string, maxLength = Number.POSITIVE_INFINITY): number {
   let index = open + 1;
-  while (index < line.length) {
+  const stop = Math.min(line.length, open + 1 + maxLength);
+  while (index < stop) {
     const char = line[index];
     if (char === "\\") {
       index += 2;

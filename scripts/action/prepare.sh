@@ -28,9 +28,15 @@ case "$INPUT_MIN_CONFIDENCE" in low|medium|high) ;; *) fail "min-confidence must
 case "$INPUT_OFFLINE" in true|false) ;; *) fail "offline must be true or false" ;; esac
 case "$INPUT_UPLOAD_SARIF" in true|false) ;; *) fail "upload-sarif must be true or false" ;; esac
 case "$INPUT_COMMENT" in true|false) ;; *) fail "comment must be true or false" ;; esac
-# Absent when an older workflow file calls this script: on by default.
-INPUT_UPLOAD_REPORT="${INPUT_UPLOAD_REPORT:-true}"
-case "$INPUT_UPLOAD_REPORT" in true|false) ;; *) fail "upload-report must be true or false" ;; esac
+# auto: only where the artifact is not readable by everyone. The artifacts of
+# a public repository can be downloaded by any signed-in user, and the report
+# lists every finding of the default branch with its location.
+INPUT_UPLOAD_REPORT="${INPUT_UPLOAD_REPORT:-auto}"
+case "$INPUT_UPLOAD_REPORT" in true|false|auto) ;; *) fail "upload-report must be auto, true or false" ;; esac
+upload_report="$INPUT_UPLOAD_REPORT"
+if [ "$upload_report" = auto ]; then
+  if [ "${REPO_PRIVATE:-}" = true ]; then upload_report=true; else upload_report=false; fi
+fi
 if ! [[ "$INPUT_ENGINES" =~ ^[a-z-]+(,[a-z-]+)*$ ]]; then fail "engines must be a comma-separated list of engine names"; fi
 if ! [[ "$INPUT_ARTIFACT_NAME" =~ ^[A-Za-z0-9._-]{1,100}$ ]]; then fail "artifact-name may contain letters, digits, '.', '_' and '-' only"; fi
 if [ -n "$INPUT_VERSION" ] && ! [[ "$INPUT_VERSION" =~ ^[0-9A-Za-z.+-]{1,40}$ ]]; then fail "version is not a version number"; fi
@@ -188,7 +194,7 @@ out min-confidence "$INPUT_MIN_CONFIDENCE"
 out engines "$INPUT_ENGINES"
 out offline "$INPUT_OFFLINE"
 out upload-sarif "$INPUT_UPLOAD_SARIF"
-out upload-report "$INPUT_UPLOAD_REPORT"
+out upload-report "$upload_report"
 out comment "$comment"
 out artifact-name "$INPUT_ARTIFACT_NAME"
 out path-prefix "$prefix"

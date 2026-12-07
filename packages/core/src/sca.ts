@@ -83,6 +83,35 @@ export interface ParsedDependencies {
   warnings: string[];
   /** Names of the entries of a requirements file that give no exact version. */
   unpinnedNames?: string[];
+  /**
+   * How many entries of the file were not checked because they have no
+   * version (a range; a Maven version that a parent POM or BOM would give).
+   * A number from the parser: the report summary is built from it, never
+   * from the text of a warning, which holds a path of the audited tree.
+   */
+  unchecked?: { count: number; kind: UncheckedKind };
+}
+
+export type UncheckedKind = "no-exact-version" | "maven-unresolved";
+
+/** One dependency file with entries that were not checked for advisories. */
+export interface UncheckedDependencies {
+  file: string;
+  count: number;
+  kind: UncheckedKind;
+}
+
+/** The sentence of the report summary for one such file (the path is not escaped here). */
+export function uncheckedDependenciesText(entry: UncheckedDependencies): string {
+  // A path cannot bring a ": " of its own in front of the count.
+  const file = entry.file.split(": ").join(":");
+  return entry.kind === "maven-unresolved"
+    ? `${file}: ${mavenUncheckedText(entry.count)}`
+    : `${file}: ${uncheckedVersions(entry.count)}`;
+}
+
+export function mavenUncheckedText(count: number): string {
+  return `${count} Maven ${count === 1 ? "dependency" : "dependencies"} without a resolvable version (parent POM, BOM or dependencyManagement) ${count === 1 ? "is" : "are"} not listed and ${count === 1 ? "was" : "were"} not checked for known vulnerabilities`;
 }
 
 export interface HttpClient {
@@ -454,7 +483,7 @@ function uncheckedVersions(count: number): string {
 const UNCHECKED_ADVICE =
   "; to cover them and their transitive dependencies, scan a file with exact versions next to it (`pip freeze > requirements-lock.txt` in the project's environment, or uv.lock / poetry.lock)";
 const UNCHECKED_WARNING =
-  /^.+: \d+ (?:entry has|entries have) no exact version \(a range such as >=, or none\) and (?:was|were) not checked for known vulnerabilities$/s;
+  /^(?:(?!: )[^\n]){1,160}: \d+ (?:entry has|entries have) no exact version \(a range such as >=, or none\) and (?:was|were) not checked for known vulnerabilities$/s;
 
 /**
  * For the warning about dependency entries without an exact version: its
@@ -463,18 +492,14 @@ const UNCHECKED_WARNING =
  * form, so the report lifts nothing else into its summary.
  */
 export function uncheckedDependenciesWarning(warning: string): string | undefined {
-  const maven = MAVEN_UNCHECKED_WARNING.exec(warning);
-  if (maven) return maven[1];
   const head = warning.endsWith(UNCHECKED_ADVICE) ? warning.slice(0, -UNCHECKED_ADVICE.length) : warning;
   return UNCHECKED_WARNING.test(head) ? head : undefined;
 }
 
-/**
- * The warning of pom.ts about dependencies whose version comes from a parent
- * POM or BOM that was not read: group 1 is the text without the names.
- */
-const MAVEN_UNCHECKED_WARNING =
-  /^(.+: \d+ Maven dependenc(?:y|ies) without a resolvable version \(parent POM, BOM or dependencyManagement\) (?:is|are) not listed and (?:was|were) not checked for known vulnerabilities): [^\n]*$/s;
+/** True for the warning of pom.ts about dependencies that got no version (for `unresolvedManifests`). */
+function isMavenUncheckedWarning(warning: string): boolean {
+  return / Maven dependenc(?:y|ies) without a resolvable version \(parent POM, BOM or dependencyManagement\) (?:is|are) not listed and (?:was|were) not checked for known vulnerabilities: /.test(warning);
+}
 
 export function parseRequirements(
   content: string,
@@ -593,10 +618,15 @@ export function parseRequirements(
   }
   if (unpinned > 0) {
     warnings.push(
-      `${file}: ${uncheckedVersions(unpinned)}${UNCHECKED_ADVICE}`,
+      `${file.split(": ").join(":")}: ${uncheckedVersions(unpinned)}${UNCHECKED_ADVICE}`,
     );
   }
-  return { packages: pushUnique(packages), warnings, ...(unpinnedNames.length > 0 ? { unpinnedNames } : {}) };
+  return {
+    packages: pushUnique(packages),
+    warnings,
+    ...(unpinnedNames.length > 0 ? { unpinnedNames } : {}),
+    ...(unpinned > 0 ? { unchecked: { count: unpinned, kind: "no-exact-version" as const } } : {}),
+  };
 }
 
 /** Dependencies declared by a project manifest (pyproject.toml or Pipfile). */
@@ -1081,12 +1111,16 @@ export function parsePipfileLock(
     );
   }
   if (unpinned > 0) {
-    warnings.push(`${file}: ${uncheckedVersions(unpinned)}`);
+    warnings.push(`${file.split(": ").join(":")}: ${uncheckedVersions(unpinned)}`);
   }
   if (packages.length === 0) {
     warnings.push(`${file}: no parseable Pipfile.lock dependencies found`);
   }
-  return { packages: pushUnique(packages), warnings };
+  return {
+    packages: pushUnique(packages),
+    warnings,
+    ...(unpinned > 0 ? { unchecked: { count: unpinned, kind: "no-exact-version" as const } } : {}),
+  };
 }
 
 function emptyManifest(warning?: string): ManifestDependencies {
@@ -2554,6 +2588,8 @@ export interface ScaResult {
   coveredPackages?: ScaPackage[];
   /** Maven POMs fetched for this scan; a later pass over the same files reuses them. */
   mavenPoms?: MavenPomStore;
+  /** Files with entries that were not checked for advisories (counts from the parsers). */
+  unchecked?: UncheckedDependencies[];
 }
 
 function truncate(value: string, max = 300): string {
@@ -2942,6 +2978,8 @@ export interface CollectedDependencies {
    * (direct dependencies only). The SBOM and the license check say so.
    */
   incomplete: Array<{ file: string; reason: string }>;
+  /** Files with entries that were not checked, as the parsers counted them. */
+  unchecked: UncheckedDependencies[];
 }
 
 /** The package.json next to a yarn.lock and those of its (classic) workspaces. */
@@ -3006,6 +3044,7 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   const coveredPackages: ScaPackage[] = [];
   const incompleteFiles = new Set<string>();
   const unpinnedFiles: Array<{ file: string; names: string[]; warning: string }> = [];
+  const unchecked: UncheckedDependencies[] = [];
   const markIncomplete = (file: string, reason: string): void => {
     if (incompleteFiles.has(file) || incomplete.length >= 1000) return;
     incompleteFiles.add(file);
@@ -3142,6 +3181,9 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
       const warning = parsed.warnings.find((text) => uncheckedDependenciesWarning(text) !== undefined);
       if (warning) unpinnedFiles.push({ file: lockfile.relPath, names: parsed.unpinnedNames, warning });
     }
+    if (parsed.unchecked && parsed.unchecked.count > 0 && unchecked.length < 1000) {
+      unchecked.push({ file: lockfile.relPath, count: parsed.unchecked.count, kind: parsed.unchecked.kind });
+    }
     if (scanCapExceeded) break;
   }
   // A requirements file with ranges next to a file that pins every one of
@@ -3155,6 +3197,9 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
       }
     }
     if (!entry.names.every((name) => pinnedIn.has(normalizePackageName(name, "PyPI")))) continue;
+    // Checked in the file next to it: not an unchecked file.
+    const at = unchecked.findIndex((item) => item.file === entry.file && item.kind === "no-exact-version");
+    if (at >= 0) unchecked.splice(at, 1);
     const index = warnings.indexOf(entry.warning);
     if (index < 0) continue;
     const files = [...new Set(entry.names.map((name) => pinnedIn.get(normalizePackageName(name, "PyPI")) as string))].sort();
@@ -3177,15 +3222,16 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   const unresolvedManifests = warnings.filter(
     (warning) =>
       warning.includes("unresolved transitive dependencies") ||
-      uncheckedDependenciesWarning(warning) !== undefined,
+      uncheckedDependenciesWarning(warning) !== undefined ||
+      isMavenUncheckedWarning(warning),
   );
-  return { packages: uniquePackages, warnings, unresolvedManifests, incomplete, coveredPackages };
+  return { packages: uniquePackages, warnings, unresolvedManifests, incomplete, coveredPackages, unchecked };
 }
 
 /** Bounds of the Maven Central lookups of one scan. */
 export const MAVEN_POM_LIMITS = {
   /** POMs fetched in one scan, over all pom.xml files. */
-  maxFetches: 120,
+  maxFetches: 250,
   /** Rounds of "parse, see what is missing, fetch". */
   maxRounds: 16,
   /** Largest POM that is read. */
@@ -3316,6 +3362,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       degraded: false,
       ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
       ...(mavenPoms ? { mavenPoms } : {}),
+      unchecked: collected.unchecked,
     };
   }
 
@@ -3333,6 +3380,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       degraded: false,
       ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
       ...(mavenPoms ? { mavenPoms } : {}),
+      unchecked: collected.unchecked,
     };
   }
 
@@ -3469,5 +3517,6 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
     degraded,
     ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
       ...(mavenPoms ? { mavenPoms } : {}),
+      unchecked: collected.unchecked,
   };
 }

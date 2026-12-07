@@ -220,8 +220,37 @@ const CJK_TEXT = /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\u
  * neither.
  */
 export function isProseValue(rawValue: string): boolean {
-  const value = rawValue.trim();
+  // `Bearer <token>` and `Basic <base64>` are a credential with its scheme,
+  // not prose: the part after the scheme is judged.
+  const value = rawValue.trim().replace(AUTH_SCHEME, "");
   return /\s/.test(value) || CJK_TEXT.test(value);
+}
+
+const AUTH_SCHEME = /^(?:Bearer|Basic|Token|Digest|ApiKey|Api-Key|Negotiate|AWS4-HMAC-SHA256)[ \t]+(?=\S)/i;
+
+/**
+ * Words that make a value of plain words "made-up data": credential words
+ * and placeholder words. Not the general fillers of `PLACEHOLDER_FILLERS`
+ * (`admin`, `user`, `default`, ...): `Winter2024-admin` is a password
+ * someone chose, `password123` is what a fixture says.
+ */
+const MADE_UP_WORDS = new Set([
+  ...PLACEHOLDER_MARKERS,
+  "password", "passphrase", "passwd", "pass", "pwd", "secret", "token", "apikey", "key", "credential", "credentials",
+]);
+
+/** The word is one of `MADE_UP_WORDS` or several of them written together. */
+function isMadeUpWord(word: string): boolean {
+  const text = word.toLowerCase();
+  const reachable = new Array<boolean>(text.length + 1).fill(false);
+  reachable[0] = true;
+  for (let index = 0; index < text.length; index += 1) {
+    if (!reachable[index]) continue;
+    for (const candidate of MADE_UP_WORDS) {
+      if (text.startsWith(candidate, index)) reachable[index + candidate.length] = true;
+    }
+  }
+  return reachable[text.length] === true;
 }
 
 /** One part of a made-up value: a word, optionally followed by digits. */
@@ -248,12 +277,13 @@ export function isMadeUpValue(rawValue: string): boolean {
     const word = match[1] as string;
     digits += (match[2] as string).length;
     if (!/^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+)$/.test(word)) return false;
-    if (placeholderWords(word) !== undefined) credentialWord = true;
+    if (isMadeUpWord(word)) credentialWord = true;
     else if (!/[aeiouyAEIOUY]/.test(word)) return false;
   }
   return credentialWord && digits <= 4;
 }
 
+const DOMAIN_LABELS = new Set(["com", "org", "net", "io", "dev", "co"]);
 const TEST_NAME_WORDS = new Set(["mock", "mocked", "fake", "dummy", "test", "example", "sample", "stub", "fixture"]);
 
 /**
@@ -261,8 +291,7 @@ const TEST_NAME_WORDS = new Set(["mock", "mocked", "fake", "dummy", "test", "exa
  * `MOCK_UNVERIFIED_PASSWORD`) has a part that says the value is not real.
  */
 export function isTestNamePrefix(prefix: string): boolean {
-  return prefix
-    .toLowerCase()
-    .split(/[_.-]/)
-    .some((part) => TEST_NAME_WORDS.has(part));
+  const parts = prefix.toLowerCase().split(/[_.-]/);
+  // `example_com_api_key` names a host, not a sample.
+  return parts.some((part, index) => TEST_NAME_WORDS.has(part) && !(part === "example" && DOMAIN_LABELS.has(parts[index + 1] ?? "")));
 }

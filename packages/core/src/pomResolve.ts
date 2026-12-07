@@ -20,10 +20,17 @@
  *   managed versions of its parents that use it (as in Maven);
  * - BOM imports (`scope` import, `type` pom): resolved inside the BOM with
  *   the BOM's own properties; a pom's own and inherited entries win over
- *   imported ones, an earlier import over a later one;
- * - an imported BOM is searched in its own `dependencyManagement` and its
- *   own imports. Its parent is read only when that is needed to resolve a
- *   property of a version it manages, not to look for further entries;
+ *   imported ones, an earlier import over a later one, and the imports a
+ *   pom declares itself over those of its parents (Maven inherits the raw
+ *   models and resolves imports afterwards);
+ * - an imported BOM answers with its whole chain (its parents manage
+ *   versions too). When a BOM does not manage an artifact and its parent
+ *   has not been fetched yet, the parent is asked for and the answer is
+ *   "not known yet": a later import is never taken while an earlier one is
+ *   incomplete, so the result does not depend on which POMs happen to be
+ *   in the store;
+ * - only entries for the plain jar manage a version (not a `test-jar`, not
+ *   an entry with a classifier);
  * - not modelled: profiles, `dependencyManagement` exclusions, version
  *   ranges, plugin-injected properties, repositories other than Central.
  *
@@ -147,9 +154,13 @@ class Resolver {
     const text = read(candidate);
     if (text === undefined) return undefined;
     const found = parsePomModel(text);
-    // Maven uses the file only when it is the parent that was asked for.
+    // Maven uses the file only when it is the parent that was asked for:
+    // the same groupId, artifactId and version.
     const groupId = found.groupId ?? found.parent?.groupId;
     if (found.artifactId !== parent.artifactId || groupId !== parent.groupId) return undefined;
+    const rawVersion = found.version ?? found.parent?.version;
+    const version = rawVersion === undefined ? undefined : (resolvePomText(rawVersion, found.properties) ?? rawVersion);
+    if (version !== undefined && version !== parent.version) return undefined;
     return { model: found, file: candidate };
   }
 
@@ -192,7 +203,9 @@ class Resolver {
       ...(model.parent ? { parentVersion: model.parent.version } : {}),
     };
     const managed = new Map(base.managed);
-    const imports = [...base.imports];
+    const ownSeen = new Set<string>();
+    // The pom's own imports before the inherited ones.
+    const imports: Effective["imports"] = [];
     for (const entry of model.managed) {
       if (entry.import) {
         if (imports.length < MAX_IMPORTS) imports.push({ groupId: entry.groupId, artifactId: entry.artifactId, version: entry.version, from: label });
@@ -200,8 +213,12 @@ class Resolver {
       }
       const groupId = resolvePomText(entry.groupId, properties) ?? entry.groupId;
       const artifactId = resolvePomText(entry.artifactId, properties) ?? entry.artifactId;
-      managed.set(`${groupId}:${artifactId}`, { version: entry.version, from: label });
+      const ga = `${groupId}:${artifactId}`;
+      // Over the parent's entry; of two entries in one pom the first counts.
+      if (!ownSeen.has(ga)) managed.set(ga, { version: entry.version, from: label });
+      ownSeen.add(ga);
     }
+    for (const inherited of base.imports) if (imports.length < MAX_IMPORTS) imports.push(inherited);
     return {
       label,
       properties,
@@ -238,6 +255,16 @@ class Resolver {
     return properties;
   }
 
+  /** Answers of complete BOM chains: `<bom key>|<ga>` to the hit, or null for "not managed". */
+  private readonly bomAnswers = new Map<string, { version: string; from: string } | null>();
+  /** Set by a lookup that met a chain with a POM still to be fetched. */
+  private incomplete = false;
+
+  /**
+   * The managed version of `ga`, or undefined: not managed, or not known
+   * yet because a POM of the chain has not been fetched (then `needed` has
+   * it and the next round answers).
+   */
   lookup(
     effective: Effective,
     ga: string,
@@ -258,6 +285,10 @@ class Resolver {
       return undefined;
     }
     if (depth >= MAX_POM_DEPTH) return undefined;
+    // `blocked`: an import before this one is not complete (it, or a parent
+    // of it, is still to be fetched). Nothing after it is taken, but what
+    // the later imports lack is asked for in the same round.
+    let blocked = false;
     for (const raw of effective.imports) {
       const bom: MavenCoordinate = {
         groupId: resolvePomText(raw.groupId, properties) ?? raw.groupId,
@@ -270,12 +301,46 @@ class Resolver {
         this.note(`BOM ${key.slice(0, 200)} has coordinates that are not looked up`);
         continue;
       }
+      const known = this.bomAnswers.get(`${key}|${ga}`);
+      if (known !== undefined) {
+        if (known && !blocked) return known;
+        if (known) break; // the answer, once what is before it is complete
+        continue;
+      }
+      if (this.context.store.get(key) === undefined) {
+        // Not fetched yet: it may manage the artifact.
+        this.want(key, "BOM");
+        blocked = true;
+        continue;
+      }
       const model = this.want(key, "BOM");
-      if (!model) continue;
+      if (!model) continue; // not on Maven Central: it cannot answer
       const bomEffective = this.remote(key, model, depth + 1, [...trail, key], true);
+      const before = this.incomplete;
+      this.incomplete = false;
       const hit = this.lookup(bomEffective, ga, this.propertiesOf(bomEffective), depth + 1, [...trail, key]);
-      if (hit) return { version: hit.version, from: key };
+      const inner = this.incomplete;
+      this.incomplete = before;
+      if (hit) {
+        const answer = { version: hit.version, from: key };
+        if (bomEffective.pendingParent === undefined && !inner) this.bomAnswers.set(`${key}|${ga}`, answer);
+        if (!blocked) return answer;
+        break;
+      }
+      if (bomEffective.pendingParent !== undefined) {
+        // Its parent may manage the artifact: ask for it and wait.
+        this.context.needed?.add(bomEffective.pendingParent);
+        this.note(`parent POM ${bomEffective.pendingParent} was not read`);
+        blocked = true;
+        continue;
+      }
+      if (inner) {
+        blocked = true;
+        continue;
+      }
+      this.bomAnswers.set(`${key}|${ga}`, null);
     }
+    if (blocked) this.incomplete = true;
     return undefined;
   }
 }

@@ -80,10 +80,18 @@ describe("value, name and comment judgements of the detector", () => {
   });
 
   it("tells prose and made-up data from values that could be a credential", () => {
-    for (const value of ["Opsgenie API Key", "API Key (custom header)", "API Key(自定义请求头)", "パスワード", "key：值"]) {
+    for (const value of ["Opsgenie API Key", "API Key (custom header)", "API Key(自定义请求头)", "パスワード", "key：值", "Bearer token goes here"]) {
       expect([value, isProseValue(value)]).toEqual([value, true]);
     }
-    for (const value of ["Xk29fjq0LmZq", "  padded-value  ", "naïve-Passwörd"]) {
+    for (const value of [
+      "Xk29fjq0LmZq",
+      "  padded-value  ",
+      "naïve-Passwörd",
+      // A credential with its scheme is not prose.
+      "Bearer 9f8a7c6b5d4e3f2a1b0c9d8e7f6a5b4c",
+      "Basic dXNlcjpYazltUDJ2TDhxUjU=",
+      "token   ghs_abcdefghijklmnop",
+    ]) {
       expect([value, isProseValue(value)]).toEqual([value, false]);
     }
     for (const value of [
@@ -100,6 +108,8 @@ describe("value, name and comment judgements of the detector", () => {
     }
     for (const value of [
       "hunter2-prod", // no credential or placeholder word
+      "Winter2024-admin", // "admin" is no credential word: a password someone chose
+      "root-user-1",
       "Summer2024",
       "token-xkcdqwrtplm", // a word without a vowel is not a word
       "token-aB3xK9", // digits inside, mixed case
@@ -120,7 +130,7 @@ describe("value, name and comment judgements of the detector", () => {
     for (const prefix of ["MOCK_UNVERIFIED_", "fake.", "test-db-", "spring.EXAMPLE.", "Dummy_"]) {
       expect([prefix, isTestNamePrefix(prefix)]).toEqual([prefix, true]);
     }
-    for (const prefix of ["", "db_", "latest_", "contest_", "mockery_", "attestation."]) {
+    for (const prefix of ["", "db_", "latest_", "contest_", "mockery_", "attestation.", "example_com_", "example.org."]) {
       expect([prefix, isTestNamePrefix(prefix)]).toEqual([prefix, false]);
     }
   });
@@ -150,6 +160,18 @@ describe("value, name and comment judgements of the detector", () => {
     expect(["r1", "r2"].map((name) => at("rust", rust, name))).toEqual([false, true]);
     const python = ['a = "# s1"  # s2', "b = '''", "# s3", "''' + 'x'  # s4", "s5 = 1"].join("\n");
     expect(["s1", "s2", "s3", "s4", "s5"].map((name) => at("python", python, name))).toEqual([false, true, false, true, false]);
+    // Regular-expression literals with comment openers in them.
+    const regex = [
+      'export function trim(p) { return p.replace(/\\/*$/, ""); }',
+      "const t1 = 1;",
+      "const u = /https?:\\/\\//.test(x); const t2 = 1; // t3",
+      "const v = /[/*]x/.test(x);",
+      "const t4 = 1;",
+    ].join("\n");
+    expect(["t1", "t2", "t3", "t4"].map((name) => at("typescript", regex, name))).toEqual([false, false, true, false]);
+    // C# verbatim string: the backslash before the quote escapes nothing.
+    const csharp = 'var d = @"C:\\dir\\"; var u1 = "x"; // u2';
+    expect(["u1", "u2"].map((name) => at("csharp", csharp, name))).toEqual([false, true]);
     // A language without known comment syntax: nothing is a comment.
     expect(commentRanges(["# x", "// y"], "yaml").size).toBe(0);
   });
@@ -160,6 +182,17 @@ describe("value, name and comment judgements of the detector", () => {
     commentRanges(lines, "typescript");
     commentRanges(lines, "python");
     expect(Date.now() - started).toBeLessThan(2000);
+    // One long line of escaped or lone quotes (900 kB took 150 s before the
+    // search for a closing quote was bounded).
+    for (const unit of ["\\'", "'", "' x ", '\\"', "`"]) {
+      const hostile = ['String password = "x";', unit.repeat(Math.floor(19_000 / unit.length)), unit.repeat(Math.floor(900_000 / unit.length))];
+      const before = Date.now();
+      for (const language of ["java", "javascript", "csharp", "rust", "python"]) commentRanges(hostile, language);
+      expect([unit, Date.now() - before < 1500]).toEqual([unit, true]);
+    }
+    // A line over the limit is not looked at and closes what was open.
+    const long = ["/* open", "x".repeat(20_001), "const p = 1;"];
+    expect(inComment(commentRanges(long, "java"), 2, 0)).toBe(false);
   });
 });
 
@@ -263,6 +296,20 @@ describe("a merge with another engine's result", () => {
     expect([one.confidence, one.adjustments]).toEqual(["high", undefined]);
   });
 
+  it("never lowers a finding that a format rule or a code rule reported too", () => {
+    // A provider token (Gitleaks) or a hard-coded key (a code rule) merged
+    // with a `name = "value"` hit that has a mock name, a comment or a
+    // made-up value: the merged finding keeps its confidence.
+    for (const adjustment of ["test-name", "comment-context", "unlikely-value"]) {
+      for (const other of [finding("gitleaks", "gitleaks-gitlab-pat"), { ...finding("builtin-rules", "js-jwt-hardcoded-secret"), category: "sast" as const }]) {
+        const ours = { ...finding("builtin-secrets", "secret-generic-assignment", [adjustment]), confidence: adjustment === "comment-context" ? ("medium" as const) : ("low" as const) };
+        for (const merged of [mergeFindingPair(ours, other), mergeFindingPair(other, ours)]) {
+          expect([adjustment, other.ruleId, merged.confidence, merged.adjustments]).toEqual([adjustment, other.ruleId, "high", undefined]);
+        }
+      }
+    }
+  });
+
   it("keeps the name and the comment whichever engine recorded them", () => {
     const named = mergeFindingPair(
       finding("builtin-secrets", "secret-generic-assignment", ["test-name"]),
@@ -316,6 +363,31 @@ describe("in a scan", () => {
       expect(warning).toContain('"total":');
       expect(run.summary.reductions.demoted.total).toBeGreaterThanOrEqual(untrusted ? 6 : 7);
     }
+  });
+
+  it("does not let a decoy assignment on the same line lower a code finding", async () => {
+    const root = path.join(temp, "decoy");
+    writeFile(
+      root,
+      "app/a.js",
+      'const jwt = require("jsonwebtoken");\nconst t = jwt.sign(p, "Xk9mP2vL8qR5zzQ7abcd1234"); /* x */ const example_token = "Zk9mP2vL8qR5zzQ7abcd1234";\n',
+    );
+    for (const untrusted of [false, true]) {
+      const run = await scan(root, `decoy-${untrusted}`, { untrusted });
+      const jwt = run.findings.find((record) => record.ruleId === "js-jwt-hardcoded-secret" || (record.provenance as { rules?: string[] }).rules?.includes("js-jwt-hardcoded-secret"));
+      expect(jwt).toBeDefined();
+      expect([untrusted, jwt?.confidence === "low", jwt?.adjustments]).toEqual([untrusted, false, undefined]);
+    }
+  });
+
+  it("says in the cover warning that --untrusted does not undo these", async () => {
+    const run = await scan(project("warning"), "warning", { untrusted: true });
+    const { reductionWarnings } = await import("../src/report.js");
+    const warning = reductionWarnings(run.summary).join("\n");
+    expect(warning).toMatch(/secret value that looks like a placeholder, prose or made-up data, or has a mock or test name \d+, off with `--include-placeholders`/);
+    expect(warning).toContain("`--untrusted` turns all of these off, except what the two heuristic secret detectors");
+    // The count of lowered findings puts them under the same heading.
+    expect(run.summary.confidenceLowered.placeholder).toBeGreaterThanOrEqual(3);
   });
 
   it("gives the detector's own confidence back with the explicit flags", async () => {

@@ -14,7 +14,7 @@
  * those documents (`PomSources`, see pomResolve.ts).
  */
 import { LineIndex } from "./jsLockfiles.js";
-import type { DependencyScope, ParsedDependencies, ScaPackage } from "./sca.js";
+import { mavenUncheckedText, type DependencyScope, type ParsedDependencies, type ScaPackage } from "./sca.js";
 
 /** Bounds of one pom. */
 export const POM_LIMITS = {
@@ -272,11 +272,15 @@ function modelOf(scan: PomScan): PomModel {
     const artifactId = entry.fields.get("artifactId");
     const version = entry.fields.get("version");
     if (!groupId || !artifactId || !version) continue;
+    const isImport = entry.fields.get("scope") === "import" && (entry.fields.get("type") ?? "jar") === "pom";
+    // An entry for another artifact of the same coordinates (a test-jar, a
+    // classifier) does not say which version the plain jar has.
+    if (!isImport && ((entry.fields.get("type") ?? "jar") !== "jar" || entry.fields.has("classifier"))) continue;
     managed.push({
       groupId,
       artifactId,
       version,
-      import: entry.fields.get("scope") === "import" && (entry.fields.get("type") ?? "jar") === "pom",
+      import: isImport,
     });
   }
   return {
@@ -335,6 +339,10 @@ export interface ParsedPom extends ParsedDependencies {
 }
 
 export function parsePomXml(content: string, file: string, options: ParsePomOptions = {}): ParsedPom {
+  // In the texts below the path is followed by ": <count> ...", which the
+  // report summary reads; a path cannot bring a ": " of its own.
+  const shownFile = file;
+  file = file.split(": ").join(":");
   const warnings: string[] = [
     `${file}: Maven results are partial: direct dependencies of this pom.xml only (versions from the pom, its parent POMs and imported BOMs where they could be read; no transitive resolution; unresolved transitive dependencies)`,
   ];
@@ -408,7 +416,7 @@ export function parsePomXml(content: string, file: string, options: ParsePomOpti
       name: `${groupId}:${artifactId}`,
       version,
       ecosystem: "Maven",
-      file,
+      file: shownFile,
       line: lines.lineOf(dependency.offset),
       manager: "maven",
       direct: true,
@@ -428,7 +436,7 @@ export function parsePomXml(content: string, file: string, options: ParsePomOpti
   if (unresolved.length > 0) {
     const why = sources && sources.notes.length > 0 ? `; ${sources.notes.slice(0, 4).join("; ")}` : "";
     warnings.push(
-      `${file}: ${unresolved.length} Maven ${unresolved.length === 1 ? "dependency" : "dependencies"} without a resolvable version (parent POM, BOM or dependencyManagement) ${unresolved.length === 1 ? "is" : "are"} not listed and ${unresolved.length === 1 ? "was" : "were"} not checked for known vulnerabilities: ${unresolved.slice(0, 10).join(", ")}${unresolved.length > 10 ? ", ..." : ""}${why}`,
+      `${file}: ${mavenUncheckedText(unresolved.length)}: ${unresolved.slice(0, 10).join(", ")}${unresolved.length > 10 ? ", ..." : ""}${why}`,
     );
   }
   if (resolver.limitHit) {
@@ -440,5 +448,11 @@ export function parsePomXml(content: string, file: string, options: ParsePomOpti
   if (scan.droppedDependencies > 0) {
     warnings.push(`${file}: more than ${POM_LIMITS.maxDependencies} dependencies; ${scan.droppedDependencies} were not read`);
   }
-  return { packages, warnings, unresolved, managedCount };
+  return {
+    packages,
+    warnings,
+    unresolved,
+    managedCount,
+    ...(unresolved.length > 0 ? { unchecked: { count: unresolved.length, kind: "maven-unresolved" as const } } : {}),
+  };
 }

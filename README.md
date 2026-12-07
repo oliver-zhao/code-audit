@@ -174,7 +174,7 @@ adapter files are removed with `code-audit install --uninstall --host <host>`.
 
 ```sh
 cd /path/to/project
-code-audit scan .                      # add --offline to skip the OSV.dev lookups
+code-audit scan .                      # add --offline to skip the OSV.dev (and Maven Central) lookups
 ```
 
 The run is written to `.audit/<run-id>/` inside the project (add `.audit/` to
@@ -657,7 +657,7 @@ guarantees are in [docs/security-model.md](docs/security-model.md).
 | `--history[=<range>]` | off | Also scan the git history for secrets with Gitleaks, in an isolated clone (all refs, or `<ref>`, `<ref>..<ref>`, `<ref>...<ref>`). A shallow clone is scanned only partially: fetch the full history first (`fetch-depth: 0` in GitHub Actions). || `--ci` | off | CI output (annotations, Markdown summary). |
 | `--latest-link` | off | Also copy the reports to `<out>/latest/`. |
 | `--allow-sensitive-root` | off | Audit a credential or configuration directory (`~/.ssh`, `~/.aws`, `~/.config`, `/etc`, ...) or one below it; refused without the flag. Not available over MCP. |
-| `--profile quick\|standard` | `standard` | `quick`: built-in engines only and no OSV.dev lookups (like `--no-external --offline`), for pre-commit hooks; an explicit `--engines` still applies. `standard`: every installed engine and OSV.dev lookups. |
+| `--profile quick\|standard` | `standard` | `quick`: built-in engines only and no OSV.dev or Maven Central lookups (like `--no-external --offline`), for pre-commit hooks; an explicit `--engines` still applies. `standard`: every installed engine and OSV.dev lookups. |
 
 Other commands (`code-audit --help` prints the full synopsis):
 

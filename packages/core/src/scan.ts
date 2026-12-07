@@ -2620,6 +2620,8 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         queriedPackages: scaResult.queriedPackages,
         vulnIds: scaResult.vulnIds,
         unresolvedManifests: scaResult.unresolvedManifests,
+        // Counts from the parsers; the report summary is built from these.
+        unchecked: scaResult.unchecked ?? [],
         degraded: scaResult.degraded,
       },
       ...(dependencyAnalysis ? { dependencies: dependencyAnalysis.summary } : {}),

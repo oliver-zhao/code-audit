@@ -17,8 +17,11 @@ definitions:
   PIPE_TO_SHELL: '\b(?:curl|wget)\b[^|]{0,600}\|\s*(?:sudo\s+(?:-\S+\s+){0,3})?(?:(?:ba|z|da|k|a)?sh|python[23]?(?!\s+-c\b))\b(?![.\w-])|\b(?:ba|z)?sh\s+(?:-c\s+)?["\x27]?(?:<\(|\$\()\s*(?:curl|wget)\b'
   # Environment variable names that hold a credential (the name ends with it).
   SECRET_NAME: '\w{0,60}?(?:PASSWORD|PASSWD|SECRET(?:_KEY(?:_BASE)?)?|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|_PASS|_PWD)'
-  # Official images of Docker Hub, with or without the registry prefix.
-  OFFICIAL: '(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)/)?(?:library/)?'
+  # An official image of Docker Hub, or an image of that name behind a
+  # registry or namespace (a mirror: registry.example.com:5000/team/node:18,
+  # quay.io/centos/centos:stream8). The name itself has to be the last path
+  # segment: myorg/debian-tools:11 is another image.
+  OFFICIAL: '(?:[\w.-]{1,100}(?::\d{1,5})?/){0,4}'
   # Releases without free security updates on 7 December 2026 (endoflife.date).
   # Update with each release; see docs/base-images.md.
   EOL_UBUNTU: 'ubuntu:(?:\d\.\d\d|1\d\.\d\d|2[01]\.\d\d|22\.10|23\.\d\d|24\.10|25\.\d\d|precise|trusty|xenial|bionic|focal|impish|kinetic|lunar|mantic|oracular|plucky|questing)(?![\w.])'

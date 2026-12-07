@@ -2,15 +2,24 @@ version: 1
 # Built-in PowerShell rules. Written for code-audit (Apache-2.0); the
 # patterns are original. PowerShell is matched one physical line at a time
 # (a pipeline continued with a backtick is not joined), names and parameters
-# are case-insensitive like the language, and a line that starts with `#` is
-# a comment.
+# are case-insensitive like the language. A line that starts with `#` is a
+# comment; the rules look for commands where a command can start, so a word
+# in a string or behind a trailing `#` is not matched. Known limit: a line
+# inside a `<# ... #>` block comment is read like code.
 definitions:
   COMMENT: '^\s*#'
   # Invoke-Expression and its alias, as a command (not a word in a string).
   # At the place of a command: the start of the line, or after ; | & ( { =.
   IEX: '(?:^|[;|&({=])\s*(?:Invoke-Expression|iex)(?![\w-])'
-  # Commands and methods that fetch text from the network.
-  FETCH: '(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget|Start-BitsTransfer)(?![\w-])|\bNet\.WebClient\b|\.Download(?:String|Data|File)\s*\('
+  # Where a command can start: the line, or after ; | & ( { =. A word inside
+  # a string or behind a trailing # is not at such a place.
+  CMD: '(?:^|[;|&({=])\s*'
+  # Cmdlets that fetch from the network, as commands.
+  FETCH_CMD: '(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget)(?![\w-])'
+  # .NET downloads, which stand inside an expression.
+  FETCH_NET: '\bNew-Object\s+(?:System\.)?Net\.WebClient\b|\.Download(?:String|Data)\s*\('
+  # Further stages of a pipeline before the one that matters.
+  STAGES: '(?:\|[^|\n#]{0,200}){0,3}'
 rules:
   - id: ps-download-execute
     title: PowerShell runs text downloaded from the network
@@ -24,7 +33,7 @@ rules:
     groupPriority: 1
     # iwr ... | iex, iex (iwr ...), iex ((New-Object Net.WebClient).DownloadString(...)),
     # and the same through the call operator on a script block.
-    pattern: '(?:{{FETCH}})[^\n|]{0,600}\|\s*(?:Invoke-Expression|iex)(?![\w-])|{{IEX}}[^\n|;]{0,200}?(?:{{FETCH}})|\[scriptblock\]::Create\s*\([^\n]{0,200}?(?:{{FETCH}})'
+    pattern: '{{CMD}}[^\n|;#"\x27]{0,80}?(?:{{FETCH_CMD}}|{{FETCH_NET}})[^\n|#]{0,600}{{STAGES}}\|\s*(?:Invoke-Expression|iex)(?![\w-])|{{IEX}}[^\n|;#]{0,200}?(?:[(\s]{{FETCH_CMD}}|{{FETCH_NET}})|\[scriptblock\]::Create\s*\([^\n#]{0,200}?(?:[(\s]{{FETCH_CMD}}|{{FETCH_NET}})'
     notPattern: '{{COMMENT}}'
     message: Text fetched from the network is handed to Invoke-Expression. Whoever controls the server, the DNS answer or the connection decides what runs, with the rights of this script.
     message_zh: 从网络取回的文本被交给 Invoke-Expression 执行。控制该服务器、DNS 应答或连接的人决定运行什么，权限等同于本脚本。
@@ -82,8 +91,9 @@ rules:
     languages: [powershell]
     redactEvidence: true
     # ConvertTo-SecureString "literal" -AsPlainText, in either order of the
-    # parameters. A value with `$` is a variable and is not matched.
-    pattern: '\bConvertTo-SecureString\s+(?:-String\s+)?["\x27](?<secret>[^"\x27$`\n]{4,200})["\x27][^\n|;]{0,120}?-AsPlainText(?![\w-])|\bConvertTo-SecureString\b[^\n|;"\x27]{0,120}?-AsPlainText(?![\w-])[^\n|;"\x27]{0,120}?(?:-String\s+)?["\x27](?<secret>[^"\x27$`\n]{4,200})["\x27]'
+    # parameters, and "literal" | ConvertTo-SecureString -AsPlainText. A
+    # value with `$` is a variable and is not matched.
+    pattern: '\bConvertTo-SecureString\s+(?:-String\s+)?["\x27](?<secret>[^"\x27$`\n]{4,200})["\x27][^\n|;]{0,120}?-AsPlainText(?![\w-])|\bConvertTo-SecureString\b[^\n|;"\x27]{0,120}?-AsPlainText(?![\w-])[^\n|;"\x27]{0,120}?(?:-String\s+)?["\x27](?<secret>[^"\x27$`\n]{4,200})["\x27]|{{CMD}}(?:\$\w{1,60}\s*=\s*)?["\x27](?<secret>[^"\x27$`\n]{4,200})["\x27]\s*\|\s*ConvertTo-SecureString\b[^\n|;]{0,120}?-AsPlainText(?![\w-])'
     notPattern: '{{COMMENT}}|["\x27](?:changeme|change-me|password|placeholder|example|<[^<>\n]{0,60}>|x{4,}|\*{3,})["\x27]'
     message: A password is written in the script and wrapped in a SecureString with -AsPlainText. Everyone who can read the script or its history has the password; the SecureString protects nothing here.
     message_zh: 密码直接写在脚本里，再用 -AsPlainText 包成 SecureString。能读到脚本或其历史的人都拿得到密码；这里的 SecureString 起不到保护作用。
@@ -102,7 +112,7 @@ rules:
     languages: [powershell]
     # A callback that always answers $true, the trust-all policy class of
     # Windows PowerShell 5, and -SkipCertificateCheck of PowerShell 7.
-    pattern: 'ServerCertificateValidationCallback\s*=\s*\{\s*(?:param\s*\([^)\n]{0,200}\)\s*;?\s*)?(?:return\s+)?\$true\s*;?\s*\}|\bCertificatePolicy\s{0,20}=\s{0,20}(?:New-Object\s{1,20}|\[\s{0,20})\w{0,80}TrustAll|-SkipCertificateCheck(?![\w-])(?!\s*:\s*\$false)|\bDangerousAcceptAnyServerCertificateValidator\b'
+    pattern: 'ServerCertificateValidationCallback\s*=\s*\{\s*(?:param\s*\([^)\n]{0,200}\)\s*;?\s*)?(?:return\s+)?\$true\s*;?\s*\}|\bCertificatePolicy\s{0,20}=\s{0,20}(?:New-Object\s{1,20}|\[\s{0,20})\w{0,80}TrustAll|{{CMD}}[^\n|;#"\x27]{0,80}?(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)(?![\w-])[^\n|;#]{0,600}?\s-SkipCertificateCheck(?![\w-])(?!\s*:\s*\$false)|\bDangerousAcceptAnyServerCertificateValidator\b'
     notPattern: '{{COMMENT}}'
     message: Certificate validation is switched off, for the whole process or for this request. Anyone on the network path can present any certificate and read or change what is sent, credentials included.
     message_zh: 证书校验被关闭（整个进程或本次请求）。网络路径上的任何人都可以出示任意证书，读取或篡改传输内容，包括凭据。
