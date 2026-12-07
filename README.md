@@ -281,13 +281,13 @@ code-audit scan examples/demo-app --offline --no-external --out /tmp/code-audit-
 
 ```text
 code-audit scan completed: 20261127T143732Z-479f2b6d
-Files: 8 scanned / 0 skipped, LOC 504
+Files: 8 scanned / 0 skipped, LOC 508
 Rules: 630
-Findings: 15 (critical 4, high 9, medium 1, low 1, info 0) at confidence >= medium
+Findings: 15 (critical 4, high 8, medium 2, low 1, info 0) at confidence >= medium
   by category: code 9, secrets 2, config/IaC 4, dependencies 0
 Low-confidence candidates: 0 (not counted above)
-Hotspots: 2 (not counted above)
-Exit code: 1 - 13 findings count toward the exit code (severity >= high, confidence >= medium)
+Hotspots: 1 (not counted above)
+Exit code: 1 - 12 findings count toward the exit code (severity >= high, confidence >= medium)
 Duration: 171 ms
 Report: /tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
 Open:   file:///tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
@@ -308,8 +308,10 @@ is the expected result here (see [Exit codes](#exit-codes)). A few of the 15:
 | Issue title interpolated into a `run:` script | `.github/workflows/triage.yml:13` | `gha-script-injection` (high) |
 | AWS access key id | `config/prod.env:4` | `secret-aws-access-key` (high) |
 
-The parameterized query at `app/server.py:29` is **not** a finding: it is
-listed as a hotspot for the reviewer and does not count. With `--offline` the
+The parameterized query at `app/server.py:29` is **not** reported: its SQL
+text is a literal and the value is bound. The service bound to all
+interfaces (`app/server.py:60`) is a hotspot for the reviewer and does not
+count. With `--offline` the
 three pinned dependencies in `requirements.txt` (flask 2.0.1, pyyaml 5.3.1,
 requests 2.19.1) are listed but not checked, and the warning says so. Run
 without `--offline` to check them against OSV.dev; the advisories it reports
@@ -330,12 +332,12 @@ Exit code: 0 - 0 findings count toward the exit code (severity >= high, confiden
 
 The complete `report.md` of the demo run above is committed as
 [examples/demo-app/sample-report.md](examples/demo-app/sample-report.md)
-(359 lines). It starts with what fails the build and the top risks:
+(363 lines). It starts with what fails the build and the top risks:
 
 ```markdown
 ## 1. Executive Summary
 
-**13 findings count toward the exit code** (severity ≥ high, confidence ≥ medium); a scan with these thresholds exits 1.
+**12 findings count toward the exit code** (severity ≥ high, confidence ≥ medium); a scan with these thresholds exits 1.
 
 **Findings at confidence ≥ medium**
 
@@ -343,9 +345,9 @@ The complete `report.md` of the demo run above is committed as
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Code | 4 | 4 | 1 | 0 | 0 | 9 |
 | Secrets | 0 | 2 | 0 | 0 | 0 | 2 |
-| Configuration / IaC | 0 | 3 | 0 | 1 | 0 | 4 |
+| Configuration / IaC | 0 | 2 | 1 | 1 | 0 | 4 |
 | Dependencies (advisories) | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **4** | **9** | **1** | **1** | **0** | **15** |
+| **Total** | **4** | **8** | **2** | **1** | **0** | **15** |
 
 ### Top risks
 
@@ -380,7 +382,6 @@ and lists the review hotspots separately:
 ```markdown
 | Severity | Rule ID | Title | Count | Locations |
 | --- | --- | --- | ---: | --- |
-| high | py-sql-api | Python executes a SQL statement | 1 | app/server.py:29 |
 | low | py-bind-all | Service bound to all interfaces | 1 | app/server.py:60 |
 ```
 

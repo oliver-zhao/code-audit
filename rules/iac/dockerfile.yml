@@ -75,7 +75,12 @@ rules:
   - id: dockerfile-no-user
     title: Dockerfile does not declare a non-root user
     title_zh: Dockerfile 未声明非 root 用户
-    severity: high
+    # Medium since 0.7.2 (was high): a missing USER is a hardening gap that
+    # matters once something else in the container is exploited, not a
+    # vulnerability by itself, and at high it failed the default --fail-on
+    # high build of every project with an ordinary Dockerfile. An explicit
+    # USER root (dockerfile-user-root) stays high.
+    severity: medium
     # The base image may set USER itself (distroless :nonroot, bitnami); an
     # entrypoint that drops privileges (gosu, su-exec) is excluded below.
     confidence: medium

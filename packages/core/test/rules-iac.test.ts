@@ -756,3 +756,13 @@ describe("Dockerfile base images", () => {
     expect(baseRules([`debian:10@${DIGEST}`])).toEqual(["1 eol-base-image"]);
   });
 });
+
+describe("severity of the Dockerfile user rules", () => {
+  it("rates a missing USER medium and an explicit USER root high", () => {
+    const severity = (id: string): string | undefined => ruleSet.rules.find((rule) => rule.id === id)?.severity;
+    // Medium since 0.7.2: at high it alone failed the default --fail-on high
+    // build of every project with an ordinary Dockerfile.
+    expect(severity("dockerfile-no-user")).toBe("medium");
+    expect(severity("dockerfile-user-root")).toBe("high");
+  });
+});

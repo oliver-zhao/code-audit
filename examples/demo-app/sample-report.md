@@ -1,5 +1,3 @@
-<!-- Sample output: `code-audit scan examples/demo-app --offline --no-external --out /tmp/code-audit-demo`, built-in engines only, no OSV.dev lookups, code-audit 0.3.0. Absolute paths shortened. Without `--offline` the scan also checks the pinned dependencies in requirements.txt against OSV.dev. -->
-
 # Source Code Security Audit Report
 
 > **Candidate results, not reviewed (unverified)**
@@ -8,7 +6,7 @@
 
 ## 1. Executive Summary
 
-**13 findings count toward the exit code** (severity ≥ high, confidence ≥ medium); a scan with these thresholds exits 1.
+**12 findings count toward the exit code** (severity ≥ high, confidence ≥ medium); a scan with these thresholds exits 1.
 
 **Findings at confidence ≥ medium**
 
@@ -16,14 +14,16 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Code | 4 | 4 | 1 | 0 | 0 | 9 |
 | Secrets | 0 | 2 | 0 | 0 | 0 | 2 |
-| Configuration / IaC | 0 | 3 | 0 | 1 | 0 | 4 |
+| Configuration / IaC | 0 | 2 | 1 | 1 | 0 | 4 |
 | Dependencies (advisories) | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **4** | **9** | **1** | **1** | **0** | **15** |
+| **Total** | **4** | **8** | **2** | **1** | **0** | **15** |
 
 - Low-confidence candidates (confidence below medium, not counted above): 0
-- Review hotspots (uses of dangerous APIs, not counted above): 2
+- Review hotspots (dangerous API uses and look-alike dependency names, not counted above): 1
 
 > Counted: active findings (not suppressed, not marked false positive) at confidence ≥ medium. Low-confidence candidates and review hotspots are listed separately and are not part of these numbers.
+
+- **Offline run: the built-in engine checked no dependency for known vulnerabilities (1 dependency file(s) found)**
 
 ### Top risks
 
@@ -32,20 +32,20 @@
 3. **CRITICAL** · high · Code — Request data in a child\_process shell command — web/tools.js:8
 4. **CRITICAL** · high · Code — Request data evaluated as JavaScript — web/tools.js:12
 5. **HIGH** · high · Secrets — Hardcoded AWS access key — config/prod.env:4
-6. **HIGH** · high · Configuration / IaC — GitHub Actions script injection — .github/workflows/triage.yml:13
-7. **HIGH** · high · Configuration / IaC — Dockerfile executes a remote script with curl \| sh — Dockerfile:4
-8. **HIGH** · medium · Secrets — Possible hardcoded password or API key assignment — config/prod.env:3
-9. **HIGH** · medium · Code — Hard-coded SECRET\_KEY — app/server.py:10
-10. **HIGH** · medium · Code — Python subprocess with shell=True and a command computed at runtime — app/server.py:41
+6. **HIGH** · high · Code — Python yaml.load with an unsafe loader — app/server.py:51
+7. **HIGH** · high · Configuration / IaC — GitHub Actions script injection — .github/workflows/triage.yml:13
+8. **HIGH** · high · Configuration / IaC — Dockerfile executes a remote script with curl \| sh — Dockerfile:4
+9. **HIGH** · medium · Secrets — Possible hardcoded password or API key assignment — config/prod.env:3
+10. **HIGH** · medium · Code — Hard-coded credential — app/server.py:10
 
-3 more critical/high findings are listed in the sections below.
+2 more critical/high findings are listed in the sections below.
 
 ### Remediation priorities
 
 | Priority | Code, secrets and configuration findings | Vulnerable packages |
 | --- | ---: | ---: |
-| Immediate (Critical/High) | 13 | 0 |
-| This week (Medium) | 1 | 0 |
+| Immediate (Critical/High) | 12 | 0 |
+| This week (Medium) | 2 | 0 |
 | This month (Low/Info) | 1 | 0 |
 
 > Confidence reflects how much input control is visible on the matched line; low-confidence API-only hits need manual review.
@@ -53,10 +53,13 @@
 ### Run details
 
 - Target: `examples/demo-app`
-- Run ID: `20261127T143732Z-479f2b6d` · Date: 2026-11-27 14:37:32Z
+- Run ID: `20261207T130027Z-90f9e267` · Date: 2026-12-07 13:00:27Z
 - Range: examples/demo-app
-- Tool version: code-audit 0.3.0, Node.js v24.22.1 · Profile: standard · Offline: yes
+- Tool version: code-audit 0.7.1, Node.js v24.22.1 · Profile: standard · Offline: yes
 - Model: No LLM invoked (deterministic engines)
+
+### Review coverage
+- Findings: 15 · with a verdict 0 · not reviewed 15 — not reviewed, by rule: `dockerfile-curl-sh` 1, `dockerfile-latest-tag` 1, `dockerfile-no-user` 1, `gha-script-injection` 1, `js-code-injection-request` 1, `js-command-injection-request` 1, `py-flask-debug` 1, `py-hardcoded-secret` 1, +7 more rule(s); Hotspots: 1 · with a verdict 0 · not reviewed 1 — not reviewed, by rule: `py-bind-all` 1
 
 ## 2. Findings: code, secrets and configuration
 
@@ -124,10 +127,24 @@ res.send(String(eval(req.query.expr)));
 
 **Remediation**: Rotate the key in AWS IAM immediately, switch to environment variables or an instance role, and purge the key from Git history.
 
-**AUD-2026-0006** · config/prod.env:4 · Confidence: high · Status: candidate · Engine: builtin-secrets
+**AUD-2026-0007** · config/prod.env:4 · Confidence: high · Status: candidate · Engine: builtin-secrets
 
 ~~~text
 AWS_ACCESS_KEY_ID=AKIA**************TS
+~~~
+
+### Python yaml.load with an unsafe loader — `py-yaml-load`
+
+**HIGH** · Code · CWE-502 · A08:2021 · 1 location
+
+**Description**: yaml.load without SafeLoader \(or yaml.unsafe\_load / full\_load\) can construct arbitrary Python objects from the document.
+
+**Remediation**: Use yaml.safe\_load or pass Loader=yaml.SafeLoader.
+
+**AUD-2026-0006** · app/server.py:51 · Confidence: high · Status: candidate · Engine: builtin-rules
+
+~~~text
+return yaml.load(request.data, Loader=yaml.Loader)
 ~~~
 
 ### GitHub Actions script injection — `gha-script-injection`
@@ -154,7 +171,7 @@ echo "New issue: ${{ github.event.issue.title }}"
 
 **Remediation**: Download a pinned version to a file, verify its SHA256, then run it; or vendor the installer.
 
-**AUD-2026-0007** · Dockerfile:4 · Confidence: high · Status: candidate · Engine: builtin-rules
+**AUD-2026-0008** · Dockerfile:4 · Confidence: high · Status: candidate · Engine: builtin-rules
 
 ~~~text
 RUN curl -fsSL https://example.com/install.sh | sh
@@ -174,15 +191,15 @@ RUN curl -fsSL https://example.com/install.sh | sh
 DB_PASSWORD="Tr*****************9x"
 ~~~
 
-### Hard-coded SECRET\_KEY — `py-hardcoded-secret`
+### Hard-coded credential — `py-hardcoded-secret`
 
 **HIGH** · Code · CWE-798 · A02:2021 · 1 location
 
-**Description**: A literal SECRET\_KEY in source lets anyone with the code forge sessions and other signed data.
+**Description**: A literal credential \(a secret key, access key, token or password\) assigned in source lets anyone with the code use it, for example to forge sessions or call the service it belongs to.
 
-**Remediation**: Load SECRET\_KEY from the environment or a secret manager and rotate the committed value.
+**Remediation**: Load the value from the environment or a secret manager, and rotate the committed value.
 
-**AUD-2026-0008** · app/server.py:10 · Confidence: medium · Status: candidate · Engine: builtin-rules
+**AUD-2026-0009** · app/server.py:10 · Confidence: medium · Status: candidate · Engine: builtin-rules
 
 ~~~text
 app.config["SECRET_KEY"] = "de************************e8"
@@ -196,24 +213,10 @@ app.config["SECRET_KEY"] = "de************************e8"
 
 **Remediation**: Pass an argument list and keep shell=False; never build shell strings from untrusted input.
 
-**AUD-2026-0009** · app/server.py:41 · Confidence: medium · Status: candidate · Engine: builtin-rules
+**AUD-2026-0010** · app/server.py:41 · Confidence: medium · Status: candidate · Engine: builtin-rules
 
 ~~~text
 return subprocess.run(command, shell=True, capture_output=True).stdout
-~~~
-
-### Python yaml.load with an unsafe loader — `py-yaml-load`
-
-**HIGH** · Code · CWE-502 · A08:2021 · 1 location
-
-**Description**: yaml.load without SafeLoader \(or yaml.unsafe\_load / full\_load\) can construct arbitrary Python objects from the document.
-
-**Remediation**: Use yaml.safe\_load or pass Loader=yaml.SafeLoader.
-
-**AUD-2026-0010** · app/server.py:51 · Confidence: medium · Status: candidate · Engine: builtin-rules
-
-~~~text
-return yaml.load(request.data, Loader=yaml.Loader)
 ~~~
 
 ### Web application run with debug enabled — `py-flask-debug`
@@ -230,20 +233,6 @@ return yaml.load(request.data, Loader=yaml.Loader)
 app.run(host="0.0.0.0", debug=True)
 ~~~
 
-### Dockerfile does not declare a non-root user — `dockerfile-no-user`
-
-**HIGH** · Configuration / IaC · CWE-250 · A05:2021 · 1 location
-
-**Description**: No USER instruction and no privilege drop in the entrypoint, so the container process runs as root and a breakout yields root privileges.
-
-**Remediation**: Create a dedicated user and add a USER instruction, for example USER 10001:10001.
-
-**AUD-2026-0013** · Dockerfile:1 · Confidence: medium · Status: candidate · Engine: builtin-rules
-
-~~~text
-FROM python:latest
-~~~
-
 ### Redirect to a URL from the request — `py-open-redirect`
 
 **MEDIUM** · Code · CWE-601 · A01:2021 · 1 location
@@ -252,10 +241,24 @@ FROM python:latest
 
 **Remediation**: Validate the target against an allowlist or accept only relative paths; use url\_for with a fixed endpoint.
 
-**AUD-2026-0014** · app/server.py:56 · Confidence: high · Status: candidate · Engine: builtin-rules
+**AUD-2026-0013** · app/server.py:56 · Confidence: high · Status: candidate · Engine: builtin-rules
 
 ~~~text
 return redirect(request.args["next"])
+~~~
+
+### Dockerfile does not declare a non-root user — `dockerfile-no-user`
+
+**MEDIUM** · Configuration / IaC · CWE-250 · A05:2021 · 1 location
+
+**Description**: No USER instruction and no privilege drop in the entrypoint, so the container process runs as root and a breakout yields root privileges.
+
+**Remediation**: Create a dedicated user and add a USER instruction, for example USER 10001:10001.
+
+**AUD-2026-0014** · Dockerfile:1 · Confidence: medium · Status: candidate · Engine: builtin-rules
+
+~~~text
+FROM python:latest
 ~~~
 
 ### Dockerfile uses the :latest base image tag — `dockerfile-latest-tag`
@@ -286,16 +289,15 @@ No low-confidence candidates.
 
 ## 5. Review hotspots
 
-> These are uses of dangerous APIs, not confirmed vulnerabilities; a host agent or human should review them in context. Details are in the hotspots array of findings.json.
+> These are uses of dangerous APIs and dependency names that look like popular packages, not confirmed vulnerabilities; a host agent or human should review them in context. Details are in the hotspots array of findings.json.
 
 | Severity | Rule ID | Title | Count | Locations |
 | --- | --- | --- | ---: | --- |
-| high | py-sql-api | Python executes a SQL statement | 1 | app/server.py:29 |
 | low | py-bind-all | Service bound to all interfaces | 1 | app/server.py:60 |
 
 ## 6. Suppressed findings
 
-> These findings were suppressed by .code-audit-ignore or an inline code-audit:ignore comment. They remain in findings.json but are excluded from statistics and the exit code.
+> These findings were suppressed by .code-audit-ignore, an inline code-audit:ignore comment or a VEX statement (not_affected, or fixed in the installed version). They remain in findings.json but are excluded from statistics and the exit code.
 
 None.
 
@@ -305,14 +307,14 @@ None.
 | --- | ---: | ---: |
 | dockerfile | 1 | 7 |
 | javascript | 1 | 16 |
-| markdown | 2 | 397 |
+| markdown | 2 | 401 |
 | python | 1 | 61 |
 | requirements | 1 | 4 |
 | yaml | 1 | 14 |
 
 - Scanned files: 8
 - Skipped files: 0
-- LOC: 504
+- LOC: 508
 - Generated lockfiles are used for SCA and high-confidence secret detection only; source rules skip them
 - Scanned files in non-production paths: docs 2 — findings in these files have their confidence lowered (shown as `a → b`)
 
@@ -320,11 +322,14 @@ None.
 
 | Engine | Status | Detail |
 | --- | --- | --- |
-| builtin-rules | ok | 589 YAML rules, scanned 7 files |
+| builtin-rules | ok | 630 YAML rules, scanned 7 files |
 | builtin-secrets | ok | scanned 8 text files |
 | opengrep | disabled | not selected by --engines |
 | osv-scanner | disabled | not selected by --engines |
 | gitleaks | disabled | not selected by --engines |
+| trivy | disabled | not selected by --engines |
+| trufflehog | disabled | not selected by --engines |
+| typosquat | ok | 3 direct dependency names compared with popular names \(npm 5000, PyPI 5000, crates.io 3000, NuGet 3000, Go 327, Maven 343\), list of 2026-11-28; 0 look-alike\(s\) |
 | osv | offline | offline mode; queries skipped |
 
 ### Skipped files
@@ -337,23 +342,22 @@ No skipped files.
 
 ## 8. Appendix: Rules triggered in this run
 
-> 589 rules were loaded; only the 15 that produced a finding or hotspot are listed. The complete rule list is in results.sarif (tool.driver.rules).
+> 630 rules were loaded; only the 14 that produced a finding or hotspot are listed. The complete rule list is in results.sarif (tool.driver.rules).
 
 | Rule ID | Title | Severity | Confidence | CWE | Language | Hits |
 | --- | --- | --- | --- | --- | --- | ---: |
-| dockerfile-no-user | Dockerfile does not declare a non-root user | high | medium | CWE-250 | dockerfile | 1 |
+| dockerfile-no-user | Dockerfile does not declare a non-root user | medium | medium | CWE-250 | dockerfile | 1 |
 | dockerfile-curl-sh | Dockerfile executes a remote script with curl \| sh | high | high | CWE-829 | dockerfile | 1 |
 | dockerfile-latest-tag | Dockerfile uses the :latest base image tag | low | high | CWE-1104 | dockerfile | 1 |
 | gha-script-injection | GitHub Actions script injection | high | high | CWE-94 | yaml | 1 |
 | js-command-injection-request | Request data in a child\_process shell command | critical | high | CWE-78 | javascript, typescript | 1 |
 | js-code-injection-request | Request data evaluated as JavaScript | critical | high | CWE-95 | javascript, typescript | 1 |
 | py-flask-debug | Web application run with debug enabled | high | medium | CWE-489 | python | 1 |
-| py-hardcoded-secret | Hard-coded SECRET\_KEY | high | medium | CWE-798 | python | 1 |
+| py-hardcoded-secret | Hard-coded credential | high | medium | CWE-798 | python | 1 |
 | py-bind-all | Service bound to all interfaces | low | low | CWE-1327 | python | 1 |
 | py-sql-injection | Python SQL statement built with string formatting | critical | high | CWE-89 | python | 1 |
-| py-sql-api | Python executes a SQL statement | high | low | CWE-89 | python | 1 |
 | py-subprocess-shell | Python subprocess with shell=True and a command computed at runtime | high | medium | CWE-78 | python | 1 |
 | py-insecure-deserialization | Python unpickles request data | critical | high | CWE-502 | python | 1 |
-| py-yaml-load | Python yaml.load with an unsafe loader | high | medium | CWE-502 | python | 1 |
+| py-yaml-load | Python yaml.load with an unsafe loader | high | high | CWE-502 | python | 1 |
 | py-open-redirect | Redirect to a URL from the request | medium | high | CWE-601 | python | 1 |
 

@@ -102,6 +102,15 @@ written by 0.7.1 still matches the same findings.
 
 ### Changed
 
+- **`dockerfile-no-user` is medium, not high.** A Dockerfile without a
+  `USER` instruction is a hardening gap, not a vulnerability by itself, and
+  at high it alone failed the default `--fail-on high` build of every
+  project with an ordinary Dockerfile. An explicit `USER root`
+  (`dockerfile-user-root`) stays high. The fingerprint does not change;
+  **the count at high and the exit code can**: a build that failed only for
+  this rule now passes. Set `--fail-on medium` to keep it failing. The demo
+  project's numbers in the README and its sample report were regenerated
+  (12 of 15 findings count, was 13).
 - **Documentation: code-audit is on npm.** The `version` input of the
   Action and the CI examples (`examples/ci/github-actions.yml`,
   `examples/ci/gitlab-ci.yml`) still said "not published to npm yet" and

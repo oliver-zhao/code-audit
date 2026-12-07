@@ -200,13 +200,13 @@ code-audit scan examples/demo-app --offline --no-external --out /tmp/code-audit-
 
 ```text
 code-audit scan completed: 20261127T143732Z-479f2b6d
-Files: 8 scanned / 0 skipped, LOC 504
+Files: 8 scanned / 0 skipped, LOC 508
 Rules: 630
-Findings: 15 (critical 4, high 9, medium 1, low 1, info 0) at confidence >= medium
+Findings: 15 (critical 4, high 8, medium 2, low 1, info 0) at confidence >= medium
   by category: code 9, secrets 2, config/IaC 4, dependencies 0
 Low-confidence candidates: 0 (not counted above)
-Hotspots: 2 (not counted above)
-Exit code: 1 - 13 findings count toward the exit code (severity >= high, confidence >= medium)
+Hotspots: 1 (not counted above)
+Exit code: 1 - 12 findings count toward the exit code (severity >= high, confidence >= medium)
 Duration: 171 ms
 Report: /tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
 Open:   file:///tmp/code-audit-demo/20261127T143732Z-479f2b6d/report.html
@@ -226,7 +226,7 @@ warning: offline mode: skipped OSV.dev queries (3 dependencies were not checked 
 | 把 issue 标题插进 `run:` 脚本 | `.github/workflows/triage.yml:13` | `gha-script-injection`（高） |
 | AWS access key id | `config/prod.env:4` | `secret-aws-access-key`（高） |
 
-`app/server.py:29` 的参数化查询**不是**结果：它只作为热点列给复核者，不计入统计。因为加了 `--offline`，`requirements.txt` 里固定的三个依赖（flask 2.0.1、pyyaml 5.3.1、requests 2.19.1）只列出、不检查，警告里会说明这一点。去掉 `--offline` 就会对照 OSV.dev 检查它们，报出的公告取决于当天的漏洞数据。
+`app/server.py:29` 的参数化查询**不会**被报告：SQL 文本是常量，值是绑定参数。绑定到所有网卡的服务（`app/server.py:60`）作为热点列给复核者，不计入统计。因为加了 `--offline`，`requirements.txt` 里固定的三个依赖（flask 2.0.1、pyyaml 5.3.1、requests 2.19.1）只列出、不检查，警告里会说明这一点。去掉 `--offline` 就会对照 OSV.dev 检查它们，报出的公告取决于当天的漏洞数据。
 
 测试样例里的安全对照组会得到另一种结果：
 
@@ -241,18 +241,18 @@ Exit code: 0 - 0 findings count toward the exit code (severity >= high, confiden
 
 ## 报告示例
 
-上面这次运行的完整 `report.md` 提交在 [examples/demo-app/sample-report.md](examples/demo-app/sample-report.md)（359 行，英文；加 `--lang zh` 可以生成中文报告）。报告开头是哪些结果会让构建失败以及主要风险：
+上面这次运行的完整 `report.md` 提交在 [examples/demo-app/sample-report.md](examples/demo-app/sample-report.md)（363 行，英文；加 `--lang zh` 可以生成中文报告）。报告开头是哪些结果会让构建失败以及主要风险：
 
 ```markdown
-**13 findings count toward the exit code** (severity ≥ high, confidence ≥ medium); a scan with these thresholds exits 1.
+**12 findings count toward the exit code** (severity ≥ high, confidence ≥ medium); a scan with these thresholds exits 1.
 
 | Category | Critical | High | Medium | Low | Info | Total |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Code | 4 | 4 | 1 | 0 | 0 | 9 |
 | Secrets | 0 | 2 | 0 | 0 | 0 | 2 |
-| Configuration / IaC | 0 | 3 | 0 | 1 | 0 | 4 |
+| Configuration / IaC | 0 | 2 | 1 | 1 | 0 | 4 |
 | Dependencies (advisories) | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **4** | **9** | **1** | **1** | **0** | **15** |
+| **Total** | **4** | **8** | **2** | **1** | **0** | **15** |
 ```
 
 接着按规则分组列出每条结果，包含 CWE 编号、说明、修复建议和匹配到的那一行；联网查询 OSV.dev 时，依赖按 “包 @ 版本” 聚合，给出公告数量、最高严重程度和建议升级版本；之后是低置信度候选、热点、被抑制的结果、被复核驳回的结果、覆盖范围与局限、触发的规则。agent 或人复核之后，每条结果会显示判定，封面会写明复核了多少条。
