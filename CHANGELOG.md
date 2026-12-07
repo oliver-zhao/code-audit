@@ -18,6 +18,18 @@ written by 0.7.1 still matches the same findings.
 
 ### Added
 
+- **PowerShell rules.** `*.ps1` and `*.psm1` are a source language now
+  (they were read for secrets only, and listed under "languages without
+  rules" since 0.7.1). Five rules to start with: `ps-download-execute`
+  (`iwr ... | iex`, `iex (New-Object Net.WebClient).DownloadString(...)`;
+  finding, high), `ps-invoke-expression` (a value built at runtime;
+  hotspot), `ps-execution-policy-bypass` (finding, medium),
+  `ps-plaintext-securestring` (`ConvertTo-SecureString "literal"
+  -AsPlainText`; finding, the value is masked) and
+  `ps-cert-validation-disabled` (a callback that returns `$true`, a
+  trust-all policy, `-SkipCertificateCheck`; finding, high). PowerShell is
+  matched one physical line at a time. 630 built-in rules.
+  New findings appear in projects with PowerShell scripts.
 - **GitHub Action: the report as an artifact.** In a private repository
   without code scanning, `upload-sarif` has to be off, and with
   `comment: "false"` the Action uploaded nothing, so the caller had no way

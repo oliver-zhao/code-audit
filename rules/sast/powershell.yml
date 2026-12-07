@@ -1,0 +1,113 @@
+version: 1
+# Built-in PowerShell rules. Written for code-audit (Apache-2.0); the
+# patterns are original. PowerShell is matched one physical line at a time
+# (a pipeline continued with a backtick is not joined), names and parameters
+# are case-insensitive like the language, and a line that starts with `#` is
+# a comment.
+definitions:
+  COMMENT: '^\s*#'
+  # Invoke-Expression and its alias, as a command (not a word in a string).
+  # At the place of a command: the start of the line, or after ; | & ( { =.
+  IEX: '(?:^|[;|&({=])\s*(?:Invoke-Expression|iex)(?![\w-])'
+  # Commands and methods that fetch text from the network.
+  FETCH: '(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget|Start-BitsTransfer)(?![\w-])|\bNet\.WebClient\b|\.Download(?:String|Data|File)\s*\('
+rules:
+  - id: ps-download-execute
+    title: PowerShell runs text downloaded from the network
+    title_zh: PowerShell 直接执行从网络下载的内容
+    severity: high
+    confidence: high
+    cwe: CWE-494
+    owasp: A08:2021
+    languages: [powershell]
+    group: ps-invoke-expression
+    groupPriority: 1
+    # iwr ... | iex, iex (iwr ...), iex ((New-Object Net.WebClient).DownloadString(...)),
+    # and the same through the call operator on a script block.
+    pattern: '(?:{{FETCH}})[^\n|]{0,600}\|\s*(?:Invoke-Expression|iex)(?![\w-])|{{IEX}}[^\n|;]{0,200}?(?:{{FETCH}})|\[scriptblock\]::Create\s*\([^\n]{0,200}?(?:{{FETCH}})'
+    notPattern: '{{COMMENT}}'
+    message: Text fetched from the network is handed to Invoke-Expression. Whoever controls the server, the DNS answer or the connection decides what runs, with the rights of this script.
+    message_zh: 从网络取回的文本被交给 Invoke-Expression 执行。控制该服务器、DNS 应答或连接的人决定运行什么，权限等同于本脚本。
+    remediation: Download to a file, check its SHA-256 against a value kept in the repository (Get-FileHash), and only then run it; or install the tool from a package source that verifies signatures.
+    remediation_zh: 先下载到文件，用 Get-FileHash 与仓库里保存的 SHA-256 比对，通过后再运行；或改用会校验签名的包源安装。
+    references:
+      - CWE-494
+      - OWASP A08:2021
+  - id: ps-invoke-expression
+    title: PowerShell Invoke-Expression with a value built at runtime
+    title_zh: PowerShell 对运行时拼出的值调用 Invoke-Expression
+    severity: high
+    # The line shows a variable or an expression, not who controls it.
+    confidence: low
+    kind: hotspot
+    cwe: CWE-94
+    owasp: A03:2021
+    languages: [powershell]
+    group: ps-invoke-expression
+    # Anything but one literal without `$`: a variable, a sub-expression, a
+    # double-quoted string that expands variables, a concatenation.
+    pattern: '{{IEX}}\s+(?:-Command\s+)?(?!(?:\x27[^\x27\n]{0,400}\x27|"[^"$`\n]{0,400}")\s*(?:$|[;|)}#]))\S'
+    notPattern: '{{COMMENT}}'
+    message: Invoke-Expression runs a string as PowerShell code, and this string is built at runtime (a variable, a sub-expression or an expanding string). If any part of it comes from outside the script, that part is executed.
+    message_zh: Invoke-Expression 把字符串当作 PowerShell 代码执行，而这里的字符串是运行时拼出的（变量、子表达式或可展开字符串）。只要其中任何部分来自脚本外部，这部分就会被执行。
+    remediation: Call the command directly with the call operator and an argument array (& $exe @args) instead of building a command string; never pass input through Invoke-Expression.
+    remediation_zh: 用调用运算符加参数数组直接调用命令（& $exe @args），不要拼命令字符串；不要让输入经过 Invoke-Expression。
+    references:
+      - CWE-94
+      - OWASP A03:2021
+  - id: ps-execution-policy-bypass
+    title: PowerShell execution policy is bypassed or set to Unrestricted
+    title_zh: PowerShell 执行策略被绕过或设为 Unrestricted
+    severity: medium
+    confidence: medium
+    cwe: CWE-693
+    owasp: A05:2021
+    languages: [powershell]
+    pattern: '-(?:ExecutionPolicy|ExecutionPol|Exec|ep)\s+["\x27]?(?:Bypass|Unrestricted)(?![\w-])|\bSet-ExecutionPolicy\s+(?:-[A-Za-z]+\s+\S+\s+){0,3}["\x27]?(?:Bypass|Unrestricted)(?![\w-])'
+    notPattern: '{{COMMENT}}'
+    message: The execution policy is turned off for this run or for the machine, so unsigned and downloaded scripts run without a prompt. The policy is not a security boundary, but switching it off removes the check that stops a script marked as downloaded.
+    message_zh: 本次运行或整台机器的执行策略被关闭，未签名和下载来的脚本会不经提示直接运行。执行策略不是安全边界，但关闭它会去掉对“标记为下载来的脚本”的拦截。
+    remediation: Sign the scripts and use AllSigned or RemoteSigned; where a single trusted script must run, pass -ExecutionPolicy RemoteSigned for that process only and do not change the machine or user policy.
+    remediation_zh: 给脚本签名并使用 AllSigned 或 RemoteSigned；确实要运行某个受信脚本时，只对该进程传 -ExecutionPolicy RemoteSigned，不要改机器或用户级策略。
+    references:
+      - CWE-693
+      - OWASP A05:2021
+  - id: ps-plaintext-securestring
+    title: PowerShell builds a SecureString from a hard-coded literal
+    title_zh: PowerShell 用硬编码字符串构造 SecureString
+    severity: high
+    confidence: medium
+    cwe: CWE-798
+    owasp: A07:2021
+    languages: [powershell]
+    redactEvidence: true
+    # ConvertTo-SecureString "literal" -AsPlainText, in either order of the
+    # parameters. A value with `$` is a variable and is not matched.
+    pattern: '\bConvertTo-SecureString\s+(?:-String\s+)?["\x27](?<secret>[^"\x27$`\n]{4,200})["\x27][^\n|;]{0,120}?-AsPlainText(?![\w-])|\bConvertTo-SecureString\b[^\n|;"\x27]{0,120}?-AsPlainText(?![\w-])[^\n|;"\x27]{0,120}?(?:-String\s+)?["\x27](?<secret>[^"\x27$`\n]{4,200})["\x27]'
+    notPattern: '{{COMMENT}}|["\x27](?:changeme|change-me|password|placeholder|example|<[^<>\n]{0,60}>|x{4,}|\*{3,})["\x27]'
+    message: A password is written in the script and wrapped in a SecureString with -AsPlainText. Everyone who can read the script or its history has the password; the SecureString protects nothing here.
+    message_zh: 密码直接写在脚本里，再用 -AsPlainText 包成 SecureString。能读到脚本或其历史的人都拿得到密码；这里的 SecureString 起不到保护作用。
+    remediation: Rotate the password. Read it at run time from a secret store (Get-Secret of SecretManagement, a CI secret passed in the environment) or ask for it with Get-Credential.
+    remediation_zh: 轮换该密码。运行时从密钥库读取（SecretManagement 的 Get-Secret、通过环境变量传入的 CI 密钥），或用 Get-Credential 询问。
+    references:
+      - CWE-798
+      - OWASP A07:2021
+  - id: ps-cert-validation-disabled
+    title: PowerShell turns TLS certificate validation off
+    title_zh: PowerShell 关闭了 TLS 证书校验
+    severity: high
+    confidence: high
+    cwe: CWE-295
+    owasp: A07:2021
+    languages: [powershell]
+    # A callback that always answers $true, the trust-all policy class of
+    # Windows PowerShell 5, and -SkipCertificateCheck of PowerShell 7.
+    pattern: 'ServerCertificateValidationCallback\s*=\s*\{\s*(?:param\s*\([^)\n]{0,200}\)\s*;?\s*)?(?:return\s+)?\$true\s*;?\s*\}|\bCertificatePolicy\s{0,20}=\s{0,20}(?:New-Object\s{1,20}|\[\s{0,20})\w{0,80}TrustAll|-SkipCertificateCheck(?![\w-])(?!\s*:\s*\$false)|\bDangerousAcceptAnyServerCertificateValidator\b'
+    notPattern: '{{COMMENT}}'
+    message: Certificate validation is switched off, for the whole process or for this request. Anyone on the network path can present any certificate and read or change what is sent, credentials included.
+    message_zh: 证书校验被关闭（整个进程或本次请求）。网络路径上的任何人都可以出示任意证书，读取或篡改传输内容，包括凭据。
+    remediation: Remove the override. For a private certificate authority, import its root into the trusted store of the machine or pass the CA explicitly; do not disable validation.
+    remediation_zh: 删除这项覆盖。使用私有 CA 时，把根证书导入机器的受信存储或显式指定 CA；不要关闭校验。
+    references:
+      - CWE-295
+      - OWASP A07:2021

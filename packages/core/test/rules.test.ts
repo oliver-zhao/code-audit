@@ -1125,6 +1125,7 @@ describe("evidence of credential rules", () => {
       "js-session-hardcoded-secret",
       "k8s-secret-in-env",
       "k8s-secret-literal-data",
+      "ps-plaintext-securestring",
       "py-hardcoded-secret",
       "py-jwt-hardcoded-key",
       "py-secret-key-literal",

@@ -18,7 +18,8 @@ export type Language =
   | "ini"
   | "properties"
   | "shell"
-  // PowerShell scripts inside a skill or plugin tree (see inventory.ts).
+  // PowerShell scripts and modules (`*.ps1`, `*.psm1`; a `#!` pwsh script
+  // inside a skill or plugin tree, see inventory.ts).
   | "powershell"
   | "template"
   | "requirements"
@@ -36,6 +37,7 @@ export const SOURCE_LANGUAGES: readonly Language[] = [
   "rust",
   "razor",
   "shell",
+  "powershell",
 ];
 
 /**
@@ -106,6 +108,8 @@ const EXTENSION_LANGUAGE: Record<string, Language> = {
   ".bash": "shell",
   ".zsh": "shell",
   ".ksh": "shell",
+  ".ps1": "powershell",
+  ".psm1": "powershell",
   // Cursor project rules.
   ".mdc": "markdown",
   // HTML and server-side templates: matched as plain lines.

@@ -10885,6 +10885,104 @@
       "ruleId": "dockerfile-base-image-not-pinned",
       "language": "dockerfile",
       "kind": "hotspot"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 5,
+      "ruleId": "ps-download-execute",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 6,
+      "ruleId": "ps-download-execute",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 7,
+      "ruleId": "ps-download-execute",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 8,
+      "ruleId": "ps-download-execute",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 11,
+      "ruleId": "ps-invoke-expression",
+      "language": "powershell",
+      "kind": "hotspot"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 13,
+      "ruleId": "ps-invoke-expression",
+      "language": "powershell",
+      "kind": "hotspot"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 16,
+      "ruleId": "ps-execution-policy-bypass",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 17,
+      "ruleId": "ps-execution-policy-bypass",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 18,
+      "ruleId": "ps-execution-policy-bypass",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 21,
+      "ruleId": "ps-plaintext-securestring",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 22,
+      "ruleId": "ps-plaintext-securestring",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 25,
+      "ruleId": "ps-cert-validation-disabled",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 26,
+      "ruleId": "ps-cert-validation-disabled",
+      "language": "powershell",
+      "kind": "finding"
+    },
+    {
+      "file": "powershell/deploy.ps1",
+      "line": 27,
+      "ruleId": "ps-cert-validation-disabled",
+      "language": "powershell",
+      "kind": "finding"
     }
   ],
   "opengrep": [

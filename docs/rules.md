@@ -13,7 +13,7 @@ finding rules and hotspot rules.
 
 | Directory | Content |
 |---|---|
-| `rules/sast/` | Code rules: Python, JavaScript/TypeScript, Java, Go, C/C++, C# (with Razor views and .NET configuration), Rust. |
+| `rules/sast/` | Code rules: Python, JavaScript/TypeScript, Java, Go, C/C++, C# (with Razor views and .NET configuration), Rust, PowerShell. |
 | `rules/iac/` | Dockerfile, Compose, Kubernetes, Terraform, GitHub Actions. |
 | `rules/agent/` | Agent configuration, instruction files and agent supply chain; skills, commands, subagents, their scripts and bundled binaries, and MCP server source (`agent-skills.yml`). |
 | `rules/deps/` | Dependency hygiene (installs over plain HTTP, `--trusted-host`, downloads in post-install scripts) in Markdown, JSON, YAML, shell scripts, requirements files, `pip.conf`, `uv.toml` and `.npmrc`. |
@@ -44,7 +44,7 @@ Secret detection (`packages/core/src/secrets.ts`) and dependency advisories
    | `razor` | `*.cshtml`, `*.razor` |
    | `template` | HTML and server-side templates: `*.html`, `*.htm`, `*.jinja`, `*.jinja2`, `*.j2`, `*.njk`, `*.twig`, `*.vue`, `*.svelte`, `*.ejs`, `*.hbs`, `*.handlebars`, `*.mustache` |
    | `shell` | `*.sh`, `*.bash`, `*.zsh`, `*.ksh` (not `Makefile`, not extension-less scripts) |
-   | `powershell` | `*.ps1`, `*.psm1` and `#!` `pwsh` scripts, only inside a [skill or plugin tree](#skill-and-plugin-trees) |
+   | `powershell` | `*.ps1`, `*.psm1`; a `#!` `pwsh` script without an extension only inside a [skill or plugin tree](#skill-and-plugin-trees). Matched one physical line at a time. |
    | `dockerfile` | `Dockerfile`, `Dockerfile.*`, `*.dockerfile` |
    | `yaml` | `*.yml`, `*.yaml`, and Terraform `*.tf`, `*.tfvars` |
    | `json` | `*.json`, `*.jsonc` |
@@ -235,8 +235,8 @@ gets a warning. The inventory records for every file inside a tree the nearest t
   configuration, so a repository that is itself a skill or plugin is
   covered;
 - an extensionless file is classified by its `#!` line (`sh`, `bash`, `zsh`,
-  `python`, `node`, `pwsh`, ...), a `.fish` script is read as shell and a
-  `.ps1` / `.psm1` script as `powershell`;
+  `python`, `node`, `pwsh`, ...) and a `.fish` script is read as shell
+  (`.ps1` / `.psm1` are `powershell` everywhere);
 - `bin/` is read like source (it holds the commands' scripts), not skipped as
   build output.
 

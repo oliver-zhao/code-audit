@@ -137,6 +137,8 @@ describe("summary lines for what was not checked", () => {
       "ea/Trend.mq5": "void OnTick() { OrderSend(request, result); }\n",
       "ea/Common.mqh": "input double Lots = 0.1;\n",
       "ea/Risk.MQH": "input double Risk = 1.0;\n",
+      "tools/deploy.bat": "@echo deploy\r\n",
+      // PowerShell has rules since 0.7.2: not in this list.
       "tools/deploy.ps1": "Write-Host 'deploy'\n",
       // Not source code, or empty: not counted.
       "notes.txt": "hello\n",
@@ -147,13 +149,13 @@ describe("summary lines for what was not checked", () => {
     const run = await scanProject({ root, out: path.join(temp, "out-mql"), offline: true, engines: ["builtin"] });
     const markdown = fs.readFileSync(path.join(run.runDir, "report.md"), "utf8");
     const line =
-      "- Source files in languages without rules (read for secrets only, their code was not analysed): 4 — \\*.mqh 2 · \\*.mq5 1 · \\*.ps1 1";
+      "- Source files in languages without rules (read for secrets only, their code was not analysed): 4 — \\*.mqh 2 · \\*.bat 1 · \\*.mq5 1";
     expect(summaryOf(markdown)).toContain(line);
     // Also where a reader looks for coverage.
     expect(markdown.slice(markdown.indexOf("Coverage and Limitations"))).toContain(line);
     const zh = await scanProject({ root, out: path.join(temp, "out-mql-zh"), offline: true, engines: ["builtin"], lang: "zh" });
     expect(fs.readFileSync(path.join(zh.runDir, "report.md"), "utf8")).toContain(
-      "没有规则覆盖的语言的源文件（仅做密钥检测，代码未分析）：4 — \\*.mqh 2 · \\*.mq5 1 · \\*.ps1 1",
+      "没有规则覆盖的语言的源文件（仅做密钥检测，代码未分析）：4 — \\*.mqh 2 · \\*.bat 1 · \\*.mq5 1",
     );
   });
 

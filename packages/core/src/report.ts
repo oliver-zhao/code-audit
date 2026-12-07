@@ -2899,7 +2899,7 @@ const CATEGORY_RANK: Record<HeadlineCategory, number> = {
 const UNRULED_SOURCE_EXTENSIONS = new Set([
   "mq4", "mq5", "mqh", "php", "phtml", "rb", "erb", "kt", "kts", "swift", "scala", "dart", "lua",
   "pl", "pm", "r", "m", "mm", "ex", "exs", "erl", "hs", "clj", "cljs", "groovy", "gradle", "vb",
-  "vbs", "fs", "fsx", "sql", "ps1", "psm1", "bat", "cmd", "sol", "pas", "asm", "zig", "nim", "cr",
+  "vbs", "fs", "fsx", "sql", "bat", "cmd", "sol", "pas", "asm", "zig", "nim", "cr",
   "jl", "cob", "cbl", "f90", "abap", "apex", "trigger", "asp", "aspx", "ashx", "asmx", "ascx", "jsp",
   "cfm", "php5", "cljc", "coffee",
 ]);
