@@ -214,6 +214,19 @@ code-audit report <run> --format md            # report.md and report.html now c
 All review commands are in [Reviewing findings](#reviewing-findings), all
 flags in the [Configuration reference](#configuration-reference).
 
+Send the summary of a run to a monitoring service (counts, and per finding
+its rule, severity, location and title; never evidence or secret values):
+
+```sh
+code-audit upload <run> --dry-run                                  # print what would be sent
+CODE_AUDIT_UPLOAD_TOKEN=... code-audit upload <run> --to https://monitor.example.com/api/runs
+```
+
+`scan` itself sends results nowhere: its only network use is the lookup of
+package names and versions at OSV.dev and of parent POM coordinates at Maven
+Central, both off with `--offline`. `upload` runs only when you call it;
+see [docs/upload.md](docs/upload.md).
+
 ### In an agent
 
 Install the adapter into the project you want to audit, then ask the agent.
@@ -786,6 +799,7 @@ earlier development stages, [docs/M4_REPORT.md](docs/M4_REPORT.md) and
 - [docs/reports.md](docs/reports.md): counting model, report layout, confidence adjustments
 - [docs/rules.md](docs/rules.md): built-in rules, rule file schema, adding a rule
 - [docs/mcp.md](docs/mcp.md): MCP tools, arguments and results
+- [docs/upload.md](docs/upload.md): `code-audit upload`, the payload for a monitoring service
 - [docs/security-model.md](docs/security-model.md): threat model and guarantees
 - [docs/README.md](docs/README.md): index of the documentation
 - [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)

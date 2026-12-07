@@ -42,3 +42,4 @@ export * from "./sbom.js";
 export * from "./dependencies.js";
 export * from "./pom.js";
 export * from "./vex.js";
+export * from "./upload.js";

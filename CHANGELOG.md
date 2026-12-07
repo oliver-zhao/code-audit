@@ -18,6 +18,28 @@ written by 0.7.1 still matches the same findings.
 
 ### Added
 
+- **`code-audit upload`: the summary of a run for a monitoring service.**
+  `code-audit upload <run> --to <url> [--commit <sha>] [--branch <name>]
+  [--dry-run] [--root <dir>]` POSTs a JSON summary (schemaVersion 1) of a
+  finished run: its settings, the counts of the report cover (from the same
+  computation as `run.summary`), and for each active finding at or above
+  the confidence threshold its fingerprint, rule, category, severity,
+  confidence, location and title, with the package fields of a dependency
+  finding. At most 1000 findings and 512 kB, most severe first.
+  - Never sent: evidence, messages, remediation, references, hotspots
+    (their number only), and secret values in any form. A secret finding
+    carries the detector's fixed title.
+  - The token is read from `CODE_AUDIT_UPLOAD_TOKEN` only and printed
+    nowhere. `https` only (`http` for localhost), no redirects, 30 s per
+    attempt, two retries for network errors and 5xx.
+  - `--dry-run` prints the body and sends nothing.
+  - Exit code 0 also when the service is unreachable or refuses (a
+    warning); 2 for a usage error. `202` is "received, not stored" and
+    prints the service's reason; `400 unsupported_schema` says to update
+    one side.
+  - `scan` is unchanged: only `upload` sends results anywhere. See
+    [docs/upload.md](docs/upload.md) and
+    [docs/security-model.md](docs/security-model.md#sending-results-code-audit-upload).
 - **MCP: a long list of warnings no longer costs the triage lists.**
   `audit_status` and `audit_report` (format `summary`) shrink their answer
   to the response cap. They used to turn the triage lists (open proof

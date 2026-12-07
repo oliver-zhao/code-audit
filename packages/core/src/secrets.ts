@@ -244,6 +244,18 @@ export const BUILTIN_SECRET_RULE_IDS: readonly string[] = [
   ...Object.values(CREDENTIAL_FILE_DEFINITIONS).map((definition) => definition.id),
 ];
 
+/**
+ * The fixed title of a built-in secret detector, or undefined for another
+ * rule id. It is the detector's own text: it never holds a value.
+ */
+export function builtinSecretTitle(ruleId: string): string | undefined {
+  if (ruleId === URL_CREDENTIALS_DEFINITION.id) return URL_CREDENTIALS_DEFINITION.title;
+  return (
+    SECRET_PATTERNS.find((pattern) => pattern.id === ruleId)?.title ??
+    Object.values(CREDENTIAL_FILE_DEFINITIONS).find((definition) => definition.id === ruleId)?.title
+  );
+}
+
 const KNOWN_SECRET_PATTERNS = SECRET_PATTERNS.filter(
   (pattern) => pattern.id !== "secret-generic-assignment",
 ).map((pattern) => pattern.pattern);

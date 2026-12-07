@@ -188,7 +188,9 @@ code-audit scan . --ci --format sarif,md --out audit-out --latest-link
 
 ### 审计不信任的仓库
 
-默认情况下，扫描会采纳仓库对自己的说明（抑制文件、baseline、行内忽略注释、`tests/` 和 `vendor/` 目录名、开发依赖标记），这是团队在自己 CI 里想要的行为；每一项只要改变了结果，都会以 `WARNING` 报出。审计别人写的代码时，用 `--untrusted` 一次全部关掉（唯一的例外：`name = "value"` 和 URL 凭据这两个启发式密钥检测在测试路径下、以及对占位符和编造数据的降级仍然保留，理由见 security-model 的 “Heuristic secret detectors”）。扫描器只读文件，不执行仓库代码，不安装依赖，不听从文件里的指令。详见 [docs/security-model.md](docs/security-model.md)。
+默认情况下，扫描会采纳仓库对自己的说明（抑制文件、baseline、行内忽略注释、`tests/` 和 `vendor/` 目录名、开发依赖标记），这是团队在自己 CI 里想要的行为；每一项只要改变了结果，都会以 `WARNING` 报出。`code-audit upload <run> --to <url>` 可以把一次运行的摘要（各项计数，以及每条发现的规则、严重度、位置和标题；不含证据和任何形式的密钥值）上报到监控平台，令牌只从环境变量 `CODE_AUDIT_UPLOAD_TOKEN` 读取，`--dry-run` 只打印不发送，详见 [docs/upload.md](docs/upload.md)。`scan` 本身不会把结果发到任何地方：它的联网只有向 OSV.dev 查询包名和版本、向 Maven Central 取 parent POM，加 `--offline` 两者都不做。
+
+审计别人写的代码时，用 `--untrusted` 一次全部关掉（唯一的例外：`name = "value"` 和 URL 凭据这两个启发式密钥检测在测试路径下、以及对占位符和编造数据的降级仍然保留，理由见 security-model 的 “Heuristic secret detectors”）。扫描器只读文件，不执行仓库代码，不安装依赖，不听从文件里的指令。详见 [docs/security-model.md](docs/security-model.md)。
 
 ## 示例
 

@@ -95,6 +95,15 @@ Usage:
                         [--allow-sensitive-root]
                         [--strict-evidence]
   code-audit baseline <run-id|run-dir> [--output <file>]
+  code-audit upload <run-id|run-dir> --to <url> [--commit <sha>] [--branch <name>]
+                        [--dry-run] [--root <dir>]
+                        send the summary of a run (counts, and for each
+                        finding its rule, severity, location and title; never
+                        evidence or a secret value) to a monitoring service.
+                        The token is read from CODE_AUDIT_UPLOAD_TOKEN only.
+                        --dry-run prints what would be sent and sends nothing.
+                        Exit code 0 also when the service cannot be reached
+                        (a warning is printed); 2 for a usage error
   code-audit status <run-id|run-dir> [--root <dir>] [--json]
   code-audit findings <run-id|run-dir> [--kind finding|hotspot|all]
                         [--severity <s>] [--status <s>] [--language <l>]
@@ -1248,6 +1257,104 @@ async function runBaselineCommand(args: string[]): Promise<number> {
   return 0;
 }
 
+/**
+ * `code-audit upload`: the one command that sends results of a scan to an
+ * address the user names. See packages/core/src/upload.ts.
+ */
+async function runUploadCommand(args: string[]): Promise<number> {
+  let ref = "";
+  let to: string | undefined;
+  let commit: string | undefined;
+  let branch: string | undefined;
+  let root: string | undefined;
+  let dryRun = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--to") {
+      to = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--commit") {
+      commit = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--branch") {
+      branch = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--root") {
+      root = takeValue(args, index + 1, arg);
+      index += 1;
+    } else if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "--token" || arg.startsWith("--token=")) {
+      // On a command line it would be in the process list and in CI logs.
+      throw new CliError("upload does not take the token as an argument: set CODE_AUDIT_UPLOAD_TOKEN");
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`upload unknown argument: ${arg}`);
+    } else if (!ref) {
+      ref = arg;
+    } else {
+      throw new CliError(`upload unexpected positional argument: ${arg}`);
+    }
+  }
+  if (!ref) throw new CliError("upload requires a run id or run directory");
+  if (to === undefined && !dryRun) throw new CliError("upload requires --to <url> (or --dry-run)");
+
+  const core = await import("@s2stech/code-audit-core");
+  let url: URL | undefined;
+  let token: string | undefined;
+  try {
+    if (to !== undefined) url = core.parseUploadUrl(to);
+    if (!dryRun) token = core.uploadToken(process.env);
+  } catch (error) {
+    if (error instanceof core.UploadUsageError) throw new CliError(`upload: ${error.message}`);
+    throw error;
+  }
+  const loaded = core.loadRun(ref, root !== undefined ? { root } : {});
+  for (const notice of loaded.notices) process.stderr.write(`warning: ${notice}\n`);
+  const { payload } = core.buildUploadPayload(
+    {
+      runId: loaded.runId,
+      run: loaded.run,
+      findings: core.effectiveFindings(loaded),
+      hotspots: core.effectiveHotspots(loaded),
+      coverage: loaded.coverage,
+    },
+    core.uploadContext({ ...(commit !== undefined ? { commit } : {}), ...(branch !== undefined ? { branch } : {}) }, process.env),
+  );
+  if (dryRun) {
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    return 0;
+  }
+  // Where it goes, without the query string (it may hold an id).
+  const destination = `${(url as URL).origin}${(url as URL).pathname}`;
+  const outcome = await core.sendUpload(payload, { url: url as URL, token: token as string });
+  const sent = `run ${payload.run.runId}: ${payload.findings.length} finding(s)${payload.truncated ? " (list truncated)" : ""}`;
+  switch (outcome.kind) {
+    case "stored":
+      process.stdout.write(`upload: ${sent} sent to ${destination}\n`);
+      return 0;
+    case "accepted":
+      process.stdout.write(
+        `upload: ${sent} received by ${destination} but not stored${outcome.reason ? `: ${outcome.reason}` : " (the service gave no reason)"}\n`,
+      );
+      return 0;
+    case "unsupported-schema":
+      process.stderr.write(
+        `warning: upload: ${destination} does not accept schemaVersion ${payload.schemaVersion} of code-audit ${TOOL_VERSION} (unsupported_schema); update code-audit or the monitoring service so that both use the same version. Nothing was stored.\n`,
+      );
+      return 0;
+    case "rejected":
+      process.stderr.write(
+        `warning: upload: ${destination} refused the upload (HTTP ${outcome.status}${outcome.reason ? `, ${outcome.reason}` : ""}); it was not sent again. Nothing was stored.\n`,
+      );
+      return 0;
+    default:
+      process.stderr.write(
+        `warning: upload: ${destination} could not be reached after ${outcome.attempts} attempts (${outcome.reason}). Nothing was stored; the scan result is not affected.\n`,
+      );
+      return 0;
+  }
+}
+
 async function runDoctor(args: string[]): Promise<number> {
   let asJson = false;
   let projectArg: string | undefined;
@@ -1663,6 +1770,10 @@ async function main(): Promise<void> {
     }
     if (command === "doctor") {
       process.exitCode = await runDoctor(argv.slice(1));
+      return;
+    }
+    if (command === "upload") {
+      process.exitCode = await runUploadCommand(argv.slice(1));
       return;
     }
     if (command === "install") {

@@ -457,6 +457,50 @@ characters as `�`), escaped so that it cannot start a heading, list, table
 row, quote or code fence, and capped in length, in the Markdown report, the
 terminal and the step summary.
 
+## Sending results: `code-audit upload`
+
+`scan` sends nothing about its results anywhere. Its network use is the two
+lookups under "Network" above (package names and versions to OSV.dev,
+coordinates of parent POMs and BOMs to Maven Central), both off with
+`--offline`.
+
+`code-audit upload <run> --to <url>` is the one path on which results leave
+the machine for an address the user names, and it runs only when it is
+called: no setting, file of the audited repository or environment variable
+makes `scan` upload. What it sends is a summary
+([upload.md](upload.md) has every field):
+
+- **Sent:** the run id, finish time, commit and branch (from the arguments
+  or the CI variables), the settings of the run (mode, untrusted, offline,
+  thresholds, engines and their status, what was incomplete), the counts of
+  the report cover, and for each active finding at or above the confidence
+  threshold: fingerprint, rule id, category, severity, confidence, whether
+  it counts toward the exit code, baseline state, file path relative to the
+  audit root, line, the rule's title, and for a dependency finding the
+  package, ecosystem, versions, advisory id and scope.
+- **Never sent:** evidence (the matched line), messages, remediation,
+  references, verdict rationales, hotspots (their number only), warnings,
+  absolute paths, and secret values in any form, masked ones included. A
+  secret finding carries the detector's fixed title only; a title that a
+  reviewer or an imported file wrote for one is replaced, and so is any
+  title in which the redaction helper finds something to mask. File paths
+  and rule ids are sent: a path can itself be telling
+  (`config/prod-stripe.env`).
+- **The token** comes from `CODE_AUDIT_UPLOAD_TOKEN` only (an argument
+  would be in the process list and in CI logs), is sent as a bearer header
+  to the named host over https, and appears in no output. Redirects are not
+  followed, so it is not passed on to another host. Give the token the
+  narrowest scope the service offers: writing reports for one monitored
+  item, reading nothing.
+- **`--dry-run`** prints the exact body and sends nothing: look at it once
+  before you configure a destination, and whenever you change versions.
+- **Failure is not a result:** an unreachable or refusing service gives a
+  warning and exit code 0. The exit code of a build is that of `scan`.
+
+The text the service answers with (`reason`) is printed after control
+characters are removed and it is cut to 300 characters; it is not
+interpreted beyond the two values the command knows.
+
 ## Git history scan (`--history`)
 
 `scan --history[=<range>]` (MCP `audit_start`: `history`) also looks for
