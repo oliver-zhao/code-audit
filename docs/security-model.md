@@ -481,15 +481,24 @@ makes `scan` upload. What it sends is a summary
 - **Never sent:** evidence (the matched line), messages, remediation,
   references, verdict rationales, hotspots (their number only), warnings,
   absolute paths, and secret values in any form, masked ones included. A
-  secret finding carries the detector's fixed title only; a title that a
-  reviewer or an imported file wrote for one is replaced, and so is any
-  title in which the redaction helper finds something to mask. File paths
-  and rule ids are sent: a path can itself be telling
-  (`config/prod-stripe.env`).
+  secret finding carries the detector's fixed title only. What a reviewer
+  wrote (`add-finding`) or another tool's SARIF file brought is free text
+  that can quote a value or a line of code, so for those findings neither
+  the title nor the rule id made from it is sent, only fixed texts. File
+  paths and the ids of code-audit's own rules are sent: a path can itself
+  be telling (`config/prod-stripe.env`).
+- **The fingerprint is a hash, not a secret-free token.** It is the
+  unsalted SHA-256 of rule id, path and the matched line as the reports
+  show it (secrets masked). Someone who holds the payload can test guesses
+  of that line: confirm a suspected line of source, or recover the masked
+  form of a secret line (never the secret). It is sent unchanged because
+  baselines, ignore files and the service have to agree on it. Send the
+  payload only where you would send the report.
 - **The token** comes from `CODE_AUDIT_UPLOAD_TOKEN` only (an argument
   would be in the process list and in CI logs), is sent as a bearer header
-  to the named host over https, and appears in no output. Redirects are not
-  followed, so it is not passed on to another host. Give the token the
+  to the named host over https, and appears in no output, also when the
+  service echoes it in its answer. A redirect is not followed, so the token
+  is not passed on to another host. Give the token the
   narrowest scope the service offers: writing reports for one monitored
   item, reading nothing.
 - **`--dry-run`** prints the exact body and sends nothing: look at it once

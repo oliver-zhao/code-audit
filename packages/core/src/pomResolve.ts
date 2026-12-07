@@ -284,7 +284,11 @@ class Resolver {
       }
       return undefined;
     }
-    if (depth >= MAX_POM_DEPTH) return undefined;
+    if (depth >= MAX_POM_DEPTH) {
+      // Cut off, not answered: nothing may be remembered as "not managed".
+      if (effective.imports.length > 0) this.incomplete = true;
+      return undefined;
+    }
     // `blocked`: an import before this one is not complete (it, or a parent
     // of it, is still to be fetched). Nothing after it is taken, but what
     // the later imports lack is asked for in the same round.

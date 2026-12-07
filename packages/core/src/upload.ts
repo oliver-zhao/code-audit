@@ -30,6 +30,7 @@ import {
   type FindingSummary,
   type HeadlineCategory,
 } from "./report.js";
+import { SHALLOW_HISTORY_DETAIL } from "./external/gitleaksHistory.js";
 import { builtinSecretTitle } from "./secrets.js";
 import { TOOL_VERSION } from "./meta.js";
 
@@ -82,6 +83,8 @@ export interface UploadPayload {
     bySeverity: Record<Severity, number>;
     byCategory: Record<HeadlineCategory, number>;
     countingTowardExit: number;
+    /** Present when license-policy findings count toward the exit code (`--fail-on-license`). */
+    licensePolicy?: { countingTowardExit: number };
     baseline?: { new: number; existing: number; fixed: number };
     suppressed: number;
     hotspots: number;
@@ -107,21 +110,28 @@ export interface UploadContext {
 }
 
 /** Control characters, and the characters that reorder or hide text. */
-const UNSAFE_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+const UNSAFE_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]/g;
+
+/** Cut to `max` UTF-16 units without leaving half of a surrogate pair, and drop lone surrogates. */
+function cut(value: string, max: number): string {
+  let text = value.length > max ? value.slice(0, max) : value;
+  if (/[\ud800-\udbff]$/.test(text)) text = text.slice(0, -1);
+  return text.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd");
+}
+
+/** A path: unsafe characters become one blank each; nothing else is changed. */
+export function uploadPath(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  return cut(value.replace(UNSAFE_CHARACTERS, " "), max);
+}
 
 /** A string without control characters, cut to `max` characters. */
 export function uploadText(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
-  const clean = value.replace(UNSAFE_CHARACTERS, " ").replace(/ {2,}/g, " ").trim();
-  return clean.length > max ? clean.slice(0, max) : clean;
+  return cut(value.replace(UNSAFE_CHARACTERS, " ").replace(/ {2,}/g, " ").trim(), max);
 }
 
 const FIXED_TITLE = "Finding (title withheld: it is not a rule's fixed text)";
-
-/** Engines whose title is the text of a rule or an advisory, not of a person or another tool. */
-function ruleTitledEngine(engine: string): boolean {
-  return !(engine === "agent" || engine.startsWith("import:"));
-}
 
 /**
  * The title that may leave the machine. For a secret finding: the
@@ -132,16 +142,36 @@ function ruleTitledEngine(engine: string): boolean {
  */
 export function uploadTitle(finding: Finding): string {
   const engine = finding.provenance.engine;
+  // Written by a reviewer or by another tool's SARIF file: free text that
+  // can quote a value or a line of code (and is stored already masked, so
+  // no check of the text would notice). Never sent, whatever the category.
+  if (engine === "agent") return finding.category === "secrets" ? "Credential detected" : "Finding added by a reviewer";
+  if (engine.startsWith("import:")) return finding.category === "secrets" ? "Credential detected" : "Finding imported from another tool";
   let title: string;
-  if (finding.category === "secrets") {
-    if (engine === "builtin-secrets") title = builtinSecretTitle(finding.ruleId) ?? "Credential detected";
-    else title = ruleTitledEngine(engine) ? finding.title : "Credential detected";
-  } else {
-    title = finding.title;
-  }
+  if (finding.category === "secrets" && engine === "builtin-secrets") title = builtinSecretTitle(finding.ruleId) ?? "Credential detected";
+  else title = finding.title;
   title = uploadText(title, 300);
-  if (title === "" || redactLine(title) !== title) return FIXED_TITLE;
+  // A rule's title holds no value. One that the redaction would change, or
+  // that already carries a masked value, is not a rule's title.
+  if (title === "" || redactLine(title) !== title || /\*{4,}/.test(title)) return FIXED_TITLE;
   return title;
+}
+
+/**
+ * The rule id that may leave the machine. The id of a reviewer's finding is
+ * made from its title, and that of an imported result from the other tool's
+ * rule id: both are free text, so a fixed id is sent for them (`agent-finding`,
+ * `import:<tool>`).
+ */
+export function uploadRuleId(finding: Finding): string {
+  const engine = finding.provenance.engine;
+  if (engine === "agent") return "agent-finding";
+  if (engine.startsWith("import:")) {
+    const tool = /^import:([a-z0-9][a-z0-9._-]{0,39})$/.exec(engine)?.[1];
+    return tool ? `import:${tool}` : "import";
+  }
+  const id = uploadText(finding.ruleId, 128);
+  return redactLine(id) !== id || /\*{4,}/.test(id) ? "rule" : id;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -161,7 +191,6 @@ const BUILTIN_ENGINE = /^(?:builtin|builtin-rules|builtin-secrets|osv|typosquat)
 function incompleteOf(source: UploadSource, engines: UploadPayload["run"]["engines"]): UploadIncomplete[] {
   const args = record(source.run.args);
   const sca = record(source.run.sca);
-  const warnings = Array.isArray(source.run.warnings) ? source.run.warnings.filter((item): item is string => typeof item === "string") : [];
   const result: UploadIncomplete[] = [];
   if (args.offline === true || sca.degraded === true) result.push("osv_offline");
   const external = engines.filter((engine) => !BUILTIN_ENGINE.test(engine.name));
@@ -170,7 +199,18 @@ function incompleteOf(source: UploadSource, engines: UploadPayload["run"]["engin
   const unresolved = Array.isArray(sca.unresolvedManifests) ? sca.unresolvedManifests.length : 0;
   const unchecked = Array.isArray(sca.unchecked) ? sca.unchecked.length : 0;
   if (unresolved + unchecked > 0) result.push("deps_unresolved");
-  if (warnings.some((warning) => warning.includes("the repository is a shallow clone"))) result.push("shallow_history");
+  // From what the history engine itself recorded (`--history` only), never
+  // from the text of a warning, which can hold a path of the audited tree.
+  const historyRan = args.history !== undefined && args.history !== false;
+  const coverageEngines = Array.isArray(source.coverage.engines) ? source.coverage.engines.map((engine) => record(engine)) : [];
+  if (
+    historyRan &&
+    coverageEngines.some(
+      (engine) => typeof engine.name === "string" && /history/.test(engine.name) && typeof engine.detail === "string" && engine.detail.includes(SHALLOW_HISTORY_DETAIL),
+    )
+  ) {
+    result.push("shallow_history");
+  }
   return result;
 }
 
@@ -185,13 +225,13 @@ function uploadFinding(finding: Finding, counts: boolean, baselineUsed: boolean)
   const category = headlineCategory(finding);
   const result: UploadFinding = {
     fingerprint: finding.fingerprint,
-    ruleId: uploadText(finding.ruleId, 128),
+    ruleId: uploadRuleId(finding),
     category,
     severity: finding.severity,
     confidence: finding.confidence,
     countsTowardExit: counts,
     ...(baselineUsed ? { baselineState: finding.baselineState === "existing" ? ("existing" as const) : ("new" as const) } : {}),
-    file: uploadText(finding.file, 500),
+    file: uploadPath(finding.file, 500),
     line: Number.isInteger(finding.startLine) && finding.startLine > 0 ? finding.startLine : 1,
     title: uploadTitle(finding),
   };
@@ -245,6 +285,9 @@ export function buildUploadPayload(source: UploadSource, context: UploadContext 
     if (entry) listed.push(entry);
   }
   listed.sort(compareForUpload);
+  // `--fail-on-license`: license findings can decide the exit code. They
+  // are counted on their own, as in the report.
+  const licenseCounting = source.findings.filter((finding) => finding.category === "license" && countsTowardExitCode(finding, countOptions)).length;
   const baseline = record(run.baseline);
   const number = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
   const commit = uploadText(context.commit, 128);
@@ -268,7 +311,9 @@ export function buildUploadPayload(source: UploadSource, context: UploadContext 
     counts: {
       bySeverity: { ...summary.headline.bySeverity },
       byCategory: { ...summary.headline.byCategory },
-      countingTowardExit: summary.exitCode.counting,
+      // Without the license-policy findings, which are not in the list.
+      countingTowardExit: Math.max(0, summary.exitCode.counting - licenseCounting),
+      ...(licenseCounting > 0 ? { licensePolicy: { countingTowardExit: licenseCounting } } : {}),
       ...(policy.baselineUsed
         ? { baseline: { new: number(baseline.new), existing: number(baseline.existing), fixed: number(baseline.fixed) } }
         : {}),
@@ -331,8 +376,11 @@ export function uploadToken(env: NodeJS.ProcessEnv): string {
 
 /** Commit and branch: the arguments, else what the CI system says. git is not run. */
 export function uploadContext(options: { commit?: string; branch?: string }, env: NodeJS.ProcessEnv): UploadContext {
-  const commit = uploadText(options.commit ?? env.GITHUB_SHA ?? env.CI_COMMIT_SHA, 128);
-  const branch = uploadText(options.branch ?? env.GITHUB_REF_NAME ?? env.CI_COMMIT_BRANCH, 128);
+  const first = (...values: Array<string | undefined>): string | undefined => values.find((value) => value !== undefined && value.trim() !== "");
+  // GITHUB_REF_NAME is a tag name on a tag push: only a branch is a branch.
+  const githubBranch = env.GITHUB_REF_TYPE === undefined || env.GITHUB_REF_TYPE === "" || env.GITHUB_REF_TYPE === "branch" ? env.GITHUB_REF_NAME : undefined;
+  const commit = uploadText(first(options.commit, env.GITHUB_SHA, env.CI_COMMIT_SHA), 128);
+  const branch = uploadText(first(options.branch, githubBranch, env.CI_COMMIT_BRANCH), 128);
   return { ...(commit ? { commit } : {}), ...(branch ? { branch } : {}) };
 }
 
@@ -357,18 +405,34 @@ export interface SendUploadOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-async function responseReason(response: Response): Promise<string> {
-  // The answer of a service the user chose: read little, print it clean.
+/** At most this much of an answer is read. */
+const MAX_RESPONSE_BYTES = 8192;
+
+async function responseReason(response: Response, token: string): Promise<string> {
+  // The answer of a service the user chose: read little (the rest of the
+  // body is not downloaded), print it clean, and never with the token in
+  // it, should the service echo what it was sent.
   try {
-    const text = (await response.text()).slice(0, 8192);
-    try {
-      const parsed = JSON.parse(text) as unknown;
-      const reason = record(parsed).reason;
-      if (typeof reason === "string") return uploadText(reason, 300);
-    } catch {
-      // not JSON
+    const reader = response.body?.getReader();
+    if (!reader) return "";
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (total < MAX_RESPONSE_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
     }
-    return "";
+    await reader.cancel().catch(() => undefined);
+    const text = Buffer.concat(chunks).subarray(0, MAX_RESPONSE_BYTES).toString("utf8");
+    let reason: unknown;
+    try {
+      reason = record(JSON.parse(text) as unknown).reason;
+    } catch {
+      return "";
+    }
+    if (typeof reason !== "string") return "";
+    return uploadText(reason.split(token).join("[token]"), 300);
   } catch {
     return "";
   }
@@ -377,8 +441,7 @@ async function responseReason(response: Response): Promise<string> {
 /**
  * POST the payload. Never throws: the outcome says what happened. A 4xx
  * answer is final; a network error, a timeout and a 5xx answer are tried
- * again. Redirects are not followed, so the token goes to the host that was
- * named and to no other.
+ * again. A redirect is final too and is not followed.
  */
 export async function sendUpload(payload: UploadPayload, options: SendUploadOptions): Promise<UploadOutcome> {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -400,7 +463,9 @@ export async function sendUpload(payload: UploadPayload, options: SendUploadOpti
           "user-agent": `code-audit/${payload.tool.version}`,
         },
         body,
-        redirect: "error",
+        // A redirect is an answer, not followed: the token goes to the
+        // host that was named and to no other.
+        redirect: "manual",
         signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
       });
     } catch (error) {
@@ -414,7 +479,11 @@ export async function sendUpload(payload: UploadPayload, options: SendUploadOpti
       await response.body?.cancel().catch(() => undefined);
       continue;
     }
-    const reason = await responseReason(response);
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: "rejected", status: response.status, reason: "the service answered with a redirect, which is not followed: give the final URL" };
+    }
+    const reason = await responseReason(response, options.token);
     if (response.status === 202) return { kind: "accepted", status: 202, reason };
     if (response.status >= 200 && response.status < 300) return { kind: "stored", status: response.status };
     if (response.status === 400 && reason === "unsupported_schema") return { kind: "unsupported-schema", status: 400, reason };

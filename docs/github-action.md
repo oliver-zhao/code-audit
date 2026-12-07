@@ -161,6 +161,9 @@ jobs:
   in a pull request from a fork, for example).
 - **The token** is passed to the command as the environment variable
   `CODE_AUDIT_UPLOAD_TOKEN`, never on a command line, and is not printed.
+  Pass it from a secret (`${{ secrets.NAME }}`): GitHub masks in logs only
+  values that come from a secret, a literal written into the workflow file
+  is not masked (and is in the repository for everyone to read).
   Its scope should be: reporting for one monitored item, and nothing else.
   It cannot read data from the service. Store it as a repository or
   environment secret.
@@ -168,6 +171,7 @@ jobs:
   upload or does not know the schema version, the step prints a warning and
   the result of the Action stays that of the scan.
 - The commit and the branch come from `GITHUB_SHA` and `GITHUB_REF_NAME`.
+  A push of a tag is reported without a branch.
 
 ## Permissions
 

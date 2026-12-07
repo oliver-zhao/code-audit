@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createFinding, type Finding } from "../src/finding.js";
+import { SHALLOW_HISTORY_DETAIL } from "../src/external/gitleaksHistory.js";
 import { maskSecret } from "../src/redact.js";
 import { effectiveFindings, effectiveHotspots, loadRun } from "../src/runstore.js";
 import { scanProject } from "../src/scan.js";
@@ -16,6 +17,8 @@ import {
   parseUploadUrl,
   sendUpload,
   uploadContext,
+  uploadPath,
+  uploadRuleId,
   uploadText,
   uploadTitle,
   uploadToken,
@@ -312,9 +315,8 @@ describe("the payload (schemaVersion 1)", () => {
         scope: { since: "abc" },
         baselineUsed: true,
         baseline: { new: 1, existing: 1, fixed: 3 },
-        args: { untrusted: true, offline: false },
+        args: { untrusted: true, offline: false, history: true },
         sca: { degraded: true, unresolvedManifests: [], unchecked: [{ file: "pom.xml", count: 1, kind: "maven-unresolved" }] },
-        warnings: ["--history: the repository is a shallow clone: history before the shallow boundary was not scanned"],
       }),
       coverage: {
         engines: [
@@ -324,6 +326,7 @@ describe("the payload (schemaVersion 1)", () => {
           { name: "gitleaks", enabled: false, status: "missing" },
           { name: "trufflehog", enabled: true, status: "partial" },
           { name: "osv-scanner", enabled: true, status: "something-new" },
+          { name: "gitleaks-history", enabled: true, status: "partial", detail: `120 commits; ${SHALLOW_HISTORY_DETAIL}` },
         ],
       },
     });
@@ -344,8 +347,15 @@ describe("the payload (schemaVersion 1)", () => {
       { name: "gitleaks", status: "disabled" },
       { name: "trufflehog", status: "ok" },
       { name: "osv-scanner", status: "disabled" },
+      { name: "gitleaks-history", status: "ok" },
     ]);
     expect(payload.run.incomplete).toEqual(["osv_offline", "engine_failed", "engine_timeout", "deps_unresolved", "shallow_history"]);
+    // The words in a warning (a path of the audited tree can hold them) or
+    // in a run without --history say nothing.
+    const forged = buildUploadPayload(
+      source([record(1)], { args: {}, warnings: ["the repository is a shallow clone/package.json: no matching lockfile found"] }),
+    ).payload;
+    expect(forged.run.incomplete).toEqual([]);
   });
 
   it("sends the package fields of a dependency finding and nothing else of it", () => {
@@ -372,6 +382,15 @@ describe("the payload (schemaVersion 1)", () => {
       dependencyScope: "dev",
     });
     expect(buildUploadPayload(source([record(2)])).payload.findings[0]).not.toHaveProperty("package");
+    // --fail-on-license: license findings decide the exit code but are not
+    // in the list; they are counted apart so that the numbers add up.
+    const license = record(3, { category: "license", ruleId: "license-denied", provenance: { engine: "license" } });
+    const withLicense = buildUploadPayload(source([record(4), license], { failOnLicense: true })).payload;
+    expect(withLicense.findings.length).toBe(1);
+    expect(withLicense.counts.countingTowardExit).toBe(1);
+    expect(withLicense.counts.licensePolicy).toEqual({ countingTowardExit: 1 });
+    expect(withLicense.run.exitCode).toBe(1);
+    expect(buildUploadPayload(source([record(4), license])).payload.counts).not.toHaveProperty("licensePolicy");
   });
 
   it("limits and cleans every string, and withholds a title that is not a rule's text", () => {
@@ -389,10 +408,30 @@ describe("the payload (schemaVersion 1)", () => {
     // A built-in secret finding: the detector's title whatever the record says.
     const tampered = record(4, { category: "secrets", ruleId: "secret-aws-access-key", title: "AKIAIOSFODNN7EXAMPLE", provenance: { engine: "builtin-secrets" } });
     expect(uploadTitle(tampered)).toBe("Hardcoded AWS access key");
-    // Any title that holds something the redaction would mask is withheld.
-    const leaky = record(5, { title: 'calls login(password = "Xk29fjq0LmZq")', provenance: { engine: "agent" } });
-    expect(uploadTitle(leaky)).toBe("Finding (title withheld: it is not a rule's fixed text)");
-    expect(uploadTitle(record(6, { title: "" }))).toBe("Finding (title withheld: it is not a rule's fixed text)");
+    // What a reviewer or another tool wrote is never sent, in any category:
+    // neither the title (stored masked, or quoting code) nor the rule id
+    // made from it.
+    const withheld = "Finding (title withheld: it is not a rule's fixed text)";
+    for (const title of ['password = "Su******************x9" is live in prod', 'os.system("ls %s" % user) reachable', "admin login is Winter2024admin"]) {
+      const agent = record(5, { title, ruleId: "agent-password-sup3rs3cretpassw0rd-x9-is-live", provenance: { engine: "agent" } });
+      const sent = buildUploadPayload(source([agent])).payload.findings[0] as UploadPayload["findings"][number];
+      expect([sent.title, sent.ruleId]).toEqual(["Finding added by a reviewer", "agent-finding"]);
+    }
+    const other = record(6, { title: "othertool: akiaz7qw3rt9xyplmn4k", ruleId: "import:othertool:akiaz7qw3rt9xyplmn4k", provenance: { engine: "import:othertool" } });
+    const sentOther = buildUploadPayload(source([other])).payload.findings[0] as UploadPayload["findings"][number];
+    expect([sentOther.title, sentOther.ruleId]).toEqual(["Finding imported from another tool", "import:othertool"]);
+    expect(uploadRuleId(record(7, { ruleId: "x", provenance: { engine: "import:Bad Tool/../x" } }))).toBe("import");
+    // A rule's title that holds a value, raw or masked, is not a rule's title.
+    expect(uploadTitle(record(8, { title: 'calls login(password = "Xk29fjq0LmZq")' }))).toBe(withheld);
+    expect(uploadTitle(record(9, { title: "key ab************yz found" }))).toBe(withheld);
+    expect(uploadTitle(record(10, { title: "" }))).toBe(withheld);
+    expect(uploadRuleId(record(11, { ruleId: "AKIAIOSFODNN7EXAMPLE" }))).toBe("rule");
+    // A cut never leaves half a character, and a path keeps its blanks.
+    expect(uploadText(`${"a".repeat(499)}😀.py`, 500)).toBe("a".repeat(499));
+    expect(uploadText("x\ud83d", 10)).toBe("x");
+    expect(uploadText("x\ud83dy\udc00z", 10)).toBe("x\ufffdy\ufffdz");
+    expect(uploadText("a\u061cb\u00adc", 10)).toBe("a b c");
+    expect(uploadPath("dir/a  b\t.py ", 500)).toBe("dir/a  b .py ");
   });
 
   it("cuts the list further when the body would pass 512 kB", () => {
@@ -435,6 +474,10 @@ describe("where it goes and with which token", () => {
     expect(uploadContext({}, { CI_COMMIT_SHA: "c", CI_COMMIT_BRANCH: "cb" })).toEqual({ commit: "c", branch: "cb" });
     expect(uploadContext({}, {})).toEqual({});
     expect(uploadContext({ commit: "x\u0000y" }, {})).toEqual({ commit: "x y" });
+    // An empty variable does not hide the next one; a tag is not a branch.
+    expect(uploadContext({}, { GITHUB_SHA: "", GITHUB_REF_NAME: " ", CI_COMMIT_SHA: "c", CI_COMMIT_BRANCH: "cb" })).toEqual({ commit: "c", branch: "cb" });
+    expect(uploadContext({}, { GITHUB_SHA: "g", GITHUB_REF_NAME: "v1.2.3", GITHUB_REF_TYPE: "tag" })).toEqual({ commit: "g" });
+    expect(uploadContext({}, { GITHUB_SHA: "g", GITHUB_REF_NAME: "main", GITHUB_REF_TYPE: "branch" })).toEqual({ commit: "g", branch: "main" });
   });
 });
 
@@ -490,9 +533,38 @@ describe("the request", () => {
     redirecting.closeAllConnections();
     await new Promise<void>((resolve) => redirecting.close(() => resolve()));
     await other.close();
-    // The token went to the host that was named and to no other.
-    expect(redirected.kind).toBe("failed");
+    // A redirect is an answer: not followed (the token went to the host
+    // that was named and to no other) and not tried again.
+    expect(redirected).toEqual({ kind: "rejected", status: 307, reason: "the service answered with a redirect, which is not followed: give the final URL" });
     expect(other.received).toEqual([]);
+
+    // A service that echoes what it was sent does not get the token printed.
+    const echo = await service(() => ({ status: 401, body: { reason: `invalid token ${TOKEN} (Bearer ${TOKEN})` } }));
+    const echoed = await sendUpload(payload(), { url: new URL(echo.url), token: TOKEN, ...noSleep });
+    await echo.close();
+    expect(echoed).toEqual({ kind: "rejected", status: 401, reason: "invalid token [token] (Bearer [token])" });
+
+    // A huge answer is not read to its end.
+    const flood = http.createServer((_request, response) => {
+      response.statusCode = 400;
+      response.setHeader("content-type", "application/json");
+      const chunk = Buffer.alloc(1024 * 1024, 0x20);
+      let sent = 0;
+      const pump = (): void => {
+        while (sent < 200 && response.write(chunk)) sent += 1;
+        if (sent < 200) response.once("drain", pump);
+        else response.end();
+      };
+      response.on("error", () => undefined);
+      pump();
+    });
+    await new Promise<void>((resolve) => flood.listen(0, "127.0.0.1", resolve));
+    const before = process.memoryUsage().rss;
+    const flooded = await sendUpload(payload(), { url: new URL(`http://127.0.0.1:${(flood.address() as AddressInfo).port}/x`), token: TOKEN, ...noSleep });
+    flood.closeAllConnections();
+    await new Promise<void>((resolve) => flood.close(() => resolve()));
+    expect(flooded).toEqual({ kind: "rejected", status: 400, reason: "" });
+    expect(process.memoryUsage().rss - before).toBeLessThan(120 * 1024 * 1024);
   });
 });
 
@@ -626,6 +698,28 @@ describe("the report step of the GitHub Action", () => {
     expect(script.trimEnd().endsWith("exit 0")).toBe(true);
   });
 
+  it("works on the directory the Action's own scan writes", async () => {
+    // The Action's flags. `latest` holds the reports only, so the step is
+    // given the run directory that the Scan step finds.
+    const root = smallProject("action-flags");
+    const out = path.join(temp, "out-action-flags");
+    const scanned = await cli(["scan", root, "--untrusted", "--ci", "--latest-link", "--out", out, "--format", "md,json,sarif,html", "--offline", "--engines", "builtin"]);
+    expect(scanned.status).toBe(1);
+    expect(fs.existsSync(path.join(out, "latest", "run.json"))).toBe(false);
+    const action = fs.readFileSync(path.join(REPO_ROOT, "action.yml"), "utf8");
+    expect(action).toContain('run_dir="$(find "$OUT" -mindepth 2 -maxdepth 2 -name run.json -print 2>/dev/null | sort | tail -n 1)"');
+    expect(action).toContain("REPORT_DIR: ${{ steps.scan.outputs.run-dir }}");
+    const runDirs = fs.readdirSync(out).filter((name) => name !== "latest" && fs.existsSync(path.join(out, name, "run.json")));
+    expect(runDirs.length).toBe(1);
+    const monitor = await service(() => ({ status: 200 }));
+    const sent = await step({ EVENT_NAME: "push", REPORT_TO: monitor.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN, REPORT_DIR: path.join(out, runDirs[0] as string) });
+    const notRun = await step({ EVENT_NAME: "push", REPORT_TO: monitor.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN, REPORT_DIR: path.join(out, "latest") });
+    await monitor.close();
+    expect([sent.status, monitor.received.length]).toEqual([0, 1]);
+    expect((JSON.parse((monitor.received[0] as Received).body) as UploadPayload).run.untrusted).toBe(true);
+    expect(notRun.stdout).toMatch(/the scan did not complete, so there is nothing to report/);
+  });
+
   it("reports on push, schedule and workflow_dispatch", async () => {
     for (const event of ["push", "schedule", "workflow_dispatch"]) {
       const monitor = await service(() => ({ status: 200 }));
@@ -641,10 +735,15 @@ describe("the report step of the GitHub Action", () => {
 
   it("does not report a pull request, and says why", async () => {
     const monitor = await service(() => ({ status: 200 }));
-    for (const event of ["pull_request", "pull_request_target", "merge_group", ""]) {
+    for (const event of ["pull_request", "pull_request_target"]) {
       const result = await step({ EVENT_NAME: event, REPORT_TO: monitor.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
       expect([event, result.status]).toEqual([event, 0]);
       expect(result.stdout).toMatch(/^::notice::code-audit - the result of a \S+ event is not reported to the monitoring service: a pull request is scanned in diff mode/);
+    }
+    for (const event of ["merge_group", "release", "workflow_run", ""]) {
+      const result = await step({ EVENT_NAME: event, REPORT_TO: monitor.url, CODE_AUDIT_UPLOAD_TOKEN: TOKEN });
+      expect([event, result.status]).toEqual([event, 0]);
+      expect(result.stdout).toMatch(/^::notice::code-audit - the result of a \S+ event is not reported to the monitoring service\. Reports are sent on push, schedule and workflow_dispatch/);
     }
     await monitor.close();
     expect(monitor.received).toEqual([]);

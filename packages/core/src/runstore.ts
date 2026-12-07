@@ -3208,7 +3208,9 @@ function addFindingLocked(
         "DUPLICATE_FINDING",
       );
     }
-    const ruleId = input.ruleId ?? `agent-${slugify(input.title)}`;
+    // From the title as it is stored (masked), so a value written into a
+    // title does not come back, lowercased, as the rule id.
+    const ruleId = input.ruleId ?? `agent-${slugify(redactLine(input.title))}`;
     if (isReservedRuleId(ruleId)) {
       throw new RunStoreError(
         `ruleId ${printable(ruleId, 80)} is reserved for code-audit's own dependency, license and import records; choose another`,

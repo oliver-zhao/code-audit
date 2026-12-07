@@ -62,9 +62,15 @@ function mergePair(first: Finding, second: Finding): Finding {
   // applied again to the result.
   // An imported SARIF result carries no placeholder judgement of its own: it
   // does not undo the one a code-audit engine made.
+  // An imported result goes along with the placeholder judgement of a
+  // code-audit engine only when it claims no more than that engine did. One
+  // with a higher severity (CodeQL: a hard-coded credential, critical) is
+  // about something the placeholder on the same line does not explain.
+  const goesAlong = (imported: Finding, other: Finding): boolean =>
+    importedOnly(imported) && SEVERITY_ORDER[imported.severity] <= SEVERITY_ORDER[other.severity];
   const bothPlaceholder =
-    (isPlaceholderAdjusted(first) || importedOnly(first)) &&
-    (isPlaceholderAdjusted(second) || importedOnly(second)) &&
+    (isPlaceholderAdjusted(first) || goesAlong(first, second)) &&
+    (isPlaceholderAdjusted(second) || goesAlong(second, first)) &&
     (isPlaceholderAdjusted(first) || isPlaceholderAdjusted(second));
   // `unlikely-value` (prose, made-up data) is a judgement of the value like
   // the placeholder one: it survives when both engines made one of the two.

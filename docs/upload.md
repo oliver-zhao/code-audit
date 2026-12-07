@@ -14,9 +14,9 @@ code-audit upload <run> --dry-run             # print what would be sent; nothin
 | Argument | Meaning |
 |---|---|
 | `<run-id\|run-dir>` | The run, as for `report` and `baseline`. Verdicts recorded for the run are applied first, as in the reports. |
-| `--to <url>` | Where to POST. `https` only; `http` is accepted for `localhost` and `127.0.0.1` (tests). No credentials in the URL. Redirects are not followed. |
-| `--commit <sha>`, `--branch <name>` | Recorded in the payload. Without them: `GITHUB_SHA` / `GITHUB_REF_NAME`, else `CI_COMMIT_SHA` / `CI_COMMIT_BRANCH`, else the fields are left out. git is not run for this. |
-| `--dry-run` | Print the JSON body to standard output. No network, no token needed. |
+| `--to <url>` | Where to POST. `https` only; `http` is accepted for `localhost` and `127.0.0.1` (tests). No `user:password@` in the URL. A query string is sent as it is and never printed; do not put the token there. A redirect is not followed: it counts as a refusal. |
+| `--commit <sha>`, `--branch <name>` | Recorded in the payload. Without them: `GITHUB_SHA` / `GITHUB_REF_NAME` (the branch only when `GITHUB_REF_TYPE` is `branch` or unset: a tag is not a branch), else `CI_COMMIT_SHA` / `CI_COMMIT_BRANCH`, else the fields are left out. An empty variable counts as unset. git is not run for this. |
+| `--dry-run` | Print the JSON body to standard output (indented; the request sends the same value without the indentation). No network, no token needed. |
 | `--root <dir>` | The project the run id belongs to, as for the other run commands. |
 
 **The token** is read from the environment variable `CODE_AUDIT_UPLOAD_TOKEN`
@@ -34,14 +34,17 @@ attempt. A network error, a timeout and a 5xx answer are tried again twice
 | 2xx except 202 | Stored. | `upload: run <id>: N finding(s) sent to <url>` | 0 |
 | 202 | Received and not stored (for example a branch the service does not watch). | `... received by <url> but not stored: <reason>` | 0 |
 | 400 with `"reason": "unsupported_schema"` | The service does not know this `schemaVersion`. | A warning that says to update code-audit or the service. | 0 |
-| another 4xx | Refused. | A warning with the status and the service's `reason`. | 0 |
+| another 4xx (408 and 429 too), a 3xx redirect | Refused; not tried again. | A warning with the status and the service's `reason`. | 0 |
 | 5xx, timeout, network error after three attempts | Not reachable. | A warning. | 0 |
 | bad arguments, a run that does not exist, no token (without `--dry-run`) | Nothing was attempted. | An error. | 2 |
 
 A monitoring service that is down must not fail a build, so every outcome
 of the request itself is exit code 0. The `reason` of an answer is read from
-a JSON body (`{"reason": "..."}`), cut to 300 characters and printed without
-control characters.
+a JSON body (`{"reason": "..."}`; at most the first 8 kB of the answer are
+read), cut to 300 characters and printed without control characters; should
+the service echo the token, it is replaced by `[token]`. A run whose
+`coverage.json` is missing or not valid is uploaded with a warning and an
+empty `engines` list.
 
 ## The payload (`schemaVersion` 1)
 
@@ -98,24 +101,40 @@ control characters.
 | `run.exitCode` | 0 or 1, the exit code the run's findings give with its thresholds (with verdicts applied). |
 | `run.engines[].status` | `ok` (ran; also an engine that ran with a limitation), `failed`, `timeout`, `disabled` (not selected, not installed or skipped). |
 | `run.incomplete` | A closed list: `osv_offline` (`--offline`, or an OSV.dev query failed), `engine_failed`, `engine_timeout` (an external engine), `deps_unresolved` (a dependency file was not resolved, or entries had no version to check), `shallow_history` (`--history` on a shallow clone). |
-| `counts` | The numbers of the report cover, from the same computation as `run.summary` in `findings.json`: `bySeverity` and `byCategory` are the findings at or above `minConfidence`; `countingTowardExit` those that decide the exit code; `baseline` is present only when a baseline was used; `suppressed` counts ignored findings; `hotspots` and `lowConfidence` are counts only. License-policy findings are not part of these numbers. |
+| `counts` | The numbers of the report cover, from the same computation as `run.summary` in `findings.json`: `bySeverity` and `byCategory` are the findings at or above `minConfidence`; `countingTowardExit` those of the list that decide the exit code; `baseline` is present only when a baseline was used (the numbers of the baseline comparison of the scan: all records, also those below the confidence threshold; in diff mode `fixed` includes findings that are merely out of scope); `suppressed` counts ignored findings; `hotspots` and `lowConfidence` are counts only. |
+| `counts.licensePolicy` | Optional, not in the first draft of this schema: `{ "countingTowardExit": n }`, present only when license-policy findings count toward the exit code (`--fail-on-license`). License findings are never in `findings` and never in the other counts, so with this field `run.exitCode` can be 1 while `countingTowardExit` is 0. |
 | `truncated` | `true` when the list below is shorter than the headline number. The counts are always whole. |
 | `findings[]` | Active findings (not suppressed, not marked false positive) at or above `minConfidence`, most severe first and then by fingerprint, at most 1000. |
 | `findings[].category` | `code`, `secrets`, `config`, `dependencies`. |
 | `findings[].baselineState` | `new` or `existing`; present only when a baseline was used. |
-| `findings[].title` | The rule's title. For a secret finding of the built-in detectors: the detector's fixed title. A title that a reviewer or an imported SARIF file wrote for a secret finding, and any title in which the redaction helper finds something to mask, is replaced by a fixed text. |
+| `findings[].ruleId` | The rule id. For a finding a reviewer added: always `agent-finding`; for a result imported from another tool's SARIF file: `import:<tool>`. Their own ids are made from free text (a title, the other tool's rule id) and are not sent. |
+| `findings[].title` | The rule's title. For a secret finding of the built-in detectors: the detector's fixed title. For a finding a reviewer added or another tool's SARIF file brought: a fixed text (`Finding added by a reviewer`, `Finding imported from another tool`, `Credential detected`), never what was written. Any other title in which the redaction helper finds something to mask, or that holds a masked value, is replaced by a fixed text. |
 | `package`, `ecosystem`, `installedVersion`, `fixedVersion`, `advisoryId`, `dependencyScope` | Dependency findings only; `dependencyScope` is `runtime`, `dev`, `optional` or `unknown`. |
 
 **Never in the payload:** `evidence`, `message`, `remediation`, `references`,
 verdict rationales, hotspots (only their number), warnings, absolute paths,
 and a secret value in any form, masked ones included.
 
-**Limits:** `title` 300 characters, `file` 500, every other string 128;
-control characters and characters that reorder text are removed. The body
+**What `fingerprint` gives away.** The fingerprint is the SHA-256 of the
+rule id, the file path and the matched line as the reports show it (a
+secret in it masked: its first two and last two characters and its length
+for a long value, nothing but the length for a short one). It is not
+salted. Whoever holds the payload can therefore test a guess of that line:
+for a code finding, confirm a line of source they already suspect; for a
+secret finding, recover the masked form by trying line shapes, which is as
+much as `report.md` shows and never the secret itself. The fingerprint is
+sent as it is because the service needs the same value that baselines and
+ignore files use. Treat the payload as you treat the report: send it only
+to a service you would show the report to.
+
+**Limits:** `title` 300 characters, `file` 500, every other string 128 (a
+cut never splits a character); control characters and characters that
+reorder or hide text are replaced by a blank. In `file` nothing else is
+changed; in the other strings runs of blanks are closed up. The body
 is at most 512 kB: beyond 1000 findings or that size, findings are dropped
 from the end of the list (the least severe) and `truncated` is `true`.
 
-`--dry-run` prints exactly the body that would be sent. Use it to see what
+`--dry-run` prints the body that would be sent. Use it to see what
 leaves the machine before you configure a destination.
 
 ## In the GitHub Action

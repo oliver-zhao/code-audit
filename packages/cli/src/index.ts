@@ -1288,17 +1288,19 @@ async function runUploadCommand(args: string[]): Promise<number> {
       dryRun = true;
     } else if (arg === "--token" || arg.startsWith("--token=")) {
       // On a command line it would be in the process list and in CI logs.
-      throw new CliError("upload does not take the token as an argument: set CODE_AUDIT_UPLOAD_TOKEN");
+      throw new Error("upload does not take the token as an argument: set CODE_AUDIT_UPLOAD_TOKEN");
     } else if (arg.startsWith("-")) {
-      throw new CliError(`upload unknown argument: ${arg}`);
+      throw new Error(`upload unknown argument: ${arg.slice(0, 40)}`);
     } else if (!ref) {
       ref = arg;
     } else {
-      throw new CliError(`upload unexpected positional argument: ${arg}`);
+      throw new Error("upload unexpected positional argument (one run id or run directory)");
     }
   }
-  if (!ref) throw new CliError("upload requires a run id or run directory");
-  if (to === undefined && !dryRun) throw new CliError("upload requires --to <url> (or --dry-run)");
+  // Plain errors (exit code 2, one line): the usage text of every command
+  // would bury the message in a CI log.
+  if (!ref) throw new Error("upload requires a run id or run directory");
+  if (to === undefined && !dryRun) throw new Error("upload requires --to <url> (or --dry-run)");
 
   const core = await import("@s2stech/code-audit-core");
   let url: URL | undefined;
@@ -1307,11 +1309,16 @@ async function runUploadCommand(args: string[]): Promise<number> {
     if (to !== undefined) url = core.parseUploadUrl(to);
     if (!dryRun) token = core.uploadToken(process.env);
   } catch (error) {
-    if (error instanceof core.UploadUsageError) throw new CliError(`upload: ${error.message}`);
+    if (error instanceof core.UploadUsageError) throw new Error(`upload: ${error.message}`);
     throw error;
   }
   const loaded = core.loadRun(ref, root !== undefined ? { root } : {});
   for (const notice of loaded.notices) process.stderr.write(`warning: ${notice}\n`);
+  if (!Array.isArray(loaded.coverage.engines)) {
+    process.stderr.write(
+      "warning: upload: coverage.json of this run is missing or not valid: the engines and their failures are not in the report\n",
+    );
+  }
   const { payload } = core.buildUploadPayload(
     {
       runId: loaded.runId,

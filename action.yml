@@ -75,7 +75,7 @@ inputs:
     required: false
     default: ""
   report-token:
-    description: Token for report-to; pass a secret. It reaches the command through the environment only.
+    description: "Token for report-to. Pass it from a secret (report-token: ${{ secrets.NAME }}): GitHub masks only values that come from a secret, a literal in the workflow file is not masked. It reaches the command through the environment only."
     required: false
     default: ""
   version:
@@ -193,6 +193,10 @@ runs:
         fi
         if [ "$code" -lt 2 ] && [ -f "$OUT/latest/findings.json" ]; then
           echo "report-dir=$OUT/latest" >> "$GITHUB_OUTPUT"
+          # The run directory itself (run.json, coverage.json, verdicts):
+          # `latest` holds the reports only. $OUT is this job's own.
+          run_dir="$(find "$OUT" -mindepth 2 -maxdepth 2 -name run.json -print 2>/dev/null | sort | tail -n 1)"
+          if [ -n "$run_dir" ]; then echo "run-dir=$(dirname "$run_dir")" >> "$GITHUB_OUTPUT"; fi
         fi
         if [ "$code" -ge 2 ]; then
           echo "::error::code-audit could not complete the scan (exit code $code)"
@@ -269,7 +273,7 @@ runs:
       shell: bash
       env:
         SRC: ${{ steps.prep.outputs.src }}
-        REPORT_DIR: ${{ steps.scan.outputs.report-dir }}
+        REPORT_DIR: ${{ steps.scan.outputs.run-dir }}
         REPORT_TO: ${{ inputs.report-to }}
         CODE_AUDIT_UPLOAD_TOKEN: ${{ inputs.report-token }}
         EVENT_NAME: ${{ github.event_name }}

@@ -28,7 +28,11 @@ written by 0.7.1 still matches the same findings.
   finding. At most 1000 findings and 512 kB, most severe first.
   - Never sent: evidence, messages, remediation, references, hotspots
     (their number only), and secret values in any form. A secret finding
-    carries the detector's fixed title.
+    carries the detector's fixed title; a finding that a reviewer added or
+    another tool's SARIF file brought carries a fixed title and a fixed
+    rule id (`agent-finding`, `import:<tool>`), because both are free text.
+    The fingerprint is sent as it is, and docs/upload.md says what an
+    unsalted hash of the matched line gives away.
   - The token is read from `CODE_AUDIT_UPLOAD_TOKEN` only and printed
     nowhere. `https` only (`http` for localhost), no redirects, 30 s per
     attempt, two retries for network errors and 5xx.
@@ -46,6 +50,15 @@ written by 0.7.1 still matches the same findings.
   (diff mode does not describe the repository). The token reaches the
   command through the environment. A failed report never changes the
   result of the Action.
+- **The rule id of a finding added with `add-finding` is made from the
+  masked title.** A value written into the title used to come back,
+  lowercased, in the generated rule id (`agent-<slug>`), in `findings.json`
+  and the reports.
+- **An imported SARIF result is no longer lowered by a placeholder on its
+  line when it claims more.** A built-in `name = "value"` hit with a
+  placeholder value used to pull an imported result on the same line (for
+  example CodeQL's hard-coded credential, critical) down to low with it.
+  The imported result now goes along only when its severity is not higher.
 - **MCP: a long list of warnings no longer costs the triage lists.**
   `audit_status` and `audit_report` (format `summary`) shrink their answer
   to the response cap. They used to turn the triage lists (open proof

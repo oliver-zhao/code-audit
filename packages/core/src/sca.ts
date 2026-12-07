@@ -3271,6 +3271,7 @@ export async function fetchMavenPoms(options: {
   const getText = options.http.getText?.bind(options.http);
   let fetched = 0;
   let failures = 0;
+  const gaveUp = new Set<string>();
   for (let round = 0; round < MAVEN_POM_LIMITS.maxRounds; round += 1) {
     const needed = new Set<string>();
     for (const rel of poms) {
@@ -3282,7 +3283,7 @@ export async function fetchMavenPoms(options: {
         // The collector reports a pom that cannot be parsed.
       }
     }
-    const wanted = [...needed].filter((key) => !store.has(key)).sort();
+    const wanted = [...needed].filter((key) => !store.has(key) && !gaveUp.has(key)).sort();
     if (wanted.length === 0) break;
     if (!getText) {
       warnings.push(
@@ -3310,10 +3311,15 @@ export async function fetchMavenPoms(options: {
         store.set(key, parsePomModel(text));
         fetched += 1;
       } catch (error) {
-        store.set(key, null);
         failures += 1;
-        // Not on Maven Central (a company parent, a snapshot): expected.
-        if (!(error instanceof HttpError && error.status === 404)) {
+        // Not on Maven Central (a company parent, a snapshot): expected,
+        // and an answer: that POM manages nothing here.
+        if (error instanceof HttpError && error.status === 404) {
+          store.set(key, null);
+        } else {
+          // No answer (a timeout, a 5xx): it stays unknown, so nothing
+          // that comes after it in an import list is taken in its place.
+          gaveUp.add(key);
           warnings.push(`Maven: ${key} could not be fetched from Maven Central (${truncate(error instanceof Error ? error.message : String(error), 120)})`);
         }
       }

@@ -111,7 +111,12 @@ export function commentRanges(lines: readonly string[], language: string): Comme
         const close = line.indexOf("*/", index + 2);
         if (close < 0) {
           add(lineNumber, index, line.length);
-          block = true;
+          // Carried to the next lines only when the comment opens the
+          // line. `/*` after code that does not close on its line is as
+          // often a division after a regular expression, a glob in JSX
+          // text or a piece of a raw string as it is a comment, and a
+          // wrong guess would call the rest of the file a comment.
+          block = line.slice(0, index).trim() === "";
           break;
         }
         add(lineNumber, index, close + 2);

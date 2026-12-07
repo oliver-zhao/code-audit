@@ -149,9 +149,22 @@ describe("value, name and comment judgements of the detector", () => {
       " */ String p6 = \"/* p7\"; char c = '\"'; String p8; /* p9",
       "p10 */ String p11;",
     ].join("\n");
+    // p9 opens a comment after code and does not close on its line: the
+    // rest of that line is a comment, the next line (p10) is not taken to
+    // be one. Only a comment that opens its line runs on (p5).
     expect(["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11"].map((name) => at("java", java, name))).toEqual([
-      false, true, true, false, true, false, false, false, true, true, false,
+      false, true, true, false, true, false, false, false, true, false, false,
     ]);
+    // What looks like `/*` after code and is none: the following lines stay code.
+    for (const [language, first] of [
+      ["javascript", "const n = /a/*2;"],
+      ["javascript", "const a = `${'`'} /* `;"],
+      ["typescript", "<p>globs like src/* work</p>"],
+      ["rust", 'let s = r#"a " /* b"#;'],
+      ["csharp", 'var s = """a " /* b""";'],
+    ] as const) {
+      expect([first, at(language, `${first}\nconst v1 = 1;`, "v1")]).toEqual([first, false]);
+    }
     const js = ["const t = `a // q1", "q2 /* q3 ` + 'it\\'s // q4' + \"x\"; // q5", "const r = 1; /* q6 */ const q7 = 2;"].join("\n");
     expect(["q1", "q2", "q3", "q4", "q5", "q6", "q7"].map((name) => at("javascript", js, name))).toEqual([
       false, false, false, false, true, true, false,
@@ -290,6 +303,18 @@ describe("a merge with another engine's result", () => {
     const ours = finding("builtin-secrets", "secret-generic-assignment", ["unlikely-value"]);
     const both = mergeFindingPair(ours, finding("gitleaks", "gitleaks-generic-api-key", ["unlikely-value"]));
     expect([both.confidence, both.adjustments]).toEqual(["low", ["unlikely-value"]]);
+    // An imported result goes along with a placeholder judgement only when
+    // it claims no more than the built-in detector did.
+    const placeholder = finding("builtin-secrets", "secret-generic-assignment", ["placeholder-value"]);
+    const importedSame = finding("import:semgrep", "import:semgrep:generic-secret");
+    const importedCritical = { ...finding("import:codeql", "import:codeql:js-hardcoded-credentials"), severity: "critical" as const };
+    for (const [a, b] of [[placeholder, importedSame], [importedSame, placeholder]] as const) {
+      expect(mergeFindingPair(a, b).adjustments).toEqual(["placeholder-value"]);
+    }
+    for (const [a, b] of [[placeholder, importedCritical], [importedCritical, placeholder]] as const) {
+      const merged = mergeFindingPair(a, b);
+      expect([merged.severity, merged.confidence, merged.adjustments]).toEqual(["critical", "high", undefined]);
+    }
     const mixed = mergeFindingPair(ours, finding("gitleaks", "gitleaks-generic-api-key", ["placeholder-value"]));
     expect([mixed.confidence, mixed.adjustments]).toEqual(["low", ["unlikely-value"]]);
     const one = mergeFindingPair(ours, finding("gitleaks", "gitleaks-generic-api-key"));
