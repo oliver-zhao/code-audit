@@ -34,7 +34,7 @@ code-audit scan .                     # 结束时打印报告位置：.audit/<ru
 |---|---|---:|---|
 | **Python** | `.py`、`.pyw` | 102 | `requirements*.txt`（含 `-r` 引用）、`poetry.lock`、`uv.lock`、`pdm.lock`、`Pipfile.lock`、`pylock.toml` |
 | **JavaScript / TypeScript** | `.js`、`.jsx`、`.mjs`、`.cjs`、`.ts`、`.tsx`、`.mts`、`.cts` | 67 | `package-lock.json`、`pnpm-lock.yaml` |
-| **Java** | `.java`；Spring Boot 的 `application*.yml` / `bootstrap*.yml` | 78 | `pom.xml`（仅直接依赖且版本号为字面值） |
+| **Java** | `.java`；Spring Boot 的 `application*.yml` / `bootstrap*.yml` | 78 | `pom.xml`（仅直接依赖；版本也可来自 parent POM 和 BOM） |
 | **Go** | `.go` | 50 | `go.mod` |
 | **C# / .NET** | `.cs`、Razor `.cshtml` / `.razor`、`web.config` 等 `*.config`、`appsettings*.json` | 57 | `packages.lock.json`、`*.csproj` / `*.fsproj` / `*.vbproj`（`PackageReference`）、`Directory.Build.props` / `.targets`、`Directory.Packages.props`、`packages.config` |
 | **Rust** | `.rs` | 38 | `Cargo.lock`（结合 `Cargo.toml` 和 workspace 成员区分直接依赖与开发依赖） |

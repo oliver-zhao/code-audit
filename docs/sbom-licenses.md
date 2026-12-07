@@ -90,11 +90,14 @@ the inventory **incomplete**: a manifest without a lockfile (`package.json`,
 `pyproject.toml`, `Pipfile`, `Cargo.toml`, `composer.json`), a lockfile that
 yielded nothing (a parse failure, an unsupported format such as
 `composer.lock`), and every `pom.xml`: Maven results are partial, since only
-the direct dependencies of each pom.xml are read, with versions that are
-literal or resolve from the same pom's `<properties>` or
-`${project.version}`; parent POMs, BOM imports, `dependencyManagement` and
-transitive dependencies are not resolved, and dependencies without a
-resolvable version are named in a warning. The pom is read in one linear
+the direct dependencies of each pom.xml are read. Their versions are
+literal, resolve from `<properties>` or `${project.version}`, or come from
+`dependencyManagement`: the pom's own, that of a parent `pom.xml` in the
+scanned tree (`relativePath`), and, unless the scan is offline, that of
+parent POMs and imported BOMs fetched from Maven Central (the SBOM uses the
+POMs the dependency check fetched). Transitive dependencies are not
+resolved, and dependencies without a resolvable version are named in a
+warning. The pom is read in one linear
 pass (an unterminated tag or comment ends the document) and `${...}`
 resolution is bounded: at most 1024 characters per value, 64 KiB of
 expansion per pom and 10 levels of nesting; a value over a limit stays

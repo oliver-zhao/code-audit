@@ -18,7 +18,8 @@ import {
   toPosixRelative,
   validateAuditRoot,
 } from "./pathJail.js";
-import { parsePomXml } from "./pom.js";
+import { parsePomModel, parsePomXml } from "./pom.js";
+import { coordinateKey, mavenCentralPomUrl, pomSources, type MavenPomStore } from "./pomResolve.js";
 import { mergeScope, parsePackageLock, parsePnpmLock, parseYarnLock, workspacePatterns } from "./jsLockfiles.js";
 import { parseTomlSubset, type TomlTable, type TomlValue } from "./toml.js";
 import { compileGlob } from "./glob.js";
@@ -91,6 +92,11 @@ export interface HttpClient {
     options?: { timeoutMs?: number },
   ): Promise<unknown>;
   getJson(url: string, options?: { timeoutMs?: number }): Promise<unknown>;
+  /**
+   * GET a text document of at most `maxBytes` (Maven POMs). Optional: a
+   * client without it fetches no POM, and the scan says so.
+   */
+  getText?(url: string, options?: { timeoutMs?: number; maxBytes?: number }): Promise<string>;
 }
 
 export const fetchHttpClient: HttpClient = {
@@ -116,6 +122,37 @@ export const fetchHttpClient: HttpClient = {
       throw new HttpError(response.status, response.statusText);
     }
     return response.json();
+  },
+  async getText(url, options = {}) {
+    const maxBytes = options.maxBytes ?? 2 * 1024 * 1024;
+    const response = await fetch(url, {
+      method: "GET",
+      headers: { accept: "application/xml, text/xml, text/plain" },
+      // The URL is built from coordinates of the audited repository: the
+      // request goes to the one host it names and nowhere else.
+      redirect: "error",
+      signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+    });
+    if (!response.ok) {
+      throw new HttpError(response.status, response.statusText);
+    }
+    const declared = Number(response.headers.get("content-length") ?? "0");
+    if (declared > maxBytes) throw new Error(`response larger than ${maxBytes} bytes`);
+    const reader = response.body?.getReader();
+    if (!reader) return "";
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`response larger than ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks).toString("utf8");
   },
 };
 
@@ -426,9 +463,18 @@ const UNCHECKED_WARNING =
  * form, so the report lifts nothing else into its summary.
  */
 export function uncheckedDependenciesWarning(warning: string): string | undefined {
+  const maven = MAVEN_UNCHECKED_WARNING.exec(warning);
+  if (maven) return maven[1];
   const head = warning.endsWith(UNCHECKED_ADVICE) ? warning.slice(0, -UNCHECKED_ADVICE.length) : warning;
   return UNCHECKED_WARNING.test(head) ? head : undefined;
 }
+
+/**
+ * The warning of pom.ts about dependencies whose version comes from a parent
+ * POM or BOM that was not read: group 1 is the text without the names.
+ */
+const MAVEN_UNCHECKED_WARNING =
+  /^(.+: \d+ Maven dependenc(?:y|ies) without a resolvable version \(parent POM, BOM or dependencyManagement\) (?:is|are) not listed and (?:was|were) not checked for known vulnerabilities): [^\n]*$/s;
 
 export function parseRequirements(
   content: string,
@@ -1733,8 +1779,15 @@ export function parseCargoLock(
 }
 
 export interface ParseLockfileOptions {
-  /** Audit root, used to resolve `-r` includes in requirements files. */
+  /**
+   * Audit root, used to resolve `-r` includes in requirements files and a
+   * Maven parent POM in the audited tree.
+   */
   root?: string;
+  /** Maven: POMs of Maven Central that were fetched for this scan. */
+  mavenPoms?: MavenPomStore;
+  /** Maven: receives the POMs that were wanted and are not in `mavenPoms`. */
+  mavenNeeded?: Set<string>;
   /**
    * Dependencies declared by the sibling manifest (pyproject.toml, Pipfile
    * or Cargo.toml), if present: plain direct names or full manifest
@@ -1954,7 +2007,22 @@ export function parseLockfile(
     case "go.mod":
       return parseGoMod(content, relPath);
     case "pom.xml":
-      return parsePomXml(content, relPath);
+      return parsePomXml(content, relPath, {
+        sources: (model) =>
+          pomSources(model, {
+            file: relPath.split("\\").join("/"),
+            store: options.mavenPoms ?? new Map(),
+            ...(options.mavenNeeded ? { needed: options.mavenNeeded } : {}),
+            ...(options.root !== undefined
+              ? {
+                  readLocal: (rel: string): string | undefined => {
+                    const read = readJailedFile(options.root as string, rel);
+                    return "error" in read ? undefined : read.content;
+                  },
+                }
+              : {}),
+          }),
+      });
     case "packages.lock.json":
       return parsePackagesLock(content, relPath, options.directNames);
     case "Cargo.lock":
@@ -2414,6 +2482,8 @@ export interface ScaOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Injectable dependency-file parser (tests); defaults to `parseLockfile`. */
   parseLockfile?: typeof parseLockfile;
+  /** Maven POMs already fetched (a second pass of one scan); none are fetched then. */
+  mavenPoms?: MavenPomStore;
 }
 
 function isRetryable(error: unknown): boolean {
@@ -2482,6 +2552,8 @@ export interface ScaResult {
    * covers. They are not queried and not in `packages`.
    */
   coveredPackages?: ScaPackage[];
+  /** Maven POMs fetched for this scan; a later pass over the same files reuses them. */
+  mavenPoms?: MavenPomStore;
 }
 
 function truncate(value: string, max = 300): string {
@@ -2850,6 +2922,11 @@ export interface CollectDependenciesOptions {
   parseLockfile?: typeof parseLockfile;
   /** Also parse the `skipLockfiles` and return their packages in `coveredPackages`. */
   parseSkippedLockfiles?: boolean;
+  /**
+   * Maven: POMs of Maven Central fetched for this scan (`fetchMavenPoms`),
+   * from which a pom.xml takes the versions its parent POMs and BOMs manage.
+   */
+  mavenPoms?: MavenPomStore;
 }
 
 export interface CollectedDependencies {
@@ -3005,6 +3082,7 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
         visitedRequirements: covered ? new Set<string>() : visitedRequirements,
         nugetCache,
         nugetLocks,
+        ...(options.mavenPoms ? { mavenPoms: options.mavenPoms } : {}),
       });
     } catch (error) {
       if (covered) continue;
@@ -3026,7 +3104,7 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
       continue;
     }
     if (base === "pom.xml") {
-      markIncomplete(lockfile.relPath, "Maven: direct dependencies of this pom.xml only (no parent POM, BOM import or transitive resolution)");
+      markIncomplete(lockfile.relPath, "Maven: direct dependencies of this pom.xml only (no transitive resolution)");
     } else if (
       parsed.packages.length === 0 &&
       !isNuGetImportedFile(base) &&
@@ -3104,9 +3182,121 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   return { packages: uniquePackages, warnings, unresolvedManifests, incomplete, coveredPackages };
 }
 
+/** Bounds of the Maven Central lookups of one scan. */
+export const MAVEN_POM_LIMITS = {
+  /** POMs fetched in one scan, over all pom.xml files. */
+  maxFetches: 120,
+  /** Rounds of "parse, see what is missing, fetch". */
+  maxRounds: 16,
+  /** Largest POM that is read. */
+  maxBytes: 2 * 1024 * 1024,
+  concurrency: 8,
+} as const;
+
+export interface MavenFetchResult {
+  store: MavenPomStore;
+  fetched: number;
+  warnings: string[];
+}
+
+/**
+ * Fetch the parent POMs and BOMs that the pom.xml files of the inventory
+ * take versions from, from Maven Central. Only `groupId:artifactId:version`
+ * leaves the machine, as the path of a GET request to repo1.maven.org; the
+ * coordinates are checked first (`isPlainCoordinate`), redirects are not
+ * followed, and Maven itself is never run. Never throws: what cannot be
+ * fetched is recorded as missing and the dependencies concerned stay
+ * unresolved, with a warning from the parser.
+ */
+export async function fetchMavenPoms(options: {
+  root: string;
+  inventory: InventoryResult;
+  http: HttpClient;
+  timeoutMs?: number;
+  skipLockfiles?: readonly string[];
+}): Promise<MavenFetchResult> {
+  const store: MavenPomStore = new Map();
+  const warnings: string[] = [];
+  const skip = new Set(options.skipLockfiles ?? []);
+  const poms = [...options.inventory.manifests, ...options.inventory.lockfiles]
+    .map((entry) => entry.relPath)
+    .filter((rel, index, all) => path.posix.basename(rel) === "pom.xml" && all.indexOf(rel) === index && !skip.has(rel));
+  if (poms.length === 0) return { store, fetched: 0, warnings };
+  const getText = options.http.getText?.bind(options.http);
+  let fetched = 0;
+  let failures = 0;
+  for (let round = 0; round < MAVEN_POM_LIMITS.maxRounds; round += 1) {
+    const needed = new Set<string>();
+    for (const rel of poms) {
+      const read = readJailedFile(options.root, rel);
+      if ("error" in read) continue;
+      try {
+        parseLockfile(rel, read.content, { root: options.root, mavenPoms: store, mavenNeeded: needed });
+      } catch {
+        // The collector reports a pom that cannot be parsed.
+      }
+    }
+    const wanted = [...needed].filter((key) => !store.has(key)).sort();
+    if (wanted.length === 0) break;
+    if (!getText) {
+      warnings.push(
+        `Maven: ${wanted.length} parent POM(s) or BOM(s) were not fetched (this HTTP client cannot fetch documents); the versions they manage are unresolved`,
+      );
+      break;
+    }
+    const room = MAVEN_POM_LIMITS.maxFetches - fetched - failures;
+    if (room <= 0) {
+      warnings.push(
+        `Maven: more than ${MAVEN_POM_LIMITS.maxFetches} parent POMs and BOMs would have to be fetched from Maven Central; ${wanted.length} were not, and the versions they manage are unresolved`,
+      );
+      break;
+    }
+    const batch = wanted.slice(0, room);
+    await mapWithConcurrency(batch, MAVEN_POM_LIMITS.concurrency, async (key) => {
+      const [groupId, artifactId, version] = key.split(":") as [string, string, string];
+      const url = mavenCentralPomUrl({ groupId, artifactId, version });
+      if (url === undefined) {
+        store.set(key, null);
+        return;
+      }
+      try {
+        const text = await getText(url, { timeoutMs: options.timeoutMs ?? 10_000, maxBytes: MAVEN_POM_LIMITS.maxBytes });
+        store.set(key, parsePomModel(text));
+        fetched += 1;
+      } catch (error) {
+        store.set(key, null);
+        failures += 1;
+        // Not on Maven Central (a company parent, a snapshot): expected.
+        if (!(error instanceof HttpError && error.status === 404)) {
+          warnings.push(`Maven: ${key} could not be fetched from Maven Central (${truncate(error instanceof Error ? error.message : String(error), 120)})`);
+        }
+      }
+    });
+    if (round === MAVEN_POM_LIMITS.maxRounds - 1) {
+      warnings.push(`Maven: parent and BOM chains were followed for ${MAVEN_POM_LIMITS.maxRounds} rounds and are not finished; some versions are unresolved`);
+    }
+  }
+  return { store, fetched, warnings };
+}
+
 export async function runSca(options: ScaOptions): Promise<ScaResult> {
   const findings: Finding[] = [];
-  const collected = collectDependencies(options);
+  // Maven: the POMs that pom.xml files inherit versions from, before the
+  // dependency files are read for good. Never offline.
+  let maven: MavenFetchResult | undefined;
+  if (!options.offline && options.mavenPoms === undefined) {
+    maven = await fetchMavenPoms({
+      root: options.root,
+      inventory: options.inventory,
+      http: options.http ?? fetchHttpClient,
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      // A pom.xml that OSV-Scanner resolved needs no lookup here.
+      ...(options.skipLockfiles ? { skipLockfiles: options.skipLockfiles } : {}),
+    });
+  }
+  const mavenPoms = options.mavenPoms ?? maven?.store;
+  const collected = collectDependencies({ ...options, ...(mavenPoms ? { mavenPoms } : {}) });
+  if (maven) for (const warning of maven.warnings) collected.warnings.push(warning);
   const warnings = collected.warnings;
   const uniquePackages = collected.packages;
   // OSV is queried once per distinct (ecosystem, name, version).
@@ -3125,6 +3315,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       unresolvedManifests,
       degraded: false,
       ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
+      ...(mavenPoms ? { mavenPoms } : {}),
     };
   }
 
@@ -3141,6 +3332,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       unresolvedManifests,
       degraded: false,
       ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
+      ...(mavenPoms ? { mavenPoms } : {}),
     };
   }
 
@@ -3276,5 +3468,6 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
     unresolvedManifests,
     degraded,
     ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
+      ...(mavenPoms ? { mavenPoms } : {}),
   };
 }

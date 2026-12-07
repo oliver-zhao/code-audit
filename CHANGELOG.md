@@ -16,6 +16,33 @@ findings with `--untrusted`, 117 of them from `secret-generic-assignment` and
 therefore counts and exit codes do change (see each entry); a baseline
 written by 0.7.1 still matches the same findings.
 
+### Added
+
+- **Maven: versions from parent POMs and BOMs.** A `pom.xml` that leaves
+  the version of a dependency to `dependencyManagement` was read for almost
+  nothing: on a Spring Boot project all 14 dependencies were skipped with
+  one warning. The built-in engine now resolves the version of each direct
+  dependency from the pom's own `dependencyManagement`, from a parent
+  `pom.xml` in the scanned tree (`relativePath`, default `../pom.xml`),
+  and from parent POMs and imported BOMs on Maven Central
+  (`spring-boot-starter-parent` → `spring-boot-dependencies` → the BOMs it
+  imports), with property overrides of the child applied as Maven does.
+  - Network: GET requests to `repo1.maven.org`, each carrying only a
+    `groupId:artifactId:version`; coordinates are checked before use, no
+    redirect is followed, at most 120 POMs of at most 2 MiB per scan.
+    Maven is never run. Not with `--offline`; with `--untrusted` as for
+    the OSV.dev lookup. A Spring Boot 3.2 project needs about 40 requests
+    (half a second).
+  - What stays without a version is named in a warning and, new, in the
+    "Dependencies not checked for known vulnerabilities" line of the
+    report summary, with the POMs that could not be read.
+  - Still not done: transitive dependencies (the starters are listed, what
+    they pull in is not; OSV-Scanner resolves those), profiles, version
+    ranges, other repositories.
+  - Fingerprints of existing findings do not change; **new dependency
+    findings appear** for versions that were not known before, so a
+    baseline will show them as new.
+
 ### Fixed
 
 - **`--untrusted` with `--ignore-file`, `--baseline` or `--vex` in a git

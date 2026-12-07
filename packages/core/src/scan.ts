@@ -1901,7 +1901,12 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     ) {
       // Parsed again without the files osv-scanner covered: the SBOM and
       // the policy see every dependency file.
-      const collected = collectDependencies({ root: validated.root, inventory: inv });
+      const collected = collectDependencies({
+        root: validated.root,
+        inventory: inv,
+        // Maven: the parent POMs and BOMs the dependency check fetched.
+        ...(scaResult.mavenPoms ? { mavenPoms: scaResult.mavenPoms } : {}),
+      });
       const packages = collected.packages;
       const known = new Set(warnings);
       for (const warning of collected.warnings) if (!known.has(warning)) warnings.push(warning);

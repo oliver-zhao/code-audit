@@ -49,7 +49,7 @@ The `workflows:` list in stage 2 must contain the `name:` of stage 1.
 | `mode` | `diff` on `pull_request`, else `full` | `diff`: only findings on lines the pull request adds or changes. `full`: the whole tree. |
 | `baseline` | empty | Path of a baseline file in the repository; read from the trusted commit (below). |
 | `engines` | `builtin` | Comma-separated engines. External engines (opengrep, semgrep, osv-scanner, gitleaks, trivy, trufflehog) must already be installed on the runner. TruffleHog runs without live verification here. |
-| `offline` | `false` | `true`: no OSV.dev queries (dependencies are listed, not checked). |
+| `offline` | `false` | `true`: no OSV.dev queries and no Maven Central lookups (dependencies are listed, not checked). |
 | `upload-sarif` | `true` | Upload `results.sarif` to code scanning (category `code-audit`). |
 | `comment` | `true` | Upload the artifact for the comment workflow (pull request events only). |
 | `artifact-name` | `code-audit-results` | Name of that artifact (use different names in a matrix). |

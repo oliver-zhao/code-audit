@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Every dependency states its version, directly or through this file's own
+  properties and dependencyManagement: nothing has to be looked up and no
+  dependency is left without a version.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example.shop</groupId>
+  <artifactId>shop-tools</artifactId>
+  <version>1.0.0</version>
+
+  <properties>
+    <json.version>2.17.2</json.version>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.example.json</groupId>
+        <artifactId>json-databind</artifactId>
+        <version>${json.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.example.json</groupId>
+      <artifactId>json-databind</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.example.auth</groupId>
+      <artifactId>token-api</artifactId>
+      <version>0.12.6</version>
+    </dependency>
+  </dependencies>
+</project>

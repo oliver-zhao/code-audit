@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.example.json</groupId>
+    <artifactId>json-parent</artifactId>
+    <version>2.15</version>
+  </parent>
+  <artifactId>json-bom</artifactId>
+  <version>2.15.3</version>
+  <packaging>pom</packaging>
+  <properties>
+    <json.version.databind>${json.version}</json.version.databind>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.example.json</groupId>
+        <artifactId>json-core</artifactId>
+        <version>2.15.3</version>
+      </dependency>
+      <dependency>
+        <groupId>org.example.json</groupId>
+        <artifactId>json-databind</artifactId>
+        <version>${json.version.databind}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+</project>

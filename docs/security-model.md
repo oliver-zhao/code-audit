@@ -117,9 +117,22 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
   for both `--since` and `--diff-lines`), plus a `git replace` of the old
   blob.
 - **No LLM.** No model is called by the scan, the CLI or the MCP server.
-- **Network.** The only network use is the dependency lookup at OSV.dev
-  (package ecosystem, name and version; and advisory ids), skipped with
-  `--offline`. External scanners follow their own network behaviour.
+- **Network.** Two lookups, both skipped with `--offline`: the dependency
+  lookup at OSV.dev (package ecosystem, name and version; and advisory
+  ids), and, for a `pom.xml` that takes versions from a parent POM or an
+  imported BOM, GET requests to Maven Central (`repo1.maven.org`) for those
+  POMs. Such a request carries nothing but a `groupId:artifactId:version`
+  as its path. The coordinates come from the audited repository, so they
+  are checked first (letters, digits, `.`, `_`, `-`, `+`; no `/`, no `..`,
+  no blank), the host is fixed, redirects are not followed, a response
+  over 2 MiB is discarded, at most 120 POMs are fetched per scan, and the
+  fetched text goes through the same bounded parser as a local pom. Maven
+  is never run and no repository named in a pom is contacted. A parent
+  that is a company's own (`com.corp:corp-parent`) is asked for on Maven
+  Central like any other and answers 404: its coordinates leave the
+  machine, as the names and versions of all dependencies already do in
+  the OSV.dev lookup. Use `--offline` when that is not acceptable.
+  External scanners follow their own network behaviour.
 - **Reads stay inside the audit root.** Paths are resolved through a path
   jail; a symbolic link that leaves the root is not followed. `read`,
   `search`, `add-finding` and the MCP tools accept only files of the run's

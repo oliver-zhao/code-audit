@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A project in the style of Spring Boot: most dependencies have no version of
+  their own. The versions come from the parent POM (and its parent), from a
+  BOM that the parent chain imports, and from this file's own
+  dependencyManagement. The coordinates are made up (org.example.*); the
+  tests serve the parent POMs from packages/core/test/recorded/maven.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.example.platform</groupId>
+    <artifactId>platform-starter-parent</artifactId>
+    <version>2.1.0</version>
+    <relativePath/>
+  </parent>
+  <groupId>org.example.shop</groupId>
+  <artifactId>shop-parent</artifactId>
+  <version>1.4.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>app</module>
+  </modules>
+
+  <properties>
+    <!-- Overrides the version the platform manages for lib-cache. -->
+    <lib-cache.version>3.0.9</lib-cache.version>
+    <shop-common.version>1.2.3</shop-common.version>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.example.shop</groupId>
+        <artifactId>shop-common</artifactId>
+        <version>${shop-common.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <!-- Managed by platform-dependencies, the parent of the parent. -->
+    <dependency>
+      <groupId>org.example.platform</groupId>
+      <artifactId>platform-starter-web</artifactId>
+    </dependency>
+    <!-- Managed there with a property that this file overrides. -->
+    <dependency>
+      <groupId>org.example.libs</groupId>
+      <artifactId>lib-cache</artifactId>
+    </dependency>
+    <!-- Managed by a BOM that platform-dependencies imports. -->
+    <dependency>
+      <groupId>org.example.json</groupId>
+      <artifactId>json-databind</artifactId>
+    </dependency>
+    <!-- Managed by this file. -->
+    <dependency>
+      <groupId>org.example.shop</groupId>
+      <artifactId>shop-common</artifactId>
+    </dependency>
+    <!-- Its own version. -->
+    <dependency>
+      <groupId>org.example.auth</groupId>
+      <artifactId>token-api</artifactId>
+      <version>0.12.3</version>
+    </dependency>
+    <dependency>
+      <groupId>org.example.platform</groupId>
+      <artifactId>platform-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Managed nowhere: stays without a version. -->
+    <dependency>
+      <groupId>org.example.internal</groupId>
+      <artifactId>not-managed</artifactId>
+    </dependency>
+  </dependencies>
+</project>
