@@ -86,7 +86,9 @@ requirements for a rule contribution:
 2. **A seed and a clean counterpart.** Every rule needs at least one seed in
    `fixtures/vulnerable/` with an entry in `fixtures/vulnerable/EXPECTED.json`
    (file, line, rule id, language, kind), and the safe way to write the same
-   code in `fixtures/clean/`. The clean tree must stay free of findings.
+   code in `fixtures/clean/`. The clean tree must stay free of findings; the
+   one exception is `fixtures/clean/secrets/`, whose samples the heuristic
+   secret detectors report with low confidence on purpose.
 3. **The finding / hotspot policy.** A `finding` at medium or high confidence
    must be justified by the matched statement itself; a bare dangerous API
    call is a `hotspot`. See "Findings and hotspots" in `docs/rules.md`.

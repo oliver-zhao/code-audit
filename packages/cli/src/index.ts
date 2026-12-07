@@ -264,7 +264,10 @@ Importing SARIF of other scanners (code-audit import):
 Auditing a repository you do not trust:
   --untrusted  ignore everything the audited repository could use to lower the
                result: implies --no-ignore-file --no-baseline --no-inline-ignore
-               --include-tests --include-dev --include-placeholders, scans
+               --include-tests --include-dev --include-placeholders (the
+               name = "value" and URL-credential heuristics keep their
+               lowering in test paths and for placeholder or made-up values
+               unless those flags are given too), scans
                default-excluded directories (build, dist, vendor, ...; not .git)
                and the tool's own adapter files and earlier reports.
                An --ignore-file, --baseline or --vex given as an absolute

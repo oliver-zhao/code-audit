@@ -179,3 +179,90 @@ export function classifySecretValue(
   }
   return isWholeValuePlaceholder(value, options) ? "placeholder" : "value";
 }
+
+/*
+ * Values that the generic heuristics report but that are very unlikely to be
+ * a credential
+ * ------------------------------------------------------------------------
+ * `apiKey: 'Opsgenie API Key'` is a label, `token: 'mock-token-seed'` is test
+ * data. Both are still reported (a passphrase can contain blanks, and
+ * `password123` is a password somewhere), with low confidence and the
+ * adjustment `unlikely-value`. Only the two heuristic detectors use this
+ * (`secret-generic-assignment`, `secret-url-credentials`); a value in a
+ * provider format or in a credential file is never judged this way.
+ */
+
+const HTML_ENTITIES: Record<string, string> = {
+  "&lt;": "<",
+  "&gt;": ">",
+  "&amp;": "&",
+  "&quot;": '"',
+  "&apos;": "'",
+  "&#39;": "'",
+};
+
+/**
+ * Decode the HTML entities that documentation comments use for `<`, `>`, `&`
+ * and quotes, so that `&lt;password&gt;` in a Javadoc example is judged like
+ * `<password>`. One pass: `&amp;lt;` becomes `&lt;`, not `<`.
+ */
+export function decodeHtmlEntities(value: string): string {
+  if (!value.includes("&")) return value;
+  return value.replace(/&(?:lt|gt|amp|quot|apos|#39);/g, (entity) => HTML_ENTITIES[entity] ?? entity);
+}
+
+/** Han, kana, hangul, CJK punctuation and full-width forms. */
+const CJK_TEXT = /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]/;
+
+/**
+ * Human-readable text: the value has a blank between two visible characters,
+ * or holds CJK characters or full-width punctuation. Keys and tokens have
+ * neither.
+ */
+export function isProseValue(rawValue: string): boolean {
+  const value = rawValue.trim();
+  return /\s/.test(value) || CJK_TEXT.test(value);
+}
+
+/** One part of a made-up value: a word, optionally followed by digits. */
+const WORD_PART = /^([A-Za-z]{1,24})(\d{0,4})$/;
+
+/**
+ * Made-up data: words joined by `-`, `_` or `.`, with at most four digits in
+ * all, where at least one word is a credential or placeholder word
+ * (`password123`, `mock-token-seed`, `real-token`, `cron-token-abc`,
+ * `some-token-value`). Each word is in one letter case and has a vowel, so a
+ * run of random letters does not qualify, and a value without a credential
+ * word (`hunter2`, `Summer2024`) does not either.
+ */
+export function isMadeUpValue(rawValue: string): boolean {
+  const value = rawValue.trim();
+  if (value.length === 0 || value.length > 48) return false;
+  const parts = value.split(/[-_.]/);
+  if (parts.length > 6) return false;
+  let digits = 0;
+  let credentialWord = false;
+  for (const part of parts) {
+    const match = WORD_PART.exec(part);
+    if (!match) return false;
+    const word = match[1] as string;
+    digits += (match[2] as string).length;
+    if (!/^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+)$/.test(word)) return false;
+    if (placeholderWords(word) !== undefined) credentialWord = true;
+    else if (!/[aeiouyAEIOUY]/.test(word)) return false;
+  }
+  return credentialWord && digits <= 4;
+}
+
+const TEST_NAME_WORDS = new Set(["mock", "mocked", "fake", "dummy", "test", "example", "sample", "stub", "fixture"]);
+
+/**
+ * The compound prefix of a name (`MOCK_UNVERIFIED_` of
+ * `MOCK_UNVERIFIED_PASSWORD`) has a part that says the value is not real.
+ */
+export function isTestNamePrefix(prefix: string): boolean {
+  return prefix
+    .toLowerCase()
+    .split(/[_.-]/)
+    .some((part) => TEST_NAME_WORDS.has(part));
+}

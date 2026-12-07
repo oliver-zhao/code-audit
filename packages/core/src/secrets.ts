@@ -1,13 +1,24 @@
 import fs from "node:fs";
 import {
+  ADJUSTMENT_COMMENT_CONTEXT,
   ADJUSTMENT_PLACEHOLDER,
+  ADJUSTMENT_TEST_NAME,
+  ADJUSTMENT_UNLIKELY_VALUE,
   createFinding,
   lowerConfidence,
   type Confidence,
   type Finding,
   type Severity,
 } from "./finding.js";
-import { classifySecretValue, isPlaceholderSecret } from "./placeholder.js";
+import { commentRanges, hasCommentSyntax, inComment, type CommentRanges } from "./commentRanges.js";
+import {
+  classifySecretValue,
+  decodeHtmlEntities,
+  isMadeUpValue,
+  isPlaceholderSecret,
+  isProseValue,
+  isTestNamePrefix,
+} from "./placeholder.js";
 import type { InventoryFile } from "./inventory.js";
 import {
   LINE_MASK_ALL,
@@ -338,6 +349,40 @@ function makeSecretFinding(
 }
 
 /**
+ * What the two heuristic detectors (`name = "value"` and credentials in a
+ * URL) know about a hit besides the value being a placeholder. Each lowers
+ * the confidence and is recorded in `adjustments`; none drops the finding.
+ */
+interface HeuristicContext {
+  /** The whole value is a placeholder: to low, `placeholder-value`. */
+  placeholder?: boolean;
+  /** Prose or made-up data: to low, `unlikely-value`. */
+  unlikelyValue?: boolean;
+  /** The name says mock, fake, dummy, test or example: to low, `test-name`. */
+  testName?: boolean;
+  /** The match is inside a comment: one step, `comment-context`. */
+  inComment?: boolean;
+}
+
+function withHeuristicContext(finding: Finding, context: HeuristicContext): Finding {
+  let result = finding;
+  if (context.placeholder) result = lowerConfidence(result, ADJUSTMENT_PLACEHOLDER, "low");
+  if (context.unlikelyValue) result = lowerConfidence(result, ADJUSTMENT_UNLIKELY_VALUE, "low");
+  if (context.testName) result = lowerConfidence(result, ADJUSTMENT_TEST_NAME, "low");
+  if (context.inComment) {
+    const lowered = lowerConfidence(result, ADJUSTMENT_COMMENT_CONTEXT, "step");
+    // Already at low because of the value or the name: the comment is put
+    // on record all the same, because `--include-placeholders` undoes those
+    // judgements and the comment still applies then.
+    result =
+      lowered === result && result.adjustments !== undefined
+        ? { ...result, adjustments: [...result.adjustments, ADJUSTMENT_COMMENT_CONTEXT] }
+        : lowered;
+  }
+  return result;
+}
+
+/**
  * A value assigned to a compound name (`db_password`) or a quoted key
  * (`"password": ...`) that is clearly not a credential: a reference to the
  * environment, a format template, a constant name, a path or URL, prose.
@@ -429,6 +474,13 @@ export function scanSecrets(
       file.toolOutput === true && /\*{4,}/.test(value);
     const ruleRanges = options.lineRedactions?.(file.relPath);
     const fileKind = highConfidenceOnly ? undefined : credentialFileKind(file.relPath, content);
+    // Comments are looked for only when a heuristic hit needs the answer.
+    let comments: CommentRanges | undefined;
+    const isComment = (lineIndex: number, column: number): boolean => {
+      if (!hasCommentSyntax(file.language)) return false;
+      comments ??= commentRanges(lines, file.language);
+      return inComment(comments, lineIndex, column);
+    };
 
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index] ?? "";
@@ -489,7 +541,9 @@ export function scanSecrets(
         // secret. Everything else is reported: a whole-value placeholder
         // (`password`, `****`, `changeme`, one or two characters) with low
         // confidence, any other value with full confidence.
-        const classified = classifySecretValue(password, {
+        // Documentation writes `<` and `>` as entities.
+        const decodedPassword = decodeHtmlEntities(password);
+        const classified = classifySecretValue(decodedPassword, {
           minLiteral: 3,
           credentialWords: true,
         });
@@ -501,17 +555,23 @@ export function scanSecrets(
         if (matchesKnownSecret(password)) continue;
         const start = (url.index ?? 0) + (url[1] ?? "").length;
         pushFinding(
-          makeSecretFinding(
-            file,
-            index + 1,
-            URL_CREDENTIALS_DEFINITION.id,
-            URL_CREDENTIALS_DEFINITION.title,
-            URL_CREDENTIALS_DEFINITION.severity,
-            URL_CREDENTIALS_DEFINITION.cwe,
-            evidenceOf(start, start + password.length),
-            URL_CREDENTIALS_DEFINITION.remediation,
-            "high",
-            urlClass === "placeholder",
+          withHeuristicContext(
+            makeSecretFinding(
+              file,
+              index + 1,
+              URL_CREDENTIALS_DEFINITION.id,
+              URL_CREDENTIALS_DEFINITION.title,
+              URL_CREDENTIALS_DEFINITION.severity,
+              URL_CREDENTIALS_DEFINITION.cwe,
+              evidenceOf(start, start + password.length),
+              URL_CREDENTIALS_DEFINITION.remediation,
+              "high",
+            ),
+            {
+              placeholder: urlClass === "placeholder",
+              unlikelyValue: urlClass === "value" && isMadeUpValue(decodedPassword),
+              inComment: isComment(index, start),
+            },
           ),
         );
         break;
@@ -558,7 +618,9 @@ export function scanSecrets(
         // environment or a template is not a secret; a value that is a
         // placeholder as a whole is reported with low confidence; a value
         // that merely contains such a word is judged like any other.
-        const valueClass = classifySecretValue(value, { minLiteral: 8 });
+        // Documentation writes `<` and `>` as entities: `&lt;password&gt;`.
+        const decoded = decodeHtmlEntities(value);
+        const valueClass = classifySecretValue(decoded, { minLiteral: 8 });
         if (valueClass === "reference") continue;
         const prefix = generic[1] ?? "";
         const broadened = prefix.endsWith("_") || (generic[3] ?? "") !== "";
@@ -576,17 +638,24 @@ export function scanSecrets(
         if (!definition) continue;
         const start = (generic.index ?? 0) + generic[0].length - 1 - value.length;
         pushFinding(
-          makeSecretFinding(
-            file,
-            index + 1,
-            definition.id,
-            definition.title,
-            definition.severity,
-            definition.cwe,
-            evidenceOf(start, start + value.length),
-            definition.remediation,
-            broadened ? BROADENED_CONFIDENCE : "high",
-            valueClass === "placeholder",
+          withHeuristicContext(
+            makeSecretFinding(
+              file,
+              index + 1,
+              definition.id,
+              definition.title,
+              definition.severity,
+              definition.cwe,
+              evidenceOf(start, start + value.length),
+              definition.remediation,
+              broadened ? BROADENED_CONFIDENCE : "high",
+            ),
+            {
+              placeholder: valueClass === "placeholder",
+              unlikelyValue: valueClass === "value" && (isProseValue(decoded) || isMadeUpValue(decoded)),
+              testName: isTestNamePrefix(prefix),
+              inComment: isComment(index, start),
+            },
           ),
         );
       }

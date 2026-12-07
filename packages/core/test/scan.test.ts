@@ -58,7 +58,11 @@ describe("seed vulnerability recall", () => {
   });
 
   it("has no findings on the clean fixtures and only low-confidence hotspots", () => {
-    expect(clean.findings).toEqual([]);
+    // `secrets/` holds what the two heuristic secret detectors report with
+    // LOW confidence on purpose (labels, made-up data, test fixtures): they
+    // are never dropped, so that tree has candidates, none above low.
+    expect(clean.findings.filter((finding) => !finding.file.startsWith("secrets/"))).toEqual([]);
+    expect(clean.findings.filter((finding) => finding.confidence !== "low")).toEqual([]);
     expect(clean.hotspots.length).toBeGreaterThan(0);
     for (const hotspot of clean.hotspots) {
       expect(hotspot.confidence).toBe("low");

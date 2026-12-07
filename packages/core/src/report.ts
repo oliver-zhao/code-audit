@@ -262,7 +262,8 @@ const EN = {
   warnDemotedPath: "path context (test, docs, example, vendored, generated) {n}, off with `--include-tests`",
   warnDemotedDev: "dev-only dependency {n}, off with `--include-dev`",
   warnDemotedOptional: "optional dependency {n}, off with `--include-dev`",
-  warnDemotedPlaceholder: "placeholder-looking secret value {n}, off with `--include-placeholders`",
+  warnDemotedPlaceholder:
+    "secret value that looks like a placeholder, prose or made-up data, or has a mock or test name {n}, off with `--include-placeholders`",
   warnDemotedOther: "other {n}",
   warnBaseline:
     "baseline loaded from the audited repository: {n} finding(s) treated as existing ({m} at severity ≥ {failOn} would otherwise count toward the exit code). Use `--no-baseline` or `--fail-on-existing` to count them.",
@@ -572,7 +573,7 @@ const ZH: Labels = {
   warnDemotedPath: "路径上下文（测试、文档、示例、第三方、生成代码）{n}，用 `--include-tests` 关闭",
   warnDemotedDev: "仅开发依赖 {n}，用 `--include-dev` 关闭",
   warnDemotedOptional: "可选依赖 {n}，用 `--include-dev` 关闭",
-  warnDemotedPlaceholder: "疑似占位符的密钥值 {n}，用 `--include-placeholders` 关闭",
+  warnDemotedPlaceholder: "疑似占位符、说明文字或编造数据的密钥值，或名字带 mock、test 的 {n}，用 `--include-placeholders` 关闭",
   warnDemotedOther: "其他 {n}",
   warnBaseline:
     "基线文件来自被审计的仓库：{n} 条发现被视为已存在（其中 {m} 条严重性 ≥ {failOn}，否则会计入退出码）。使用 `--no-baseline` 或 `--fail-on-existing` 将其计入。",
@@ -1789,6 +1790,12 @@ export function summarizeFindings(
         };
         bump("pathContext", "path-context");
         bump("placeholder", "placeholder");
+        // The other judgements a secret detector makes from the value or the
+        // name, undone by the same flag.
+        if (!reasons.some((reason) => reason.startsWith("placeholder"))) {
+          bump("placeholder", "unlikely-value");
+          if (!reasons.includes("unlikely-value")) bump("placeholder", "test-name");
+        }
         bump("devDependency", "dev-dependency");
         bump("optionalDependency", "optional-dependency");
         if (!known) demoted.other += 1;

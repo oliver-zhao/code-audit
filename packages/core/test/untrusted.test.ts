@@ -149,6 +149,14 @@ describe("D2 path context cannot silently empty the exit code", () => {
       for (const file of ["tests/a.py", "vendor/a.py", "docs/a.md", "demo/a.py", "spec/a_test.go", "lib/a.min.js"]) {
         expect([finding.ruleId, file, pathContextExemption({ ...finding, file }, undefined)]).toEqual([finding.ruleId, file, reason]);
         const applied = inPath(finding, file);
+        // Since 0.7.2 credentials in a URL are, like `name = "value"`, a
+        // heuristic secret detector: in a TEST path they go to low (a
+        // connection string in a test is fixture data; on a 240,000-line
+        // project 117 of 117 such hits were). Every other context keeps them.
+        if (finding.ruleId === "secret-url-credentials" && applied.pathContext === "test") {
+          expect([applied.confidence, applied.adjustments]).toEqual(["low", ["path-context:test"]]);
+          continue;
+        }
         expect(applied.confidence).toBe(finding.confidence);
         expect(applied.adjustments).toBeUndefined();
         expect(applied.pathContext).toBeDefined();
@@ -961,7 +969,7 @@ describe("E2-E4 repository control files, --untrusted and excluded directories",
     expect(placeholders.findings.find((finding) => finding.file === "src/conf.py")?.adjustments).toBeUndefined();
     const usual = await scan(root, "untrusted-placeholders-default", { noIgnoreFile: true, noBaseline: true });
     expect(usual.findings.find((finding) => finding.file === "src/conf.py")?.adjustments).toEqual(["placeholder-value"]);
-    expect(reductionWarnings(usual.summary).join("\n")).toMatch(/placeholder-looking secret value 1, off with `--include-placeholders`/);
+    expect(reductionWarnings(usual.summary).join("\n")).toMatch(/secret value that looks like a placeholder, prose or made-up data, or has a mock or test name 1, off with `--include-placeholders`/);
   });
 
   it("says when the repository configures an external engine", async () => {

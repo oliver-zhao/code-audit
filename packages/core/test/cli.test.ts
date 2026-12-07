@@ -100,10 +100,19 @@ describe("CLI exit codes", () => {
     const document = JSON.parse(
       fs.readFileSync(path.join(runDir, "findings.json"), "utf8"),
     ) as {
-      findings: Array<{ severity: string; confidence: string }>;
+      findings: Array<{ severity: string; confidence: string; file: string; ruleId: string }>;
       hotspots: Array<{ severity: string; confidence: string; kind: string }>;
     };
-    expect(document.findings).toEqual([]);
+    // `secrets/` holds what the two heuristic secret detectors report with
+    // LOW confidence on purpose (labels, made-up data, test fixtures): they
+    // are never dropped, so that tree has candidates, none above low.
+    const heuristic = document.findings.filter((finding) => finding.file.startsWith("secrets/"));
+    expect(document.findings.filter((finding) => !finding.file.startsWith("secrets/"))).toEqual([]);
+    expect(heuristic.length).toBeGreaterThan(0);
+    for (const finding of heuristic) {
+      expect([finding.file, finding.confidence]).toEqual([finding.file, "low"]);
+      expect(["secret-generic-assignment", "secret-url-credentials"]).toContain(finding.ruleId);
+    }
     expect(document.hotspots.length).toBeGreaterThan(0);
     expect(document.hotspots.some((hotspot) => hotspot.confidence === "low")).toBe(
       true,
@@ -112,19 +121,31 @@ describe("CLI exit codes", () => {
       expect(hotspot.kind).toBe("hotspot");
     }
 
+    // The Python tree: hotspots and no finding. (The whole clean tree now
+    // has low-confidence secret candidates in `secrets/`, which do count at
+    // `--min-confidence low`; that is what the threshold means.)
+    const strictOut = path.join(temp, "clean-confidence-low");
     const strict = run([
       "scan",
-      CLEAN,
+      path.join(CLEAN, "python"),
       "--offline",
       "--format",
       "json",
       "--min-confidence",
       "low",
       "--out",
-      path.join(temp, "clean-confidence-low"),
+      strictOut,
     ]);
     // Hotspots never influence the exit code, even at the lowest threshold.
     expect(strict.status).toBe(0);
+    const strictDocument = JSON.parse(
+      fs.readFileSync(path.join(reportDir(strict.stdout), "findings.json"), "utf8"),
+    ) as { findings: unknown[]; hotspots: unknown[] };
+    expect(strictDocument.findings).toEqual([]);
+    expect(strictDocument.hotspots.length).toBeGreaterThan(0);
+    // And the candidates in `secrets/` count at that threshold.
+    const withSecrets = run(["scan", CLEAN, "--offline", "--format", "json", "--min-confidence", "low", "--out", path.join(temp, "clean-confidence-low-all")]);
+    expect(withSecrets.status).toBe(1);
   });
 
   it("returns 2 for a nonexistent target", () => {

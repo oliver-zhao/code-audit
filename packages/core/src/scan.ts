@@ -6,7 +6,9 @@ import {
   ADJUSTMENT_DEV_DEPENDENCY,
   ADJUSTMENT_OPTIONAL_DEPENDENCY,
   ADJUSTMENT_PATH_CONTEXT_PREFIX,
+  ADJUSTMENT_COMMENT_CONTEXT,
   ADJUSTMENT_PLACEHOLDER,
+  SECRET_VALUE_ADJUSTMENTS,
   PATH_CONTEXTS,
   assignFindingIds,
   assignHotspotIds,
@@ -134,7 +136,7 @@ import {
 } from "./external/index.js";
 
 import { SarifImportError, importSarifFiles, importedToken } from "./sarifImport.js";
-import { classifyPath } from "./pathContext.js";
+import { classifyPath, isHeuristicSecretFinding } from "./pathContext.js";
 import { analyzeDependencies, externalLicenseInputs, loadLicensePolicy, type DependencyAnalysis } from "./dependencies.js";
 import { LICENSE_ENGINE, type LicenseInput } from "./licenses.js";
 import { SBOM_FORMATS, type SbomFormat } from "./sbom.js";
@@ -1976,14 +1978,31 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       });
     }
     const includeTests = untrusted || options.includeTests === true;
+    // The heuristic secret detectors: `--untrusted` alone keeps the lowering.
+    const includeTestsHeuristic = options.includeTests === true;
     const includeDev = untrusted || options.includeDev === true;
     const includePlaceholders = untrusted || options.includePlaceholders === true;
     // Placeholder classification is made by the secret detectors; with
     // `--include-placeholders` the detector's own confidence is kept.
-    const withPlaceholderPolicy = (finding: Finding): Finding =>
-      includePlaceholders && finding.adjustments?.includes(ADJUSTMENT_PLACEHOLDER)
-        ? restoreConfidence(finding)
-        : finding;
+    // The heuristic secret detectors keep their own judgements of the value
+    // and the name (placeholder, prose, made-up data, a mock name) under
+    // `--untrusted` too; only an explicit `--include-placeholders` undoes
+    // them. See "Heuristic secret detectors" in docs/security-model.md.
+    const explicitPlaceholders = options.includePlaceholders === true;
+    const withPlaceholderPolicy = (finding: Finding): Finding => {
+      const adjustments = finding.adjustments;
+      if (!includePlaceholders || !adjustments?.some((reason) => SECRET_VALUE_ADJUSTMENTS.includes(reason))) {
+        return finding;
+      }
+      if (!explicitPlaceholders && isHeuristicSecretFinding(finding)) return finding;
+      // A provider-format finding carries the placeholder judgement only.
+      if (!explicitPlaceholders && !adjustments.includes(ADJUSTMENT_PLACEHOLDER)) return finding;
+      const restored = restoreConfidence(finding);
+      // Where the match is does not depend on the value: kept.
+      return adjustments.includes(ADJUSTMENT_COMMENT_CONTEXT)
+        ? lowerConfidence(restored, ADJUSTMENT_COMMENT_CONTEXT, "step")
+        : restored;
+    };
     // A finding inside a Rust `#[cfg(test)]` module of a file that has no
     // path context of its own is treated like one in a test path.
     const testRegions = ruleScan.testRegions;
@@ -2001,10 +2020,10 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
         return applyPathContext(
           finding,
           { ...info, pathContext: "test", pathContextSource: "region" },
-          { includeTests, ...extra },
+          { includeTests, includeTestsHeuristic, ...extra },
         );
       }
-      return applyPathContext(finding, info, { includeTests, ...extra });
+      return applyPathContext(finding, info, { includeTests, includeTestsHeuristic, ...extra });
     };
     // Dev-only dependencies: an advisory in build or test tooling rarely
     // affects what is shipped. It becomes a low-confidence candidate (out of

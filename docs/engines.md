@@ -431,7 +431,10 @@ Placement and confidence:
 - A result is placed on the line where its value is (the reported line when
   the value is there, else the nearest occurrence), with confidence
   `medium`; `high` only when TruffleHog verified it live.
-- An obvious placeholder value goes to `low` (`placeholder-value`).
+- An obvious placeholder value goes to `low` (`placeholder-value`). For the
+  rule `generic-api-key`, prose and made-up data go to `low` too
+  (`unlikely-value`), and in a test path it goes to `low` like the built-in
+  heuristic detectors; see [reports.md](reports.md#path-context-dev-dependencies-and-placeholder-secrets).
 - In a generated lockfile (`package-lock.json`, `yarn.lock`, `poetry.lock`,
   ...), an unverified result whose value lies inside a package-hash field
   goes to `low` (`generated-lockfile`). The fields are npm, yarn and pnpm

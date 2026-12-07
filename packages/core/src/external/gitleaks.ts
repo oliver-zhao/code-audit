@@ -5,12 +5,19 @@ import os from "node:os";
 import path from "node:path";
 import {
   ADJUSTMENT_PLACEHOLDER,
+  ADJUSTMENT_UNLIKELY_VALUE,
   createFinding,
   lowerConfidence,
   type Confidence,
   type Finding,
 } from "../finding.js";
-import { classifySecretValue, isPlaceholderSecret } from "../placeholder.js";
+import {
+  classifySecretValue,
+  decodeHtmlEntities,
+  isMadeUpValue,
+  isPlaceholderSecret,
+  isProseValue,
+} from "../placeholder.js";
 import { isProviderCredentialRule } from "../pathContext.js";
 import { splitLines } from "../redact.js";
 import { PathJailError, resolveInside, toPosixRelative } from "../pathJail.js";
@@ -381,9 +388,18 @@ export async function runGitleaks(options: {
           ...(options.version ? { version: options.version } : {}),
         },
     });
+    // The generic rule of Gitleaks is a heuristic like the built-in
+    // `name = "value"` detector: prose and made-up data get `unlikely-value`.
+    const unlikely =
+      !placeholder &&
+      rawSecret !== undefined &&
+      ruleId === "generic-api-key" &&
+      (isProseValue(decodeHtmlEntities(rawSecret)) || isMadeUpValue(decodeHtmlEntities(rawSecret)));
     const result = placeholder
       ? lowerConfidence(finding, ADJUSTMENT_PLACEHOLDER, "low")
-      : finding;
+      : unlikely
+        ? lowerConfidence(finding, ADJUSTMENT_UNLIKELY_VALUE, "low")
+        : finding;
     if (identity !== undefined) {
       secretHashes.set(result, secretHash(identity));
       options.onSecret?.(result, identity);

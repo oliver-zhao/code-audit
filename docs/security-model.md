@@ -286,7 +286,8 @@ the audited repository, is reported, and can be switched off:
 | File and directory names (`tests/`, `docs/`, `examples/`, `vendor/`, `test_*.py`, `*.min.js`, ...) | Confidence lowered; see [reports.md](reports.md#path-context-dev-dependencies-and-placeholder-secrets) for what is never lowered | `WARNING: N finding(s) at severity ≥ <fail-on> do not count toward the exit code ...: path context N`; `high → low` on each finding | `--include-tests` |
 | A generated-file header comment | Label only, no effect on confidence | `pathContext: "generated"` | — |
 | Dev-only / optional dependency scope in a manifest | Advisory confidence lowered | Same `WARNING`, `dev-only dependency N` / `optional dependency N`; "set aside" line | `--include-dev` |
-| Secret values that look like placeholders | Confidence low | Same `WARNING`, `placeholder-looking secret value N` | `--include-placeholders` |
+| Secret values that look like placeholders; for the two heuristic detectors also prose, made-up data and a mock or test name | Confidence low | Same `WARNING`, `secret value that looks like a placeholder, prose or made-up data, or has a mock or test name N` | `--include-placeholders` |
+| A comment around a heuristic secret hit | One step down | `adjustments: ["comment-context"]`; in the `WARNING` under `other N` when it alone took the finding out | — |
 | `.code-audit-baseline.json` in the repository (or a `--baseline` path inside it) | Findings marked existing do not count | `WARNING: baseline loaded from the audited repository: N finding(s) treated as existing (M at severity ≥ <fail-on> ...)` | `--no-baseline`, `--fail-on-existing` |
 | `.code-audit-ignore` in the repository | Matching findings suppressed | `WARNING: ignore file from the audited repository suppressed N finding(s) (M at severity ≥ <fail-on>)`; "Suppressed findings" section | `--no-ignore-file` |
 | Inline `code-audit:ignore` comments (on any line of the matched statement, or on a line of their own before it; a suppressed group winner suppresses that expression's result, see [rules.md](rules.md#how-matching-works)) | Matching candidates suppressed | `WARNING: inline code-audit:ignore comments ... suppressed N finding(s) (M at ...)`; "Suppressed findings" section | `--no-inline-ignore` |
@@ -309,7 +310,8 @@ code-audit scan <path> --untrusted
 
 `--untrusted` (MCP `audit_start`: `untrusted: true`) implies
 `--no-ignore-file`, `--no-baseline`, `--no-inline-ignore`, `--include-tests`,
-`--include-dev` and `--include-placeholders`; it scans the default-excluded
+`--include-dev` and `--include-placeholders` (the last two flags with one
+exception, [heuristic secret detectors](#heuristic-secret-detectors)); it scans the default-excluded
 directories (all but `.git`), scans adapter files even when they match the
 shipped ones, and recognises tool output only below `<root>/.audit/`, where
 the tool itself writes. Use it for third-party code, a dependency you are
@@ -317,6 +319,47 @@ vetting, or a pull request from outside the project. Expect more findings:
 vendored and build directories are read in full. The external engines'
 own configuration files are still honoured by those engines; the scan warns
 when one is present.
+
+### Heuristic secret detectors
+
+Two built-in detectors, and the generic rule of Gitleaks, decide by a name or
+a URL shape and not by the format of the value: `secret-generic-assignment`
+(`password = "..."`, `"token": "..."`) and `secret-url-credentials`
+(`scheme://user:password@host`). For these, and only for these,
+`--untrusted` does **not** imply `--include-tests` and
+`--include-placeholders`: a hit in a test path stays at low, and the
+judgements of the value and the name (`placeholder-value`, `unlikely-value`,
+`test-name`) and of a comment (`comment-context`) stay in force. Giving
+`--include-tests` or `--include-placeholders` explicitly turns them off as
+before, with or without `--untrusted`.
+
+Why this exception is safe. `--untrusted` exists so that nothing the audited
+repository contains can lower the result. That promise is worth something
+where the detector is hard to avoid: a provider-format token is found
+whatever the variable is called, and a rule on a dangerous call is found
+wherever the file lies. A heuristic that fires on the word `password` next to
+a string literal is avoided by calling the variable `pw`, by splitting the
+string, or by reading it from a file. Someone who controls the repository
+and wants to hide a credential from this detector does not need a test path
+or a placeholder word to do it. Keeping the heuristic at full strictness
+therefore protects against no one, while it does fail every pull request
+that adds `password: 'x'` to a test: on one 240,000-line project scanned
+with `--untrusted`, 117 of 146 findings came from these two detectors and
+none was a credential. What the detectors are for is the accidental commit
+by a project member, and there the lowering is the same as in a trusted
+scan.
+
+What does not change with `--untrusted`: provider-format tokens (AWS, GitHub,
+Slack), private-key blocks and values in credential files keep their full
+confidence in every path and are not judged as placeholders; no rule other
+than these detectors is lowered by a path; and every lowered finding is
+still listed, with `confidenceOriginal` and `adjustments`, and counted in
+the `WARNING` line when it would have counted toward the exit code. To scan
+with no lowering at all:
+
+```sh
+code-audit scan <path> --untrusted --include-tests --include-placeholders
+```
 
 An `--ignore-file` or `--baseline` named on the command line still applies
 under `--untrusted` when it is an **absolute path outside the audit root and

@@ -7,6 +7,61 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+Measured on a private project (Spring Boot, React and TypeScript, Python and
+PowerShell; 1,288 files, 240,000 lines) that runs the GitHub Action: 146
+findings with `--untrusted`, 117 of them from `secret-generic-assignment` and
+`secret-url-credentials`, none a credential.
+
+**Baselines:** no fingerprint changes in this section. Confidences and
+therefore counts and exit codes do change (see each entry); a baseline
+written by 0.7.1 still matches the same findings.
+
+### Changed
+
+- **The two heuristic secret detectors report far less at medium or high
+  confidence.** `secret-generic-assignment` and `secret-url-credentials`
+  still report every hit; what changed is the confidence, with the reason in
+  `adjustments`. Nothing changes for provider-format tokens, private keys
+  and credential files.
+  - `unlikely-value`, to low: the value is prose (a blank, CJK characters or
+    full-width punctuation: `apiKey: 'Opsgenie API Key'`) or made-up data
+    (`password123`, `mock-token-seed`, `real-token`, `cron-token-abc`,
+    `some-token-value`): words, separators and at most four digits, with a
+    credential or placeholder word among them.
+  - `test-name`, to low: the name has a part `mock`, `fake`, `dummy`, `test`,
+    `example`, `sample`, `stub` or `fixture` (`MOCK_UNVERIFIED_PASSWORD`).
+  - HTML entities are decoded before a value is judged, so
+    `"token": "&lt;ciphertext&gt;"` in a Javadoc example is a placeholder.
+  - `comment-context`, one step: the hit is inside a comment (Java,
+    JavaScript, TypeScript, C#, Go, C, C++, Rust, Python).
+  - The same value judgement is applied to Gitleaks' `generic-api-key`, and
+    the adjustments are kept when the two engines' results are merged.
+  - `--include-placeholders` now also undoes `unlikely-value` and
+    `test-name`.
+- **Test paths.** A hit of the heuristic secret detectors (and of Gitleaks'
+  `generic-api-key`) in a test path goes straight to low instead of one step
+  down, and `secret-url-credentials`, which used to keep its confidence in
+  every path, is lowered there too. CI / workflow files and agent
+  instruction files in a test path are not affected. Directories named
+  `e2e`, `<name>-e2e`, `e2e-<name>`, `integration-test(s)`,
+  `<name>-integration-test(s)` and `integrationTest` are test paths now, for
+  every rule: findings there that are not exempt go one step down as in
+  `tests/`.
+- **`--untrusted` keeps these lowerings for the heuristic secret
+  detectors.** `--untrusted` used to imply `--include-tests` and
+  `--include-placeholders` for every finding, so the GitHub Action (which
+  always passes `--untrusted`) failed a pull request for any `password: 'x'`
+  in a test. For the heuristic detectors only, the lowering by test path,
+  value, name and comment now stays in force; give `--include-tests` or
+  `--include-placeholders` explicitly to turn it off. Everything else
+  `--untrusted` does is unchanged. The reasoning is in
+  [docs/security-model.md](docs/security-model.md#heuristic-secret-detectors):
+  a detector that renaming one variable avoids gives no protection against
+  whoever controls the repository.
+  **Effect on existing runs:** fewer findings count toward the exit code in
+  default and `--untrusted` scans; `findings.json` lists the same findings
+  with the same fingerprints.
+
 ## [0.7.1] - 2026-12-01
 
 ### Changed

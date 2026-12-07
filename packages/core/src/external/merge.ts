@@ -1,5 +1,8 @@
 import {
+  ADJUSTMENT_COMMENT_CONTEXT,
   ADJUSTMENT_PLACEHOLDER,
+  ADJUSTMENT_TEST_NAME,
+  ADJUSTMENT_UNLIKELY_VALUE,
   CONFIDENCE_ORDER,
   SEVERITY_ORDER,
   lowerConfidence,
@@ -62,10 +65,29 @@ function mergePair(first: Finding, second: Finding): Finding {
     (isPlaceholderAdjusted(first) || importedOnly(first)) &&
     (isPlaceholderAdjusted(second) || importedOnly(second)) &&
     (isPlaceholderAdjusted(first) || isPlaceholderAdjusted(second));
+  // `unlikely-value` (prose, made-up data) is a judgement of the value like
+  // the placeholder one: it survives when both engines made one of the two.
+  const valueJudged = (finding: Finding): boolean =>
+    isPlaceholderAdjusted(finding) || (finding.adjustments?.includes(ADJUSTMENT_UNLIKELY_VALUE) ?? false);
+  const bothUnlikely =
+    !bothPlaceholder &&
+    (valueJudged(first) || importedOnly(first)) &&
+    (valueJudged(second) || importedOnly(second)) &&
+    (valueJudged(first) || valueJudged(second));
+  // The name and the comment are facts about the place, not about one
+  // engine's value: either engine's record is kept.
+  const either = (reason: string): boolean =>
+    (first.adjustments?.includes(reason) ?? false) || (second.adjustments?.includes(reason) ?? false);
+  const testName = either(ADJUSTMENT_TEST_NAME);
+  const inComment = either(ADJUSTMENT_COMMENT_CONTEXT);
   const a = restoreConfidence(first);
   const b = restoreConfidence(second);
-  const merged = mergePairUnadjusted(a, b);
-  return bothPlaceholder ? lowerConfidence(merged, ADJUSTMENT_PLACEHOLDER, "low") : merged;
+  let merged = mergePairUnadjusted(a, b);
+  if (bothPlaceholder) merged = lowerConfidence(merged, ADJUSTMENT_PLACEHOLDER, "low");
+  if (bothUnlikely) merged = lowerConfidence(merged, ADJUSTMENT_UNLIKELY_VALUE, "low");
+  if (testName) merged = lowerConfidence(merged, ADJUSTMENT_TEST_NAME, "low");
+  if (inComment) merged = lowerConfidence(merged, ADJUSTMENT_COMMENT_CONTEXT, "step");
+  return merged;
 }
 
 /** The stronger of two secret verification states (verified > unverified > none). */

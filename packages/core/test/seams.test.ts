@@ -738,7 +738,10 @@ describe("4. placeholder values are never dropped silently", () => {
       engines: ["builtin"],
     });
     expect(result.findings.filter((finding) => finding.confidence !== "low")).toEqual([]);
-    expect(result.findings.length).toBeLessThanOrEqual(2);
+    // `secrets/` holds what the two heuristic secret detectors report with
+    // LOW confidence on purpose (labels, made-up data, test fixtures): they
+    // are never dropped, so that tree has candidates, none above low.
+    expect(result.findings.filter((finding) => !finding.file.startsWith("secrets/")).length).toBeLessThanOrEqual(2);
     expect(result.summary.headline.total).toBe(0);
     expect(result.summary.exitCode.code).toBe(0);
   });

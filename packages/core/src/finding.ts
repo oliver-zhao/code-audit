@@ -431,6 +431,22 @@ export function computeFingerprint(
 }
 
 export const ADJUSTMENT_PLACEHOLDER = "placeholder-value";
+/**
+ * Generic secret heuristics: the value is prose (blanks, CJK text) or is made
+ * of dictionary words, separators and a few digits around a credential word
+ * (`password123`, `mock-token-seed`).
+ */
+export const ADJUSTMENT_UNLIKELY_VALUE = "unlikely-value";
+/** Generic secret heuristics: the name says mock, fake, dummy, test or example. */
+export const ADJUSTMENT_TEST_NAME = "test-name";
+/** Generic secret heuristics: the match is inside a comment. */
+export const ADJUSTMENT_COMMENT_CONTEXT = "comment-context";
+/** Adjustments made by a secret detector from the value or the name alone. */
+export const SECRET_VALUE_ADJUSTMENTS: readonly string[] = [
+  ADJUSTMENT_PLACEHOLDER,
+  ADJUSTMENT_UNLIKELY_VALUE,
+  ADJUSTMENT_TEST_NAME,
+];
 export const ADJUSTMENT_DEV_DEPENDENCY = "dev-dependency";
 export const ADJUSTMENT_OPTIONAL_DEPENDENCY = "optional-dependency";
 export const ADJUSTMENT_PATH_CONTEXT_PREFIX = "path-context:";

@@ -1,0 +1,148 @@
+/*
+ * Comment ranges
+ * --------------
+ * Which columns of which lines of a source file are inside a comment. Used
+ * by the generic secret heuristics only, to lower a match in a comment by
+ * one step (`comment-context`): an example in a Javadoc block is not code.
+ *
+ * This is a small scanner of its own, not the rule lexers: it has to answer
+ * for every line of every file the secret scan reads, and a wrong answer
+ * costs one confidence step of a heuristic finding, nothing else. It knows
+ * string literals (so `"http://x"` starts no comment), `//` and `/* *\/` in
+ * the C-like languages and `#` in Python. One pass, linear in the file size.
+ */
+
+export type CommentRanges = Map<number, Array<[number, number]>>;
+
+const CLIKE = new Set(["csharp", "java", "javascript", "typescript", "go", "c", "cpp", "rust"]);
+
+/** True when the language has comment syntax this module knows. */
+export function hasCommentSyntax(language: string): boolean {
+  return CLIKE.has(language) || language === "python";
+}
+
+/**
+ * Comment ranges of a file: zero-based line number to `[start, end)` column
+ * pairs. An empty map for a language this module does not know.
+ */
+export function commentRanges(lines: readonly string[], language: string): CommentRanges {
+  const ranges: CommentRanges = new Map();
+  const python = language === "python";
+  if (!python && !CLIKE.has(language)) return ranges;
+  const add = (line: number, start: number, end: number): void => {
+    if (end <= start) return;
+    const list = ranges.get(line);
+    if (list) list.push([start, end]);
+    else ranges.set(line, [[start, end]]);
+  };
+  // What is open at the start of a line: a block comment, or a string that
+  // may span lines (its closing token).
+  let block = false;
+  let longString: string | undefined;
+  const multilineBacktick = language === "javascript" || language === "typescript" || language === "go";
+  for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
+    const line = lines[lineNumber] as string;
+    let index = 0;
+    if (block) {
+      const close = line.indexOf("*/");
+      if (close < 0) {
+        add(lineNumber, 0, line.length);
+        continue;
+      }
+      add(lineNumber, 0, close + 2);
+      index = close + 2;
+      block = false;
+    } else if (longString !== undefined) {
+      const close = line.indexOf(longString);
+      if (close < 0) continue;
+      index = close + longString.length;
+      longString = undefined;
+    }
+    while (index < line.length) {
+      const char = line[index] as string;
+      if (python) {
+        if (char === "#") {
+          add(lineNumber, index, line.length);
+          break;
+        }
+        if (char === '"' || char === "'") {
+          const triple = char.repeat(3);
+          if (line.startsWith(triple, index)) {
+            const close = line.indexOf(triple, index + 3);
+            if (close < 0) {
+              longString = triple;
+              break;
+            }
+            index = close + 3;
+            continue;
+          }
+          index = closeOfString(line, index, char);
+          continue;
+        }
+        index += 1;
+        continue;
+      }
+      if (char === "/" && line[index + 1] === "/") {
+        add(lineNumber, index, line.length);
+        break;
+      }
+      if (char === "/" && line[index + 1] === "*") {
+        const close = line.indexOf("*/", index + 2);
+        if (close < 0) {
+          add(lineNumber, index, line.length);
+          block = true;
+          break;
+        }
+        add(lineNumber, index, close + 2);
+        index = close + 2;
+        continue;
+      }
+      if (char === '"') {
+        index = closeOfString(line, index, char);
+        continue;
+      }
+      if (char === "`" && multilineBacktick) {
+        const close = closeOfString(line, index, char);
+        if (close > line.length) {
+          longString = "`";
+          break;
+        }
+        index = close;
+        continue;
+      }
+      if (char === "'") {
+        // A character literal or a JavaScript string; a Rust lifetime or an
+        // apostrophe with no close nearby is skipped as one character.
+        const close = closeOfString(line, index, char);
+        const js = language === "javascript" || language === "typescript";
+        index = close <= line.length && (js || close - index <= 10) ? close : index + 1;
+        continue;
+      }
+      index += 1;
+    }
+  }
+  return ranges;
+}
+
+/**
+ * Index after the quote that closes the string opened at `open`; one past
+ * `line.length + 1` when the line ends first.
+ */
+function closeOfString(line: string, open: number, quote: string): number {
+  let index = open + 1;
+  while (index < line.length) {
+    const char = line[index];
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === quote) return index + 1;
+    index += 1;
+  }
+  return line.length + 2;
+}
+
+/** True when the column of the line is inside a comment. */
+export function inComment(ranges: CommentRanges, line: number, column: number): boolean {
+  return ranges.get(line)?.some(([start, end]) => column >= start && column < end) === true;
+}

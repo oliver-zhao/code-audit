@@ -598,7 +598,10 @@ code-audit scan <path> --untrusted
 ```
 
 `--untrusted` implies `--no-ignore-file --no-baseline --no-inline-ignore
---include-tests --include-dev --include-placeholders`, reads the directories
+--include-tests --include-dev --include-placeholders` (except that the two
+heuristic secret detectors keep their lowering in test paths and for
+placeholder and made-up values; see
+[docs/security-model.md](docs/security-model.md#heuristic-secret-detectors)), reads the directories
 that are skipped by default (`build`, `dist`, `vendor`, `node_modules`, ...;
 not `.git`) and the tool's own adapter files and earlier reports. Expect more
 findings and a longer scan.
@@ -629,7 +632,7 @@ guarantees are in [docs/security-model.md](docs/security-model.md).
 | `--no-inline-ignore` | off | Do not honour `code-audit:ignore` comments. |
 | `--include-tests` | off | Do not lower confidence in test, docs, example, vendored and generated paths. |
 | `--include-dev` | off | Count advisories in dev and optional dependencies at full weight. |
-| `--include-placeholders` | off | Report placeholder-looking secrets at the detector's normal confidence. |
+| `--include-placeholders` | off | Report placeholder-looking secrets at the detector's normal confidence; for `secret-generic-assignment` and `secret-url-credentials` also prose, made-up data and mock or test names. |
 | `--untrusted` | off | All of the six flags above, plus default-excluded directories. |
 | `--baseline <file>` | `<path>/.code-audit-baseline.json` if present | Baseline to compare with. |
 | `--no-baseline` | off | Use no baseline. |

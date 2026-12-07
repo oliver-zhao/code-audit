@@ -30,6 +30,15 @@ import {
  *    way is counted in a WARNING on the report cover and in the terminal and
  *    CI summaries (`summary.reductions`), and `--include-tests` (or
  *    `--untrusted`) turns the lowering off.
+ * 5. The two heuristic secret detectors (`secret-generic-assignment`,
+ *    `secret-url-credentials`, and the generic rule of Gitleaks) are the
+ *    exception in both directions. In a TEST path they go straight to low,
+ *    in any kind of file but a CI definition or an agent instruction file:
+ *    a `password: "..."` in a test is fixture data far more often than a
+ *    credential. And `--untrusted` alone does not turn that off (only an
+ *    explicit `--include-tests` does): the heuristic can be avoided by
+ *    renaming one variable, so keeping it strict buys no protection against
+ *    someone who controls the repository; see docs/security-model.md.
  */
 
 const TEST_DIRS = new Set([
@@ -43,6 +52,12 @@ const TEST_DIRS = new Set([
   // Rust: Criterion benchmarks and cargo-fuzz targets.
   "benches",
   "fuzz",
+  // End-to-end and integration suites kept outside `test/`.
+  "e2e",
+  "integration-test",
+  "integration-tests",
+  "integrationtest",
+  "integrationtests",
 ]);
 const DOCS_DIRS = new Set(["docs", "doc"]);
 const EXAMPLE_DIRS = new Set(["examples", "example", "samples", "demo", "tutorial"]);
@@ -51,6 +66,8 @@ const VENDORED_DIRS = new Set(["vendor", "third_party", "node_modules", "bower_c
 const PUBLIC_VENDORED_DIRS = new Set(["libraries", "vendor", "lib"]);
 /** Test directories named `test-<something>/` (for example `test-node/`, `test-electron/`). */
 const TEST_DIR_PREFIX = /^test-[\w-]+$/;
+/** `server-agent-e2e/`, `e2e-tests/`, `api-integration-test/`, `web-integration-tests/`. */
+const TEST_DIR_AFFIX = /^(?:[\w-]+-e2e|e2e-[\w-]+|[\w-]+-integration-tests?)$/;
 const GENERATED_DIRS = new Set(["dist", "build"]);
 
 const TEST_FILE =
@@ -85,7 +102,7 @@ export function classifyPath(relPath: string): PathContext | undefined {
     return "vendored";
   }
   if (inDir(GENERATED_DIRS) || GENERATED_FILE.test(base)) return "generated";
-  if (inDir(TEST_DIRS) || dirs.some((dir) => TEST_DIR_PREFIX.test(dir)) || TEST_FILE.test(base)) return "test";
+  if (inDir(TEST_DIRS) || dirs.some((dir) => TEST_DIR_PREFIX.test(dir) || TEST_DIR_AFFIX.test(dir)) || TEST_FILE.test(base)) return "test";
   if (inDir(EXAMPLE_DIRS)) return "example";
   if (inDir(DOCS_DIRS) || DOCS_FILE.test(base)) return "docs";
   return undefined;
@@ -211,6 +228,35 @@ export function isFormatCredentialRule(ruleId: string): boolean {
   return FORMAT_CREDENTIAL_RULE.test(ruleId);
 }
 
+/**
+ * The secret detectors that go by a name or a URL shape, not by the format
+ * of the value: `name = "value"`, credentials in a URL, and the generic rule
+ * of Gitleaks (listed as `generic-api-key` in `provenance.rules` of a merged
+ * finding).
+ */
+const HEURISTIC_SECRET_RULE =
+  /^(?:secret-generic-assignment|secret-url-credentials|gitleaks-generic-api-key|generic-api-key)$/;
+
+export function isHeuristicSecretRule(ruleId: string): boolean {
+  return HEURISTIC_SECRET_RULE.test(ruleId);
+}
+
+function ruleIdsOf(finding: Pick<Finding, "ruleId" | "provenance">): string[] {
+  const rules = (finding.provenance as { rules?: unknown }).rules;
+  return [
+    finding.ruleId,
+    ...(Array.isArray(rules) ? rules.filter((rule): rule is string => typeof rule === "string") : []),
+  ];
+}
+
+/**
+ * True when every rule behind the finding is a heuristic secret detector. A
+ * finding that a provider-format rule also reported is not one.
+ */
+export function isHeuristicSecretFinding(finding: Pick<Finding, "ruleId" | "provenance">): boolean {
+  return ruleIdsOf(finding).every((ruleId) => isHeuristicSecretRule(ruleId));
+}
+
 /** What the scan knows about the file a finding is in. */
 export interface PathContextFile {
   pathContext?: PathContext;
@@ -231,11 +277,7 @@ export function pathContextExemption(
   file: PathContextFile | undefined,
   options: { ignoreSeverity?: boolean } = {},
 ): string | undefined {
-  const rules = (finding.provenance as { rules?: unknown }).rules;
-  const ruleIds = [
-    finding.ruleId,
-    ...(Array.isArray(rules) ? rules.filter((rule): rule is string => typeof rule === "string") : []),
-  ];
+  const ruleIds = ruleIdsOf(finding);
   if (ruleIds.some((ruleId) => isProviderCredentialRule(ruleId))) return "provider-credential";
   if (ruleIds.some((ruleId) => isFormatCredentialRule(ruleId))) return "format-credential";
   if (!options.ignoreSeverity && finding.severity === "critical" && finding.confidence === "high") {
@@ -253,6 +295,12 @@ export function pathContextExemption(
 export interface PathContextOptions {
   /** `--include-tests`: record the context but do not lower any confidence. */
   includeTests?: boolean;
+  /**
+   * The same for the heuristic secret detectors, which `--untrusted` alone
+   * does not switch off: true only when `--include-tests` was given.
+   * Defaults to `includeTests`.
+   */
+  includeTestsHeuristic?: boolean;
   /**
    * Do not exempt critical, high-confidence findings: for an external engine
    * whose severities are its own (Trivy), not those of a reviewed rule.
@@ -276,9 +324,16 @@ export function applyPathContext<T extends Finding>(
   const context = file ? file.pathContext : classifyPath(finding.file);
   if (!context) return finding;
   const tagged: T = { ...finding, pathContext: context };
-  if (options.includeTests) return tagged;
+  const heuristic = isHeuristicSecretFinding(finding);
+  if (heuristic ? (options.includeTestsHeuristic ?? options.includeTests) : options.includeTests) return tagged;
   // A header comment is free for whoever wrote the file: record, do not lower.
   if (file?.pathContextSource === "header") return tagged;
+  // A heuristic secret hit in test code: fixture data, straight to low. CI
+  // definitions and agent instruction files keep it (they are not test code
+  // wherever they lie).
+  if (heuristic && context === "test" && !isCiFile(finding.file) && !isAgentInstructionFile(finding.file)) {
+    return lowerConfidence(tagged, `${ADJUSTMENT_PATH_CONTEXT_PREFIX}${context}`, "low");
+  }
   if (pathContextExemption(finding, file, { ignoreSeverity: options.ignoreSeverityExemption === true }) !== undefined) {
     return tagged;
   }

@@ -148,9 +148,9 @@ Starts a scan in the background and returns immediately.
 | `noBaseline` | boolean | false | Use no baseline (`--no-baseline`). |
 | `failOnExisting` | boolean | false | Baseline findings count toward the exit code (`--fail-on-existing`). |
 | `noInlineIgnore` | boolean | false | Do not honour `code-audit:ignore` comments (`--no-inline-ignore`). |
-| `includeTests` | boolean | false | No confidence lowering by path context (`--include-tests`). |
+| `includeTests` | boolean | false | No confidence lowering by path context (`--include-tests`). `untrusted` alone keeps it for the heuristic secret detectors. |
 | `includeDev` | boolean | false | Dev and optional dependency advisories at full weight (`--include-dev`). |
-| `includePlaceholders` | boolean | false | Placeholder-looking secrets at normal confidence (`--include-placeholders`). |
+| `includePlaceholders` | boolean | false | Placeholder-looking secrets at normal confidence (`--include-placeholders`); also undoes `unlikely-value` and `test-name`. |
 | `noIgnoreFile` | boolean | false | Do not apply `.code-audit-ignore` (`--no-ignore-file`). |
 | `vex` | list of strings | none | VEX documents (OpenVEX v0.2.0 or CycloneDX VEX) applied to dependency findings (`--vex`; at most 64). Every path must resolve inside the audit root (`PATH_OUTSIDE_ROOT` otherwise, also when the file has moved outside it by the time the scan reads it), so it counts as a file of the repository: not applied with `untrusted`. See [vex.md](vex.md). |
 | `noRepoVex` | boolean | false | Do not read `vex.json` and `.vex/*.json` of the root (`--no-repo-vex`). |
