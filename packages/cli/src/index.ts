@@ -100,7 +100,9 @@ Usage:
                         send the summary of a run (counts, and for each
                         finding its rule, severity, location and title; never
                         evidence or a secret value) to a monitoring service.
-                        The token is read from CODE_AUDIT_UPLOAD_TOKEN only.
+                        The token is read from CODE_AUDIT_UPLOAD_TOKEN only
+                        (--token is refused: an argument is visible in the
+                        process list and in CI logs).
                         --dry-run prints what would be sent and sends nothing.
                         Exit code 0 also when the service cannot be reached
                         (a warning is printed); 2 for a usage error

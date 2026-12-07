@@ -20,8 +20,9 @@ code-audit upload <run> --dry-run             # print what would be sent; nothin
 | `--root <dir>` | The project the run id belongs to, as for the other run commands. |
 
 **The token** is read from the environment variable `CODE_AUDIT_UPLOAD_TOKEN`
-and sent as `Authorization: Bearer <token>`. There is no flag for it: a
-command line is visible in the process list and in CI logs. No output of
+and sent as `Authorization: Bearer <token>`. There is no flag for it
+(`--token` is refused with an error): a command line is visible in the
+process list and in CI logs. No output of
 the command contains the token.
 
 **Request:** one `POST` with `Content-Type: application/json`, 30 seconds per

@@ -17,6 +17,7 @@ Current for this version of the code.
 | [skill-scan.md](skill-scan.md) | `code-audit skill`: vetting a skill or plugin before install, verdicts, archive and git handling. |
 | [engines.md](engines.md) | Optional external engines; Trivy (misconfigurations and licenses): flags, offline and untrusted behaviour, dedupe with the built-in IaC rules. |
 | [upload.md](upload.md) | `code-audit upload`: the summary of a run for a monitoring service; the payload (schemaVersion 1), what is never sent, answers and exit codes. |
+| [unattended-review.md](unattended-review.md) | **Design proposal, not implemented:** review of findings by a coding agent in CI with nobody present; what such a verdict may and may not do. |
 | [base-images.md](base-images.md) | Dockerfile base images: what the built-in rules check from the text (tag, digest, end of life), the end-of-life table, and what needs an image scanner. |
 | [security-model.md](security-model.md) | Threat model, guarantees and non-guarantees, repository-controlled mechanisms. |
 | [github-action.md](github-action.md) | The GitHub Action: inputs, outputs, diff mode, permissions, fork pull requests, comments, threat model. |
