@@ -1,0 +1,17 @@
+# Base images past their end of life (state of December 2026), and tags
+# without a digest.
+FROM ubuntu:18.04 AS a
+FROM debian:buster-slim AS b
+FROM docker.io/library/alpine:3.15 AS c
+FROM centos:7 AS d
+FROM node:16-alpine AS e
+FROM python:3.8-slim AS f
+FROM openjdk:17-jdk AS g
+FROM mcr.microsoft.com/dotnet/aspnet:6.0 AS h
+FROM eclipse-temurin:17-jre-focal AS i
+FROM registry.example.com:5000/mirror/node:20.11-buster AS j
+# Supported, but named by a tag alone.
+FROM eclipse-temurin:21-jre-jammy AS k
+FROM nginx:1.30-alpine
+USER 101
+CMD ["nginx", "-g", "daemon off;"]

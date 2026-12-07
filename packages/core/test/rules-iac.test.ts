@@ -111,7 +111,9 @@ describe("Dockerfile rules", () => {
     expect(
       scan({
         Dockerfile: lines(
-          "FROM alpine:3.20",
+          // A supported release pinned by digest: the base-image rules of
+          // 0.7.2 (end of life, tag without digest) have nothing to say.
+          `FROM alpine:3.22@sha256:${"0123456789abcdef".repeat(4)}`,
           "# RUN curl https://example.invalid/i.sh | sh",
           'RUN curl -fsSL https://example.invalid/t.tgz -o t.tgz && echo "abc  t.tgz" | sha256sum -c -',
           "RUN curl -fsSL https://api.example.invalid/x | python3 -c 'import json,sys; print(json.load(sys.stdin))'",
@@ -645,5 +647,112 @@ describe("review fixes", () => {
         ),
       }, /gcp-public|credentials/),
     ).toEqual([]);
+  });
+});
+
+describe("Dockerfile base images", () => {
+  const DIGEST = `sha256:${"0123456789abcdef".repeat(4)}`;
+  const baseRules = (from: string[]): string[] =>
+    scanRules(
+      inventory(
+        (() => {
+          const root = path.join(temp, `base-${Math.random().toString(36).slice(2)}`);
+          writeFile(root, "Dockerfile", `${from.map((image) => `FROM ${image}`).join("\n")}\nUSER 1000\n`);
+          return root;
+        })(),
+      ).files,
+      ruleSet,
+      { inlineIgnore: false },
+    )
+      .hits.filter((hit) => /^dockerfile-(?:eol-base-image|base-image-not-pinned|latest-tag|untagged-base-image)$/.test(hit.rule.id))
+      .map((hit) => `${hit.line} ${hit.rule.id.replace("dockerfile-", "")}`)
+      .sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10));
+
+  it("reports releases past their end of life, once per FROM line", () => {
+    const eol = [
+      "ubuntu:18.04",
+      "ubuntu:20.04",
+      "ubuntu:focal-20240216",
+      "ubuntu:25.10",
+      "debian:11",
+      "debian:11.9-slim",
+      "debian:bullseye-slim",
+      "debian:buster",
+      "docker.io/library/alpine:3.15",
+      "library/alpine:3.21.2",
+      "alpine:3.9",
+      "centos:7",
+      "centos:stream8",
+      "node:16-alpine",
+      "node:20.11.1",
+      "node:21",
+      "python:2.7.18-slim",
+      "python:3.8-slim",
+      "python:3.10",
+      "php:7.4-fpm",
+      "php:8.1-apache",
+      "golang:1.21",
+      "golang:1.25.3-alpine",
+      "ruby:3.2",
+      "postgres:13",
+      "postgres:9.6",
+      "openjdk:17-jdk",
+      "mcr.microsoft.com/dotnet/aspnet:6.0",
+      "mcr.microsoft.com/dotnet/sdk:9.0-alpine",
+      "eclipse-temurin:17-jre-focal",
+      "registry.example.com:5000/mirror/node:22.1-buster",
+      "ghcr.io/acme/tool:2.0-alpine3.18",
+      "--platform=linux/amd64 debian:10 AS build",
+    ];
+    expect(baseRules(eol)).toEqual(eol.map((_, index) => `${index + 1} eol-base-image`));
+  });
+
+  it("does not report supported releases, and asks for a digest only when a tag stands alone", () => {
+    const supported = [
+      "ubuntu:22.04",
+      "ubuntu:24.04",
+      "ubuntu:26.04",
+      "ubuntu:noble",
+      "debian:12",
+      "debian:12.7-slim",
+      "debian:trixie",
+      "alpine:3.22",
+      "alpine:3.22.1",
+      "quay.io/centos/centos:stream10",
+      "node:22",
+      "node:24-alpine",
+      "node:22-bookworm-slim",
+      "python:3.11",
+      "python:3.13-slim",
+      "python:3",
+      "php:8.2-fpm",
+      "golang:1.26",
+      "ruby:3.3",
+      "postgres:15",
+      "postgres:17-alpine",
+      "eclipse-temurin:21-jre-jammy",
+      "nginx:1.30-alpine",
+      "mcr.microsoft.com/dotnet/aspnet:10.0",
+      "ghcr.io/acme/tool:2.0-alpine3.22",
+      "myorg/debian-tools:11",
+    ];
+    // Tag alone: the hotspot, and nothing else.
+    expect(baseRules(supported)).toEqual(supported.map((_, index) => `${index + 1} base-image-not-pinned`));
+    // With a digest: nothing.
+    expect(baseRules(supported.map((image) => `${image}@${DIGEST}`))).toEqual([]);
+    // Nothing to judge: scratch, an earlier stage, a build argument, a
+    // registry port without a tag (the untagged rule's case).
+    expect(baseRules(["scratch", "ubuntu:24.04 AS build", "build", "${BASE_IMAGE}", "$BASE:1.0", "node:${NODE_VERSION}-alpine"])).toEqual([
+      "2 base-image-not-pinned",
+    ]);
+    expect(baseRules(["registry.example.com:5000/team/base", "node:latest", "node"])).toEqual([
+      "1 untagged-base-image",
+      "2 latest-tag",
+      "3 untagged-base-image",
+    ]);
+    // The deprecated image without a tag: both facts are reported.
+    expect(baseRules(["openjdk"])).toEqual(["1 eol-base-image", "1 untagged-base-image"]);
+    // An end-of-life image with a digest is still past its end of life.
+    expect(baseRules([`debian:10@${DIGEST}`])).toEqual(["1 eol-base-image"]);
   });
 });

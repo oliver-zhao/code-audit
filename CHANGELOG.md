@@ -18,6 +18,23 @@ written by 0.7.1 still matches the same findings.
 
 ### Added
 
+- **Dockerfile base images.** Two rules, and a design note that says what
+  can be decided from the text and what needs an image scanner
+  ([docs/base-images.md](docs/base-images.md)):
+  - `dockerfile-eol-base-image` (finding, medium): the tag names a release
+    without free security updates, from a table dated 7 December 2026:
+    `ubuntu`, `debian`, `alpine`, `centos`, `node`, `python`, `php`,
+    `golang`, `ruby`, `postgres`, the deprecated `openjdk` image, the .NET
+    images of `mcr.microsoft.com`, and distribution suffixes of any image
+    (`-buster`, `-focal`, `-alpine3.18`). The table ages with the release
+    you run.
+  - `dockerfile-base-image-not-pinned` (hotspot, low): a tag without a
+    digest. Never counts toward the exit code. One result per `FROM` line:
+    the end-of-life finding replaces it.
+  - Not built: vulnerabilities of the packages inside an image; that needs
+    the image (`trivy image`), which code-audit does not pull.
+  - New findings and hotspots appear in existing projects; fingerprints of
+    existing findings do not change.
 - **Maven: versions from parent POMs and BOMs.** A `pom.xml` that leaves
   the version of a dependency to `dependencyManagement` was read for almost
   nothing: on a Spring Boot project all 14 dependencies were skipped with

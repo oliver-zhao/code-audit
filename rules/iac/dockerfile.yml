@@ -17,7 +17,61 @@ definitions:
   PIPE_TO_SHELL: '\b(?:curl|wget)\b[^|]{0,600}\|\s*(?:sudo\s+(?:-\S+\s+){0,3})?(?:(?:ba|z|da|k|a)?sh|python[23]?(?!\s+-c\b))\b(?![.\w-])|\b(?:ba|z)?sh\s+(?:-c\s+)?["\x27]?(?:<\(|\$\()\s*(?:curl|wget)\b'
   # Environment variable names that hold a credential (the name ends with it).
   SECRET_NAME: '\w{0,60}?(?:PASSWORD|PASSWD|SECRET(?:_KEY(?:_BASE)?)?|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|_PASS|_PWD)'
+  # Official images of Docker Hub, with or without the registry prefix.
+  OFFICIAL: '(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)/)?(?:library/)?'
+  # Releases without free security updates on 7 December 2026 (endoflife.date).
+  # Update with each release; see docs/base-images.md.
+  EOL_UBUNTU: 'ubuntu:(?:\d\.\d\d|1\d\.\d\d|2[01]\.\d\d|22\.10|23\.\d\d|24\.10|25\.\d\d|precise|trusty|xenial|bionic|focal|impish|kinetic|lunar|mantic|oracular|plucky|questing)(?![\w.])'
+  EOL_DEBIAN: 'debian:(?:(?:[1-9]|1[01])(?:\.\d+)?|wheezy|jessie|stretch|buster|bullseye)(?![\w.])'
+  EOL_ALPINE: 'alpine:(?:[12]\.\d+|3\.(?:1\d|2[01]|\d))(?:\.\d+)?(?![\w.])'
+  EOL_SUFFIX: '[\w.-]{1,120}:[\w.]{0,60}(?:-[\w.]{1,40}){0,6}-(?:(?:jessie|stretch|buster|bullseye|trusty|xenial|bionic|focal)|alpine3\.(?:1\d|2[01]|\d)(?:\.\d+)?)(?![\w.])'
 rules:
+  - id: dockerfile-eol-base-image
+    title: Dockerfile base image is past its end of life
+    title_zh: Dockerfile 基础镜像已停止维护
+    severity: medium
+    # The tag itself names the release; the table is as old as this rule file.
+    confidence: medium
+    cwe: CWE-1104
+    owasp: A06:2021
+    # One result per FROM line: the end-of-life finding, or else this hotspot.
+    group: dockerfile-base-image
+    languages: [dockerfile]
+    patterns:
+      - '{{FROM}}(?![^\s]*\$)\S'
+      - '{{FROM}}(?:{{OFFICIAL}}(?:{{EOL_UBUNTU}}|{{EOL_DEBIAN}}|{{EOL_ALPINE}}|centos:(?!stream(?:9|1\d)(?![\w.]))\S|node:(?:\d|1\d|2[0135])(?!\d)|python:(?:2(?:\.\d+){0,2}|3\.(?:10|\d))(?!\d)|php:(?:[4-7](?:\.\d+){0,2}|8\.[01])(?!\d)|golang:1\.(?:1\d|2[0-5]|\d)(?!\d)|ruby:(?:[12](?:\.\d+){0,2}|3\.[0-2])(?!\d)|postgres:(?:[6-9](?:\.\d+)?|1[0-4])(?!\d)|openjdk(?=[:@\s]|$))|mcr\.microsoft\.com/dotnet/(?:core/)?(?:aspnet|runtime|runtime-deps|sdk):[1-9]\.\d(?!\d)|(?:[\w.-]{1,100}(?::\d{1,5})?/){0,4}{{EOL_SUFFIX}})'
+    pathInclude: '{{DOCKERFILE}}'
+    message: The base image tag names a release that no longer receives security updates (state of December 2026), or an image that is no longer published; vulnerabilities found in it stay unpatched.
+    message_zh: 基础镜像的标签对应的版本已不再提供安全更新（截至 2026 年 12 月），或该镜像已停止发布；其中发现的漏洞不会再被修复。
+    remediation: Move to a supported release of the image (for example debian:12, ubuntu:24.04, alpine:3.22, node:22, python:3.13, eclipse-temurin instead of openjdk) and rebuild. docs/base-images.md lists what the rule knows.
+    remediation_zh: 换到仍在维护的版本（例如 debian:12、ubuntu:24.04、alpine:3.22、node:22、python:3.13，用 eclipse-temurin 代替 openjdk）并重新构建。规则认识的版本见 docs/base-images.md。
+    references:
+      - CWE-1104
+      - OWASP A06:2021
+      - https://endoflife.date
+  - id: dockerfile-base-image-not-pinned
+    title: Dockerfile base image has a tag but no digest
+    title_zh: Dockerfile 基础镜像只有标签，没有固定 digest
+    severity: low
+    confidence: low
+    kind: hotspot
+    cwe: CWE-1104
+    owasp: A06:2021
+    # One result per FROM line: the end-of-life finding, or else this hotspot.
+    group: dockerfile-base-image
+    languages: [dockerfile]
+    # A tag after the last path segment; `host:5000/image` has none. The
+    # latest tag has its own rule, and a name with a build argument or a
+    # digest is left alone.
+    pattern: '{{FROM}}(?![^\s]*[$@])\S{0,300}[\w)]:(?!latest(?![\w.-]))[\w][\w.-]{0,127}(?=\s|$)'
+    pathInclude: '{{DOCKERFILE}}'
+    message: The base image is named by a tag alone. A tag can be moved to other content, so the build is not reproducible and the image that was reviewed need not be the one that is built.
+    message_zh: 基础镜像只用标签指定。标签可以被改指到别的内容，因此构建不可复现，被审查过的镜像不一定是实际构建用的镜像。
+    remediation: Add the digest of the reviewed image to the tag (FROM node:22.11.0-alpine@sha256:<digest>) and let an update bot propose new digests.
+    remediation_zh: 在标签后加上已审查镜像的 digest（FROM node:22.11.0-alpine@sha256:<digest>），并用更新机器人提出新的 digest。
+    references:
+      - CWE-1104
+      - OWASP A06:2021
   - id: dockerfile-no-user
     title: Dockerfile does not declare a non-root user
     title_zh: Dockerfile 未声明非 root 用户

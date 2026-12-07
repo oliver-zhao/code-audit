@@ -59,7 +59,7 @@ the rule counts of your build.
 | **C# / .NET** | `.cs`, Razor `.cshtml` / `.razor`, `web.config` and other `*.config`, `appsettings*.json` | 57 | `packages.lock.json`, `*.csproj` / `*.fsproj` / `*.vbproj` (`PackageReference`), `Directory.Build.props` / `.targets`, `Directory.Packages.props`, `packages.config` |
 | **Rust** | `.rs` | 38 | `Cargo.lock` (with `Cargo.toml` and workspace members for direct/dev scope) |
 | **C / C++** | `.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx` | 46 | none |
-| **Dockerfile** | `Dockerfile`, `Dockerfile.*`, `*.dockerfile` | 13 | |
+| **Dockerfile** | `Dockerfile`, `Dockerfile.*`, `*.dockerfile` | 15 | |
 | **Docker Compose** | compose files | 10 | |
 | **Kubernetes manifests** | `.yml`, `.yaml` with `apiVersion` or `securityContext` | 26 | |
 | **Terraform** | `.tf`, `.tfvars` (AWS, Azure, GCP) | 35 | |
@@ -69,7 +69,7 @@ the rule counts of your build.
 | **Other recognised files** | HTML and templates (`.html`, `.jinja`, `.j2`, `.twig`, `.vue`, `.svelte`, `.ejs`, `.hbs`, ...), `.properties`, `.xml` (other than .NET `*.config`) | 0 (counted in coverage; secret detection only) | |
 | **Secrets** | every text file | detectors, not rules | |
 
-623 built-in rules in total: 406 report **findings** and 217 report
+625 built-in rules in total: 407 report **findings** and 218 report
 **hotspots** (a dangerous API with no visible attacker input: a reading list
 for the reviewer, never counted). Source files are matched one statement at
 a time, with comments ignored and a call split over several lines seen as
@@ -147,7 +147,7 @@ code-audit doctor
 ```text
 code-audit doctor (0.6.0)
 Node.js: 24.22.1 OK
-Rules: 623 built-in: 406 finding, 217 hotspot (<checkout>/rules)
+Rules: 625 built-in: 407 finding, 218 hotspot (<checkout>/rules)
 Opengrep rules: 47 (<checkout>/rules/opengrep)
 Active tier: Tier 0 + Tier 1
 External tools (detection only, not invoked):
@@ -281,7 +281,7 @@ code-audit scan examples/demo-app --offline --no-external --out /tmp/code-audit-
 ```text
 code-audit scan completed: 20261127T143732Z-479f2b6d
 Files: 8 scanned / 0 skipped, LOC 504
-Rules: 623
+Rules: 625
 Findings: 15 (critical 4, high 9, medium 1, low 1, info 0) at confidence >= medium
   by category: code 9, secrets 2, config/IaC 4, dependencies 0
 Low-confidence candidates: 0 (not counted above)
@@ -466,7 +466,7 @@ credential and configuration directories (`~/.ssh`, `~/.aws`, `~/.config`,
 
 | Engine | Needs | What it does |
 |---|---|---|
-| Built-in rules | Node only | 623 rules (406 findings, 217 hotspots); `code-audit doctor` prints the counts of your build. See [docs/rules.md](docs/rules.md). |
+| Built-in rules | Node only | 625 rules (407 findings, 218 hotspots); `code-audit doctor` prints the counts of your build. See [docs/rules.md](docs/rules.md). |
 | Built-in secret detection | Node only | Private keys, provider tokens (AWS, GitHub, Slack, ...), credentials in URLs, password and key assignments, and credential files (`.netrc`, `.pgpass`, `.npmrc`, `.pypirc` / `pip.conf`, Docker `auths`, kubeconfig). Values are masked in every output. |
 | Dependency advisories | Node only, network | Parses `package-lock.json`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml`, `go.mod`, `pom.xml` (direct dependencies; a version the pom leaves to a parent POM or an imported BOM is looked up in the parent `pom.xml` of the scanned tree and in POMs fetched from Maven Central), `packages.lock.json`, NuGet project files (`*.csproj`, `*.fsproj`, `*.vbproj`, `Directory.Build.props` / `.targets`, `Directory.Packages.props`, `packages.config`), `Cargo.lock` (with `Cargo.toml`) and queries OSV.dev. Only package names and versions are sent (to OSV.dev; to Maven Central the coordinates of parent POMs and BOMs). `--offline` skips the queries and the report says so. |
 | Opengrep (optional) | `opengrep` on `PATH` | Runs the 47 bundled Opengrep-syntax rules, including 37 taint rules (Python, JavaScript/TypeScript, Java, Go, C#, C) that follow request data to a sink inside one file. Every bundled rule was executed for real with Opengrep 1.33.1 on Linux during development; the test suite replays recorded output. |

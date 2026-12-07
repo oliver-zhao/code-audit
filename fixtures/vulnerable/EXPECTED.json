@@ -10787,6 +10787,104 @@
       "ruleId": "dep-typosquat",
       "language": "requirements",
       "kind": "hotspot"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 3,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 4,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 5,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 6,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 7,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 8,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 9,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 10,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 11,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 12,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.nouser",
+      "line": 1,
+      "ruleId": "dockerfile-eol-base-image",
+      "language": "dockerfile",
+      "kind": "finding"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 14,
+      "ruleId": "dockerfile-base-image-not-pinned",
+      "language": "dockerfile",
+      "kind": "hotspot"
+    },
+    {
+      "file": "iac/Dockerfile.base",
+      "line": 15,
+      "ruleId": "dockerfile-base-image-not-pinned",
+      "language": "dockerfile",
+      "kind": "hotspot"
+    },
+    {
+      "file": "iac/Dockerfile.deps",
+      "line": 1,
+      "ruleId": "dockerfile-base-image-not-pinned",
+      "language": "dockerfile",
+      "kind": "hotspot"
     }
   ],
   "opengrep": [

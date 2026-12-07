@@ -1,0 +1,19 @@
+# Supported releases, each pinned by digest: nothing to report.
+ARG BASE=eclipse-temurin:21-jre-jammy
+FROM ubuntu:24.04@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS tools
+FROM debian:12.7-slim@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS os
+FROM docker.io/library/alpine:3.22@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS small
+FROM node:22-bookworm-slim@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS web
+FROM python:3.13-slim@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS py
+FROM golang:1.26@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS go
+FROM postgres:16@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS db
+FROM quay.io/centos/centos:stream10@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS stream
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS net
+FROM registry.example.com:5000/team/base@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS internal
+# A build argument and an earlier stage are not image names to judge.
+FROM ${BASE} AS configurable
+FROM tools AS again
+FROM scratch
+COPY --from=web /srv/app /app
+USER 10001:10001
+CMD ["/app/run"]
