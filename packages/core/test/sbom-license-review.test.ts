@@ -274,7 +274,7 @@ describe("H2: yarn.lock and pom.xml are read", () => {
     ]);
     expect(by["junit:junit@4.12"]?.scope).toBe("dev");
     expect(by["com.example:sibling@2.5.0"]?.scope).toBe("optional");
-    expect(parsed.warnings.join("\n")).toContain("Maven results are partial");
+    expect(parsed.warnings.join("\n")).toContain("Maven has no lockfile");
     expect(parsed.warnings.join("\n")).toContain("org.slf4j:slf4j-api");
   });
 

@@ -67,8 +67,10 @@ resolved PyPI versions. A warning per manifest names the resolved packages,
 and the engine row of `coverage.json` counts them. A version that another
 project file of the same ecosystem pins (a `requirements-dev.txt`) is
 reported once, at that pin, not as resolved. When osv-scanner resolved a
-`pom.xml`, the built-in parser's "Maven results are partial" and "no matching
-lockfile found" warnings for it say so. `verify-fix` resolves the manifest
+`pom.xml` that has no resolved dependency list next to it, the built-in
+parser's "Maven has no lockfile" warning for it says so. (The built-in engine checks the transitive dependencies of a `pom.xml`
+itself when a resolved dependency list is committed next to it: see
+[maven.md](maven.md).) `verify-fix` resolves the manifest
 again with osv-scanner to check such a record (see
 [docs/reports.md](reports.md)). Pin Python
 sub-dependencies in a lockfile (`pip-compile`, `uv lock`, `poetry lock`) to

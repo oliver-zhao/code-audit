@@ -54,7 +54,7 @@ the rule counts of your build.
 |---|---|---:|---|
 | **Python** | `.py`, `.pyw` | 102 | `requirements*.txt` (with `-r` includes), `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml` |
 | **JavaScript / TypeScript** | `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` | 67 | `package-lock.json`, `pnpm-lock.yaml` |
-| **Java** | `.java`; Spring Boot `application*.yml` / `bootstrap*.yml` | 78 | `pom.xml` (direct dependencies; versions also from parent POMs and BOMs) |
+| **Java** | `.java`; Spring Boot `application*.yml` / `bootstrap*.yml` | 78 | `pom.xml` (direct dependencies, versions also from parent POMs and BOMs; all dependencies with a `dependency-tree.json` or `lockfile.json` next to it, see [docs/maven.md](docs/maven.md)) |
 | **Go** | `.go` | 50 | `go.mod` |
 | **C# / .NET** | `.cs`, Razor `.cshtml` / `.razor`, `web.config` and other `*.config`, `appsettings*.json` | 57 | `packages.lock.json`, `*.csproj` / `*.fsproj` / `*.vbproj` (`PackageReference`), `Directory.Build.props` / `.targets`, `Directory.Packages.props`, `packages.config` |
 | **Rust** | `.rs` | 38 | `Cargo.lock` (with `Cargo.toml` and workspace members for direct/dev scope) |
@@ -485,7 +485,7 @@ credential and configuration directories (`~/.ssh`, `~/.aws`, `~/.config`,
 |---|---|---|
 | Built-in rules | Node only | 630 rules (411 findings, 219 hotspots); `code-audit doctor` prints the counts of your build. See [docs/rules.md](docs/rules.md). |
 | Built-in secret detection | Node only | Private keys, provider tokens (AWS, GitHub, Slack, ...), credentials in URLs, password and key assignments, and credential files (`.netrc`, `.pgpass`, `.npmrc`, `.pypirc` / `pip.conf`, Docker `auths`, kubeconfig). Values are masked in every output. |
-| Dependency advisories | Node only, network | Parses `package-lock.json`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml`, `go.mod`, `pom.xml` (direct dependencies; a version the pom leaves to a parent POM or an imported BOM is looked up in the parent `pom.xml` of the scanned tree and in POMs fetched from Maven Central), `packages.lock.json`, NuGet project files (`*.csproj`, `*.fsproj`, `*.vbproj`, `Directory.Build.props` / `.targets`, `Directory.Packages.props`, `packages.config`), `Cargo.lock` (with `Cargo.toml`) and queries OSV.dev. Only package names and versions are sent (to OSV.dev; to Maven Central the coordinates of parent POMs and BOMs). `--offline` skips the queries and the report says so. |
+| Dependency advisories | Node only, network | Parses `package-lock.json`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml`, `go.mod`, `pom.xml` (direct dependencies; a version the pom leaves to a parent POM or an imported BOM is looked up in the parent `pom.xml` of the scanned tree and in POMs fetched from Maven Central; with a resolved dependency list next to it, `dependency-tree.json` of `mvn dependency:tree` or `lockfile.json` of maven-lockfile, the transitive dependencies as well: [docs/maven.md](docs/maven.md)), `packages.lock.json`, NuGet project files (`*.csproj`, `*.fsproj`, `*.vbproj`, `Directory.Build.props` / `.targets`, `Directory.Packages.props`, `packages.config`), `Cargo.lock` (with `Cargo.toml`) and queries OSV.dev. Only package names and versions are sent (to OSV.dev; to Maven Central the coordinates of parent POMs and BOMs). `--offline` skips the queries and the report says so. |
 | Opengrep (optional) | `opengrep` on `PATH` | Runs the 47 bundled Opengrep-syntax rules, including 37 taint rules (Python, JavaScript/TypeScript, Java, Go, C#, C) that follow request data to a sink inside one file. Every bundled rule was executed for real with Opengrep 1.33.1 on Linux during development; the test suite replays recorded output. |
 | Semgrep (optional) | `semgrep` on `PATH` | Fallback for the same rules when Opengrep is not installed. **Never executed in our testing.** |
 | OSV-Scanner (optional) | `osv-scanner` on `PATH` | A second dependency scan with its own lockfile parsers; results are merged with the built-in ones. Transitive versions it resolves itself are marked "resolved by osv-scanner" and shown without a line: Maven ones (from `pom.xml`) count like other dependency findings; floating PyPI ones (from an unlocked `requirements.txt`) are low-confidence, outside the headline. Neither is in the SBOM (see [docs/engines.md](docs/engines.md#osv-scanner)). Executed for real with 2.7.1. |
@@ -769,11 +769,14 @@ The scan prints the reason, for example
   without an exact version (`fastapi>=0.110`) are not checked, and the report
   says so in its summary. For a Python project, put a file with exact
   versions next to `requirements.txt`: `pip freeze > requirements-lock.txt`
-  in the environment the project runs in, or a `uv.lock` / `poetry.lock`. `pom.xml` is read for direct dependencies
-  only: versions come from the pom, its parent POMs and imported BOMs
-  (Spring Boot's `spring-boot-starter-parent` among them; fetched from
-  Maven Central, not offline), and transitive dependencies are not
-  resolved. Profiles, version ranges and repositories other than Maven
+  in the environment the project runs in, or a `uv.lock` / `poetry.lock`. Maven has no lockfile, and Maven is never run: a `pom.xml` on its own is
+  read for direct dependencies only. Versions come from the pom, its parent
+  POMs and imported BOMs (Spring Boot's `spring-boot-starter-parent` among
+  them; fetched from Maven Central, not offline), and transitive
+  dependencies are not resolved. To have them checked, commit a resolved
+  dependency list next to the pom
+  (`mvn dependency:tree -DoutputType=json -DoutputFile=dependency-tree.json`;
+  see [docs/maven.md](docs/maven.md)). Profiles, version ranges and repositories other than Maven
   Central are not read; what stays without a version is named in a warning
   and in the summary of the report. A NuGet project without its own
   `packages.lock.json` is checked for its direct references only; version

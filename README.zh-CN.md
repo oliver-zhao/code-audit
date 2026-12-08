@@ -34,7 +34,7 @@ code-audit scan .                     # 结束时打印报告位置：.audit/<ru
 |---|---|---:|---|
 | **Python** | `.py`、`.pyw` | 102 | `requirements*.txt`（含 `-r` 引用）、`poetry.lock`、`uv.lock`、`pdm.lock`、`Pipfile.lock`、`pylock.toml` |
 | **JavaScript / TypeScript** | `.js`、`.jsx`、`.mjs`、`.cjs`、`.ts`、`.tsx`、`.mts`、`.cts` | 67 | `package-lock.json`、`pnpm-lock.yaml` |
-| **Java** | `.java`；Spring Boot 的 `application*.yml` / `bootstrap*.yml` | 78 | `pom.xml`（仅直接依赖；版本也可来自 parent POM 和 BOM，联网时从 Maven Central 取这些 POM，只发送坐标） |
+| **Java** | `.java`；Spring Boot 的 `application*.yml` / `bootstrap*.yml` | 78 | `pom.xml`（仅直接依赖；版本也可来自 parent POM 和 BOM，联网时从 Maven Central 取这些 POM，只发送坐标；旁边有 `dependency-tree.json` 或 `lockfile.json` 时检查全部依赖，见 [docs/maven.md](docs/maven.md)） |
 | **Go** | `.go` | 50 | `go.mod` |
 | **C# / .NET** | `.cs`、Razor `.cshtml` / `.razor`、`web.config` 等 `*.config`、`appsettings*.json` | 57 | `packages.lock.json`、`*.csproj` / `*.fsproj` / `*.vbproj`（`PackageReference`）、`Directory.Build.props` / `.targets`、`Directory.Packages.props`、`packages.config` |
 | **Rust** | `.rs` | 38 | `Cargo.lock`（结合 `Cargo.toml` 和 workspace 成员区分直接依赖与开发依赖） |
@@ -306,12 +306,12 @@ code-audit scan fixtures/clean      --offline --no-external --out /tmp/ca-clean 
 
 - 内置规则一次只匹配一条语句。Python 按逻辑行切分；C#、Java、JavaScript/TypeScript、Go、C/C++、Rust 由共用的 C 系词法分析器按语句切分；Dockerfile 按指令切分（含 `\` 续行）；跨行的 XML 开始标签算一个单元。其他文件类型（YAML、JSON、Terraform、shell、Markdown、Razor 等）逐行匹配，Terraform 的 HCL 不做解析。词法分析器分不清代码和字符串时（字符串没闭合、文件在注释或括号里结束），会放宽处理：该区域按普通行匹配，并给出警告。规则不跨语句、跨文件跟踪数据。Opengrep 数据流规则只在单个文件内跟踪，并且不经过类方法。
 - 不覆盖：授权与业务逻辑、竞态条件、密码学设计，以及任何需要运行代码才能发现的问题。XSS 只覆盖 C# 和 Razor 视图，以及 Go、Java、JavaScript、Python、Rust 里直接写入响应的情况，不覆盖一般的 HTML 模板文件：模板（`.html`、`.jinja`、`.vue`、`.svelte` 等）能识别但没有规则，Vue 和 Svelte 文件里的 `<script>` 也不会当作 JavaScript 分析。Spring Boot 配置只检查 `application*.yml` / `bootstrap*.yml`，不检查 `.properties` 文件。
-- 依赖结果取决于 lockfile 或固定的版本号。没有确切版本的条目（如 `fastapi>=0.110`）不做漏洞检查，报告会在摘要里写明。Python 项目可以在 `requirements.txt` 旁边放一份带确切版本的文件：在项目实际运行的环境里执行 `pip freeze > requirements-lock.txt`，或使用 `uv.lock` / `poetry.lock`。`pom.xml` 只读取版本号为字面值的直接依赖。没有自己 `packages.lock.json` 的 NuGet 项目只检查直接引用；版本范围、浮动版本和无法解析的 MSBuild 属性只在警告中计数，不做检查。来自 git 仓库或非 crates.io 仓库的 crate 只在警告中计数，不做检查。`yarn.lock`、`go.sum`、`composer.lock` 内置引擎不解析。
+- 依赖结果取决于 lockfile 或固定的版本号。没有确切版本的条目（如 `fastapi>=0.110`）不做漏洞检查，报告会在摘要里写明。Python 项目可以在 `requirements.txt` 旁边放一份带确切版本的文件：在项目实际运行的环境里执行 `pip freeze > requirements-lock.txt`，或使用 `uv.lock` / `poetry.lock`。Maven 没有 lockfile，扫描也从不运行 Maven：单独一个 `pom.xml` 只检查直接依赖（版本来自 pom 本身、parent POM 和导入的 BOM），传递依赖不解析。要检查传递依赖，把 Maven 解析出的依赖清单提交到 `pom.xml` 旁边（`mvn dependency:tree -DoutputType=json -DoutputFile=dependency-tree.json`，或 maven-lockfile 插件的 `lockfile.json`），见 [docs/maven.md](docs/maven.md)；清单与 pom 不一致时会有警告，结果仍标为不完整。没有自己 `packages.lock.json` 的 NuGet 项目只检查直接引用；版本范围、浮动版本和无法解析的 MSBuild 属性只在警告中计数，不做检查。来自 git 仓库或非 crates.io 仓库的 crate 只在警告中计数，不做检查。`yarn.lock`、`go.sum`、`composer.lock` 内置引擎不解析。
 - 名为 `bin` 的目录默认不扫描（和 `build`、`dist`、`vendor` 等一样），Cargo 的 `src/bin` 除外；`--untrusted` 会读取它们。
 - Semgrep 作为 Opengrep 的替代被支持，但从未在测试中实际运行过。
 - Windows 没有测试过。
 
-本版本的变化和已知局限见 [CHANGELOG.md](CHANGELOG.md)（0.8.1）。在公开项目上的实测结果和当时发现的已知局限记录在早期开发阶段的报告 [docs/M4_REPORT.md](docs/M4_REPORT.md) 和 [docs/PY1_REPORT.md](docs/PY1_REPORT.md) 里，其中的数字早于 0.3.0。
+本版本的变化和已知局限见 [CHANGELOG.md](CHANGELOG.md)（0.9.0）。在公开项目上的实测结果和当时发现的已知局限记录在早期开发阶段的报告 [docs/M4_REPORT.md](docs/M4_REPORT.md) 和 [docs/PY1_REPORT.md](docs/PY1_REPORT.md) 里，其中的数字早于 0.3.0。
 
 ## 许可证
 

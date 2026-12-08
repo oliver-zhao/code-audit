@@ -80,6 +80,7 @@ import {
   writeRunState,
   assertRunFilesFit,
 } from "./runstore.js";
+import { MAVEN_DIRECT_ONLY } from "./pom.js";
 import { collectDependencies, runSca, manifestLockfileIssues, type HttpClient, type ScaResult } from "./sca.js";
 import { runTyposquat } from "./typosquat.js";
 import { scanSecrets } from "./secrets.js";
@@ -1944,7 +1945,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     for (let index = 0; index < warnings.length; index += 1) {
       const warning = warnings[index] as string;
       const file = [...osvResolved].find(
-        (name) => warning.startsWith(`${name}: Maven results are partial`) || warning.startsWith(`${name}: no matching lockfile found`),
+        (name) => warning.startsWith(`${name}: ${MAVEN_DIRECT_ONLY}`),
       );
       if (file) warnings[index] = `${warning} (built-in parser; osv-scanner resolved the transitive dependencies of ${file}: see "resolved by osv-scanner")`;
     }

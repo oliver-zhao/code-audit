@@ -89,8 +89,12 @@ A dependency file whose dependencies are missing or only partly read makes
 the inventory **incomplete**: a manifest without a lockfile (`package.json`,
 `pyproject.toml`, `Pipfile`, `Cargo.toml`, `composer.json`), a lockfile that
 yielded nothing (a parse failure, an unsupported format such as
-`composer.lock`), and every `pom.xml`: Maven results are partial, since only
-the direct dependencies of each pom.xml are read. Their versions are
+`composer.lock`), and a `pom.xml` without a resolved dependency list next to
+it (`dependency-tree.json` or `lockfile.json`, see [maven.md](maven.md); a
+list that does not match its pom counts as none): Maven has no lockfile,
+and only the direct dependencies of such a pom.xml are read. With a list
+that matches, the SBOM holds every artifact of the list and the pom is
+complete. The versions of the direct dependencies are
 literal, resolve from `<properties>` or `${project.version}`, or come from
 `dependencyManagement`: the pom's own, that of a parent `pom.xml` in the
 scanned tree (`relativePath`), and, unless the scan is offline, that of

@@ -18,7 +18,8 @@ import {
   toPosixRelative,
   validateAuditRoot,
 } from "./pathJail.js";
-import { parsePomModel, parsePomXml } from "./pom.js";
+import { parsePomModel, parsePomXml, type ParsedPom } from "./pom.js";
+import { MAVEN_RELOCATED_HINT, MAVEN_RESOLVED_LIST_NAMES, isMavenResolvedListName, mavenListMismatches, parseMavenResolvedList, type MavenResolvedList } from "./mavenResolved.js";
 import { coordinateKey, mavenCentralPomUrl, pomSources, type MavenPomStore } from "./pomResolve.js";
 import { mergeScope, parsePackageLock, parsePnpmLock, parseYarnLock, workspacePatterns } from "./jsLockfiles.js";
 import { parseTomlSubset, type TomlTable, type TomlValue } from "./toml.js";
@@ -2057,6 +2058,15 @@ export function parseLockfile(
               : {}),
           }),
       });
+    case "dependency-tree.json":
+    case "lockfile.json": {
+      // A resolved dependency list of a Maven project. In a scan it is read
+      // together with the pom.xml next to it (collectDependencies).
+      const list = parseMavenResolvedList(content, relPath);
+      return "problem" in list
+        ? { packages: [], warnings: [`${relPath}: not a resolved Maven dependency list that can be read: it ${list.problem}`] }
+        : { packages: list.packages, warnings: [] };
+    }
     case "packages.lock.json":
       return parsePackagesLock(content, relPath, options.directNames);
     case "Cargo.lock":
@@ -2137,6 +2147,10 @@ function manifestHygieneWarnings(inventory: InventoryResult): string[] {
   for (const manifest of inventory.manifests) {
     if (manifest.isLockfile) continue;
     const base = path.basename(manifest.relPath);
+    // Maven has no lockfile to miss: the pom.xml is read itself, and says
+    // what it could not know (pom.ts) unless a resolved dependency list is
+    // next to it (mavenResolved.ts).
+    if (base === "pom.xml") continue;
     const dir = dirOf(manifest.relPath);
     const present = byDir.get(dir) ?? new Set<string>();
     if (
@@ -3071,11 +3085,89 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   for (const warning of warnings) {
     const at = warning.indexOf(": no matching lockfile found");
     if (at > 0 && coveredByAncestorLock(warning.slice(0, at))) continue;
-    // A pom.xml is read itself (below).
-    if (at > 0 && path.posix.basename(warning.slice(0, at)) !== "pom.xml") {
-      markIncomplete(warning.slice(0, at), "manifest without a lockfile: its dependencies are not listed");
+    if (at > 0) markIncomplete(warning.slice(0, at), "manifest without a lockfile: its dependencies are not listed");
+  }
+  // Maven: the resolved dependency list next to a pom.xml, the first of the
+  // known names that the inventory took as one.
+  const mavenLists = new Map<string, string[]>();
+  for (const name of MAVEN_RESOLVED_LIST_NAMES) {
+    for (const entry of options.inventory.lockfiles) {
+      if (path.posix.basename(entry.relPath) !== name) continue;
+      const dir = dirOf(entry.relPath);
+      mavenLists.set(dir, [...(mavenLists.get(dir) ?? []), entry.relPath]);
     }
   }
+  const pomDirs = new Set(
+    options.inventory.manifests.filter((manifest) => path.posix.basename(manifest.relPath) === "pom.xml").map((manifest) => dirOf(manifest.relPath)),
+  );
+  /**
+   * A pom.xml with a resolved dependency list next to it: the list gives
+   * the dependencies, transitive ones included, when it matches the pom.
+   * A list that cannot be read leaves the pom as it is read without one; a
+   * list that does not match is read as well, and the result is incomplete.
+   */
+  const withMavenList = (pom: string, content: string, parsed: ParsedDependencies): { parsed: ParsedDependencies; incomplete?: string } => {
+    const directOnly = "Maven: direct dependencies of this pom.xml only (no transitive resolution)";
+    const shownPom = pom.split(": ").join(":");
+    const dir = dirOf(pom);
+    // A file of one of the names that is there and was not taken as a list
+    // is said out loud.
+    const notes: string[] = [];
+    for (const name of MAVEN_RESOLVED_LIST_NAMES) {
+      const rel = dir === "." || dir === "" ? name : `${dir}/${name}`;
+      const skipped = options.inventory.skipped.find((entry) => entry.relPath === rel);
+      if (skipped) {
+        notes.push(`${rel.split(": ").join(":")}: not read as the resolved dependency list of ${shownPom} (${skipped.reason})`);
+      } else if (name === "dependency-tree.json" && !(mavenLists.get(dir) ?? []).includes(rel) && options.inventory.files.some((file) => file.relPath === rel)) {
+        notes.push(`${rel.split(": ").join(":")}: not read as the resolved dependency list of ${shownPom}: it is not the JSON output of mvn dependency:tree`);
+      }
+    }
+    // The first list that can be read is the one that counts.
+    let list: MavenResolvedList | undefined;
+    let listRel = "";
+    for (const candidate of mavenLists.get(dir) ?? []) {
+      const read = readJailedFile(options.root, candidate);
+      const result = "error" in read ? { problem: `could not be read (${read.error})` } : parseMavenResolvedList(read.content, candidate);
+      if ("problem" in result) {
+        notes.push(`${candidate.split(": ").join(":")}: not used as the resolved dependency list of ${shownPom}: it ${result.problem}`);
+        continue;
+      }
+      list = result;
+      listRel = candidate;
+      break;
+    }
+    if (list === undefined) {
+      return { parsed: notes.length > 0 ? { ...parsed, warnings: [...parsed.warnings, ...notes] } : parsed, incomplete: directOnly };
+    }
+    const pomInfo = parsed as Partial<ParsedPom>;
+    const model = parsePomModel(content);
+    const mismatches = mavenListMismatches(list, {
+      ...(model.groupId ?? model.parent?.groupId ? { groupId: (model.groupId ?? model.parent?.groupId) as string } : {}),
+      ...(model.artifactId ? { artifactId: model.artifactId } : {}),
+      packages: parsed.packages,
+      unresolved: pomInfo.unresolved ?? [],
+    });
+    const resolution = pomInfo.resolutionWarnings ?? [];
+    if (mismatches.length === 0) {
+      // The list answers what the pom alone could not.
+      return { parsed: { packages: list.packages, warnings: [...parsed.warnings.filter((warning) => !resolution.includes(warning)), ...notes] } };
+    }
+    const base = path.posix.basename(listRel);
+    const listed = new Set(list.packages.map((pkg) => `${pkg.name}@${pkg.version}`));
+    const stale = `${shownPom}: ${base} does not match this pom.xml (unresolved transitive dependencies): ${mismatches.slice(0, 3).join("; ")}${
+      mismatches.length > 3 ? `; and ${mismatches.length - 3} more` : ""
+    }. Generate the list again and commit it (docs/maven.md); until then the list and the direct dependencies of the pom.xml are both checked${
+      mismatches.some((text) => text.endsWith(" is not in it")) ? `. Note: ${MAVEN_RELOCATED_HINT}` : ""
+    }`;
+    return {
+      parsed: {
+        ...parsed,
+        packages: [...list.packages, ...parsed.packages.filter((pkg) => !listed.has(`${pkg.name}@${pkg.version}`))],
+        warnings: [stale, ...parsed.warnings.filter((warning) => warning !== resolution[0]), ...notes],
+      },
+      incomplete: `Maven: ${base} does not match this pom.xml (out of date?); the dependencies taken from it may not be the ones of the build`,
+    };
+  };
   // Lockfiles, and the pom.xml manifests (Maven has no lockfile).
   const dependencyFiles = [
     ...options.inventory.lockfiles,
@@ -3089,6 +3181,8 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
     if (covered && options.parseSkippedLockfiles !== true) continue;
     const base = path.basename(lockfile.relPath);
     if (base === "go.sum") continue;
+    // Read with the pom.xml of its directory.
+    if (isMavenResolvedListName(base)) continue;
     // Directory.Build.props and friends are read through the projects.
     if (isNuGetImportedFile(base)) continue;
     const abs = path.join(options.root, lockfile.relPath);
@@ -3136,6 +3230,20 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
     if (covered) {
       // Names only (another scanner reports the advisories): same caps, no
       // warnings, since that scanner reads the file itself.
+      if (base === "pom.xml") {
+        // A pom.xml says, as it always has, that the built-in parser knows
+        // its direct dependencies only, unless a list that matches is next
+        // to it; the names of that list are the names of the pom then.
+        const merged = withMavenList(lockfile.relPath, content, parsed);
+        parsed = merged.parsed;
+        if (merged.incomplete) {
+          for (const warning of parsed.warnings) {
+            if (!(warning.includes("unresolved transitive dependencies") || warning.includes("resolved dependency list of")) || seenWarnings.has(warning)) continue;
+            seenWarnings.add(warning);
+            warnings.push(warning);
+          }
+        }
+      }
       for (const pkg of parsed.packages) {
         if (coveredPackages.length >= MAX_DEPENDENCIES_PER_SCAN) break;
         coveredPackages.push(pkg);
@@ -3143,7 +3251,9 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
       continue;
     }
     if (base === "pom.xml") {
-      markIncomplete(lockfile.relPath, "Maven: direct dependencies of this pom.xml only (no transitive resolution)");
+      const merged = withMavenList(lockfile.relPath, content, parsed);
+      parsed = merged.parsed;
+      if (merged.incomplete) markIncomplete(lockfile.relPath, merged.incomplete);
     } else if (
       parsed.packages.length === 0 &&
       !isNuGetImportedFile(base) &&
@@ -3205,6 +3315,17 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
     const files = [...new Set(entry.names.map((name) => pinnedIn.get(normalizePackageName(name, "PyPI")) as string))].sort();
     warnings[index] = `${entry.file}: ${entry.names.length} ${entry.names.length === 1 ? "entry has" : "entries have"} no exact version; ${entry.names.length === 1 ? "it is" : "all of them are"} pinned in ${files.slice(0, 3).join(", ")}${files.length > 3 ? ", ..." : ""} in the same directory, whose versions were checked`;
   }
+  // A resolved Maven dependency list is read with the pom.xml next to it.
+  for (const entry of options.inventory.lockfiles) {
+    if (!isMavenResolvedListName(path.posix.basename(entry.relPath)) || pomDirs.has(dirOf(entry.relPath))) continue;
+    const dir = dirOf(entry.relPath);
+    const pomRel = dir === "." || dir === "" ? "pom.xml" : `${dir}/pom.xml`;
+    const skippedPom = options.inventory.skipped.find((item) => item.relPath === pomRel);
+    warnings.push(
+      `${entry.relPath.split(": ").join(":")}: ${ORPHAN_MAVEN_LIST}${skippedPom ? ` (${pomRel.split(": ").join(":")} was not read: ${skippedPom.reason})` : ""}; it was not read, and its dependencies were not checked (a list is read together with the pom.xml of its directory)`,
+    );
+    markIncomplete(entry.relPath, ORPHAN_MAVEN_LIST);
+  }
   for (const [file, dropped] of overCap) {
     warnings.push(
       `${file}: more than ${MAX_DEPENDENCIES_PER_FILE} dependencies; ${dropped} further entries were not checked`,
@@ -3222,11 +3343,15 @@ export function collectDependencies(options: CollectDependenciesOptions): Collec
   const unresolvedManifests = warnings.filter(
     (warning) =>
       warning.includes("unresolved transitive dependencies") ||
+      warning.includes(`: ${ORPHAN_MAVEN_LIST}`) ||
       uncheckedDependenciesWarning(warning) !== undefined ||
       isMavenUncheckedWarning(warning),
   );
   return { packages: uniquePackages, warnings, unresolvedManifests, incomplete, coveredPackages, unchecked };
 }
+
+/** A list that is not read, and so a dependency file that was not resolved. */
+const ORPHAN_MAVEN_LIST = "a resolved Maven dependency list without a pom.xml next to it";
 
 /** Bounds of the Maven Central lookups of one scan. */
 export const MAVEN_POM_LIMITS = {

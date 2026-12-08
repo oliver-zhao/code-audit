@@ -232,7 +232,7 @@ describe("--since incremental scan", () => {
         expect(["go/main.go", "python/newapp.py"]).toContain(file);
       }
     } finally {
-      fs.rmSync(base, { recursive: true, force: true });
+      fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 

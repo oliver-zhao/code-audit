@@ -7,6 +7,83 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-08
+
+Maven projects scanned with the built-in engine alone: the transitive
+dependencies can now be checked, and a run is no longer `deps_unresolved`
+for the only reason that a `pom.xml` is in it. Maven is still never run.
+
+**Baselines:** a project without a resolved dependency list keeps its
+findings, fingerprints and exit codes. Once a list is committed, the
+dependency findings of that `pom.xml` are reported at the list
+(`dependency-tree.json:<line>` instead of `pom.xml:<line>`), so their
+fingerprints change once, and findings for transitive dependencies appear.
+
+### Added
+
+- **A resolved dependency list next to a `pom.xml` is read as its
+  lockfile.** Maven has no lockfile, and resolving a pom takes Maven, so
+  the built-in engine saw the direct dependencies only. Two files that
+  Maven writes are now read when they are committed in the directory of
+  the `pom.xml`:
+  - `dependency-tree.json`, written by Maven's own dependency plugin:
+    `mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.11.0:tree -DoutputType=json -DoutputFile=dependency-tree.json`
+    (or `mvn dependency:tree -DoutputType=json -DoutputFile=dependency-tree.json`
+    with plugin version 3.7.0 or later). In a multi-module build it writes
+    one file per module.
+  - `lockfile.json` of the maven-lockfile plugin (`lockFileVersion` 1):
+    `mvn -B -q io.github.chains-project:maven-lockfile:5.5.0:generate`.
+
+  With such a list every artifact of the build is checked against OSV.dev
+  and is in the SBOM and the license check, with Maven's scope (`test` and
+  `provided` count as development dependencies), and the pom is no longer
+  incomplete: no warning, and no `deps_unresolved` in an uploaded run. On a
+  Spring Boot project (`spring-boot-starter-parent` 4.0.0, 11 direct
+  dependencies) the pom alone gave 4 advisories; with the list, 126
+  artifacts are checked and 82 advisories are found. See
+  [docs/maven.md](docs/maven.md), which also says how to have CI fail when
+  the list is out of date (generate it again and `git diff --exit-code`, or
+  maven-lockfile's `validate`).
+- **A list that does not match its pom is not trusted silently.** Every
+  scan compares the list with the `pom.xml`: the project it was written
+  for, and every direct dependency of the pom with its version. On a
+  difference a warning names it, the list and the pom's own direct
+  dependencies are both checked, and the run stays incomplete
+  (`deps_unresolved`). A list that cannot be read (not JSON, another
+  format version, over the 1 MB file limit) is not used, with a warning,
+  and the pom is read as before. A list without a `pom.xml` next to it is
+  not read; that is a warning and `deps_unresolved` as well.
+- `verify-fix` checks a finding that was reported at a list again with the
+  pom next to it.
+
+### Changed
+
+- **The warning of a `pom.xml` without a list says why.** It was
+  `pom.xml: no matching lockfile found; direct dependencies only`, which
+  reads as if a file had not been committed, plus a second warning
+  (`Maven results are partial ...`). There is one warning now:
+  `pom.xml: Maven has no lockfile: only the direct dependencies of this
+  pom.xml are checked (unresolved transitive dependencies). For the
+  transitive ones, commit dependency-tree.json (...) or the lockfile.json
+  of maven-lockfile next to it: docs/maven.md`. What is checked is
+  unchanged, and so is `deps_unresolved`; `sca.unresolvedManifests` in
+  run.json has one entry per such pom where it had two.
+- [docs/upload.md](docs/upload.md) says what `deps_unresolved` covers: the
+  dependencies were resolved only in part. The rule findings and the
+  secret detection of the run are not affected.
+
+### Known limits
+
+- The comparison of a list with its pom covers the direct dependencies. A
+  change that only moves transitive versions (a SNAPSHOT, an exclusion, a
+  profile) is not seen by the scan; the CI check of docs/maven.md is for
+  that.
+- An artifact that Maven relocated is in the list under its new
+  coordinates, so a pom that still declares the old ones never matches its
+  list until it declares the new ones. The warning says so.
+- The text output of `dependency:tree` and CycloneDX SBOMs are not read as
+  a list.
+
 ## [0.8.1] - 2026-12-08
 
 Three changes to `code-audit upload`, from the first service that receives
@@ -1233,7 +1310,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.0
 [0.8.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.8.1
 [0.8.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.8.0
 [0.7.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.7.1

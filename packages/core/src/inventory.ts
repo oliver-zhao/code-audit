@@ -5,6 +5,7 @@ import { CONFIG_LANGUAGES, SOURCE_LANGUAGES, detectLanguage, type Language } fro
 import { toPosixRelative, validateAuditRoot } from "./pathJail.js";
 import { BASELINE_FILE_NAME, IGNORE_FILE_NAME } from "./ignore.js";
 import type { PathContext } from "./finding.js";
+import { isMavenResolvedListName, looksLikeMavenResolvedList } from "./mavenResolved.js";
 import { classifyFileDetailed, type PathContextSource } from "./pathContext.js";
 import { LATEST_OUTPUT_FILES, RUN_OUTPUT_FILES, TOOL_NAME, toolRootDir } from "./meta.js";
 import {
@@ -385,6 +386,8 @@ const LOCKFILE_MARKERS: Marker[] = [
     lockfile: true,
     generated: true,
   },
+  // A resolved dependency list of a Maven project (see mavenResolved.ts).
+  { match: (b, _rel, text) => isMavenResolvedListName(b) && looksLikeMavenResolvedList(b, text), type: "maven", lockfile: true, generated: true },
   { match: (b) => b === "go.mod", type: "go", lockfile: true },
   { match: (b) => b === "go.sum", type: "go", lockfile: true, generated: true },
   { match: isNuGetLockfileName, type: "nuget", lockfile: true, generated: true },

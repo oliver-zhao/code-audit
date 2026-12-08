@@ -71,6 +71,7 @@ import {
   type ResolveRunOptions,
 } from "./runstore.js";
 import { readFileNoFollow, SafeFsError, printable } from "./safeFs.js";
+import { isMavenResolvedListName } from "./mavenResolved.js";
 import { normalizePackageName, runSca, versionComparator, type HttpClient } from "./sca.js";
 import { scanSecrets } from "./secrets.js";
 import { redactText, splitLines } from "./redact.js";
@@ -1388,6 +1389,12 @@ async function checkDependency(context: Context, finding: Finding): Promise<Deci
     return decision("offline", `${printable(name, 100)} is pinned to versions not known to be fixed; an OSV.dev query is needed and this check runs offline`);
   }
   const files = new Set(unknown.map((pkg) => pkg.file));
+  // A resolved Maven dependency list is read with the pom.xml next to it.
+  for (const file of [...files]) {
+    if (!isMavenResolvedListName(path.posix.basename(file))) continue;
+    const dir = path.posix.dirname(file);
+    files.add(dir === "." ? "pom.xml" : `${dir}/pom.xml`);
+  }
   const restricted: InventoryResult = {
     ...inv,
     files: inv.files.filter((entry) => files.has(entry.relPath)),

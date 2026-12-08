@@ -336,16 +336,29 @@ export interface ParsedPom extends ParsedDependencies {
   unresolved: string[];
   /** How many versions came from a parent POM or a BOM. */
   managedCount: number;
+  /**
+   * Those of `warnings` that are about what the pom alone cannot say (direct
+   * dependencies only, versions from a parent, versions not found). A
+   * resolved dependency list that matches the pom makes them moot.
+   */
+  resolutionWarnings: string[];
 }
+
+/** How the warning of a pom.xml that is read on its own starts (after the path). */
+export const MAVEN_DIRECT_ONLY = "Maven has no lockfile";
+/** How to get a resolved dependency list, for the warnings. */
+export const MAVEN_LIST_HINT =
+  "dependency-tree.json (mvn dependency:tree -DoutputType=json -DoutputFile=dependency-tree.json) or the lockfile.json of maven-lockfile next to it: docs/maven.md";
 
 export function parsePomXml(content: string, file: string, options: ParsePomOptions = {}): ParsedPom {
   // In the texts below the path is followed by ": <count> ...", which the
   // report summary reads; a path cannot bring a ": " of its own.
   const shownFile = file;
   file = file.split(": ").join(":");
-  const warnings: string[] = [
-    `${file}: Maven results are partial: direct dependencies of this pom.xml only (versions from the pom, its parent POMs and imported BOMs where they could be read; no transitive resolution; unresolved transitive dependencies)`,
-  ];
+  const directOnly = `${file}: ${MAVEN_DIRECT_ONLY}: only the direct dependencies of this pom.xml are checked (unresolved transitive dependencies). For the transitive ones, commit ${MAVEN_LIST_HINT}`;
+  const warnings: string[] = [directOnly];
+  // The warnings that a resolved dependency list next to the pom answers.
+  const resolutionWarnings: string[] = [directOnly];
   const scan = scanPom(content);
   const model = modelOf(scan);
   const sources = options.sources?.(model);
@@ -426,18 +439,18 @@ export function parsePomXml(content: string, file: string, options: ParsePomOpti
   }
   if (managedCount > 0) {
     const from = [...managedFrom].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-    warnings.push(
-      `${file}: ${managedCount} Maven ${managedCount === 1 ? "dependency takes its version" : "dependencies take their versions"} from a parent POM or BOM: ${from
-        .slice(0, 5)
-        .map(([name, count]) => `${name} (${count})`)
-        .join(", ")}${from.length > 5 ? ", ..." : ""}`,
-    );
+    const note = `${file}: ${managedCount} Maven ${managedCount === 1 ? "dependency takes its version" : "dependencies take their versions"} from a parent POM or BOM: ${from
+      .slice(0, 5)
+      .map(([name, count]) => `${name} (${count})`)
+      .join(", ")}${from.length > 5 ? ", ..." : ""}`;
+    warnings.push(note);
+    resolutionWarnings.push(note);
   }
   if (unresolved.length > 0) {
     const why = sources && sources.notes.length > 0 ? `; ${sources.notes.slice(0, 4).join("; ")}` : "";
-    warnings.push(
-      `${file}: ${mavenUncheckedText(unresolved.length)}: ${unresolved.slice(0, 10).join(", ")}${unresolved.length > 10 ? ", ..." : ""}${why}`,
-    );
+    const note = `${file}: ${mavenUncheckedText(unresolved.length)}: ${unresolved.slice(0, 10).join(", ")}${unresolved.length > 10 ? ", ..." : ""}${why}`;
+    warnings.push(note);
+    resolutionWarnings.push(note);
   }
   if (resolver.limitHit) {
     warnings.push(`${file}: property resolution stopped at a limit (${resolver.limitHit}); the values involved were left unresolved`);
@@ -453,6 +466,7 @@ export function parsePomXml(content: string, file: string, options: ParsePomOpti
     warnings,
     unresolved,
     managedCount,
+    resolutionWarnings,
     ...(unresolved.length > 0 ? { unchecked: { count: unresolved.length, kind: "maven-unresolved" as const } } : {}),
   };
 }

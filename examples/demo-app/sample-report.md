@@ -55,7 +55,7 @@
 - Target: `examples/demo-app`
 - Run ID: `20261207T140827Z-e4e7314e` · Date: 2026-12-07 14:08:27Z
 - Range: examples/demo-app
-- Tool version: code-audit 0.8.1, Node.js v24.22.1 · Profile: standard · Offline: yes
+- Tool version: code-audit 0.9.0, Node.js v24.22.1 · Profile: standard · Offline: yes
 - Model: No LLM invoked (deterministic engines)
 
 ### Review coverage

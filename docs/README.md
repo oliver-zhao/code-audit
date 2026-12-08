@@ -15,6 +15,7 @@ Current for this version of the code.
 | [typosquat.md](typosquat.md) | The typosquatting check (`dep-typosquat`): what is compared, matching, the popular-packages list and its sources, limits. |
 | [sarif-import.md](sarif-import.md) | `code-audit import` / `scan --import`: SARIF of other scanners as findings, mapping, limits, dedupe. |
 | [skill-scan.md](skill-scan.md) | `code-audit skill`: vetting a skill or plugin before install, verdicts, archive and git handling. |
+| [maven.md](maven.md) | Maven: the resolved dependency list next to a `pom.xml` (`dependency-tree.json`, `lockfile.json`) that has transitive dependencies checked; how to generate it and keep it current in CI. |
 | [engines.md](engines.md) | Optional external engines; Trivy (misconfigurations and licenses): flags, offline and untrusted behaviour, dedupe with the built-in IaC rules. |
 | [releasing.md](releasing.md) | For maintainers: the steps of a release (tag, GitHub Release, npm) and the check that they agree. |
 | [upload.md](upload.md) | `code-audit upload`: the summary of a run for a monitoring service; the payload (schemaVersion 1), what is never sent, answers and exit codes. |
@@ -29,7 +30,7 @@ Current for this version of the code.
 
 ## Results and known limits
 
-What changed in release 0.8.1, and its known limits, is in
+What changed in release 0.9.0, and its known limits, is in
 [../CHANGELOG.md](../CHANGELOG.md) and the "Limits" section of the
 [README](../README.md#limits). The two reports below come from earlier
 development stages (before 0.3.0). They record measured results on public

@@ -163,10 +163,14 @@ describe("resolved dependency records", () => {
     const maven = result.warnings.filter((warning) => warning.startsWith("pom.xml: "));
     expect(maven.length).toBeGreaterThan(0);
     for (const warning of maven) {
-      if (/Maven results are partial|no matching lockfile found/.test(warning)) {
+      if (/Maven has no lockfile/.test(warning)) {
         expect(warning).toMatch(/osv-scanner resolved the transitive dependencies of pom\.xml/);
       }
     }
+    // The pom still says that the built-in parser read it alone (0.8.1 said
+    // so with "no matching lockfile found", which Maven never has).
+    expect(maven.filter((warning) => /Maven has no lockfile/.test(warning))).toHaveLength(1);
+    expect(result.warnings.some((warning) => warning.includes("no matching lockfile found") && warning.startsWith("pom.xml"))).toBe(false);
   });
 
   // Review round 3, M1 (probe m3): one osv-scanner run decides every record.

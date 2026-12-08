@@ -121,6 +121,14 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
   for both `--since` and `--diff-lines`), plus a `git replace` of the old
   blob.
 - **No LLM.** No model is called by the scan, the CLI or the MCP server.
+- **Maven dependency lists.** A `dependency-tree.json` or `lockfile.json`
+  next to a `pom.xml` is read as its resolved dependencies
+  ([maven.md](maven.md)). It is data of the audited repository, like a
+  lockfile: nothing in it is executed, Maven is never run, and no request
+  is made for it beyond the OSV.dev lookup of the coordinates it names. A
+  repository can commit a list that leaves artifacts out; only its direct
+  dependencies are compared with the pom, and a list that does not match
+  is reported and leaves the run incomplete.
 - **Network.** Two lookups, both skipped with `--offline`: the dependency
   lookup at OSV.dev (package ecosystem, name and version; and advisory
   ids), and, for a `pom.xml` that takes versions from a parent POM or an

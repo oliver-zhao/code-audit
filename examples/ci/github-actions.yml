@@ -53,7 +53,7 @@ jobs:
 
       - name: Install code-audit
         # From npm, at the version you reviewed: replace <version> (for
-        # example 0.8.1). An exact version, never a range or "latest".
+        # example 0.9.0). An exact version, never a range or "latest".
         run: npm install -g @s2stech/code-audit@<version>
 
       - name: Run code-audit
