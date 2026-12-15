@@ -7,6 +7,79 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-15
+
+A false positive of the Java SQL rules, found on a Spring Boot project that
+binds its `IN` lists.
+
+**Baselines:** `java-sql-injection` findings and `java-sql-concat-api`
+hotspots disappear for statements that are static SQL with a placeholder
+list after `IN (` (the shapes are listed below). In JavaScript / TypeScript
+the same holds for `js-sql-injection` and `js-sql-string-build` hits at
+`marks(n)` and `Array(n).fill("?").join(",")`; where such a hit covered a
+rule of lower rank, that one shows instead (a template literal with
+`${...}` in a query call keeps its low `js-sql-api` hotspot). No
+fingerprint changes.
+
+### Fixed
+
+- **`java-sql-injection` and `java-sql-concat-api` reported the placeholder
+  list of a bound `IN` clause** (`"... WHERE id IN (" + marks(n) + ")"`,
+  where `marks(n)` returns `?,?,?` and the values are bound): every method
+  call counted as a run-time value. Directly after `IN (`, these now count
+  as a placeholder list:
+  - a call of a function named `marks`, `placeholders`, `qmarks`,
+    `questionMarks` or `bindMarks` (arguments without a string literal);
+  - `String.join(",", Collections.nCopies(n, "?"))`;
+  - `Collections.nCopies(n, "?").stream().collect(Collectors.joining(","))`;
+  - `xs.stream().map(x -> "?").collect(Collectors.joining(","))`.
+
+  A statement is let pass only as a whole, from its first character to its
+  last:
+  - `String sql = <SQL>;` (an assignment that ends in `;`);
+  - a method whose result is data (`query`, `queryForList`, `update`,
+    `executeQuery`, ...) with `<SQL>` as its first argument, alone, as the
+    argument of another call, or with a lambda block:
+    `jdbc.query(<SQL>, rs -> {`,
+    `out.addAll(jdbc.queryForList(<SQL>, Long.class, ids.toArray()));`;
+  - `prepareStatement` / `createQuery` / `createNativeQuery` with `<SQL>`
+    as first argument, then at most a class, a constant or a number, and
+    only calls that bind or fetch.
+
+  `<SQL>` is nothing but plain string literals, constants of a class and
+  such lists; in a call it must open a statement in full (`SELECT `,
+  `INSERT INTO`, `UPDATE x SET`, `DELETE FROM`, `WITH x AS`, ...). The rest
+  of the statement may hold simple expressions only: names, literals and
+  calls from a short fixed list (`toArray()`, `size`, `get...`, `of`, the
+  constructors of collections and of Spring's parameter sources and row
+  mappers, ...); no `+`, no `::`, and no other call. Everything else
+  is reported as in 0.9.0: the values themselves (`"IN (" + ids + ")"`,
+  `String.join(",", ids)`, `ids.toString()`), a value before or after the
+  list, a further call on the helper's result, the list inside SQL quotes,
+  the `=` and `LIKE` positions, the text inside `String.format` /
+  `String.join` / `StringBuilder` / parentheses / a ternary, a format
+  specifier or `{0}` in any literal, more SQL in a later argument or in a
+  lambda, the result of `nativeSQL` used as text, `return <SQL>;`, and a
+  statement that goes on after a comment line or has no `;`.
+  Other rules that look for a concatenated value (command, LDAP, XPath) are
+  unchanged.
+
+  **Limits:** the helper is recognised by its name; its body and its
+  arguments are not read, so a function named `marks` that returns values
+  is not reported. A value appended to the SQL text in a later statement
+  (`sql += ...`) is outside what a rule sees
+  ([docs/rules.md](docs/rules.md#sql-placeholder-lists-of-a-bound-in-clause)).
+- **JavaScript / TypeScript SQL rules:** `marks(n)`, `qmarks(n)`,
+  `questionMarks(n)`, `bindMarks(n)` (one plain argument, no request data)
+  and `Array(n).fill("?").join(",")` are placeholder lists after `IN (` or
+  `VALUES (`, under the same whole-statement condition: `const sql =
+  <SQL>;`, the first argument of `query` / `execute` / `exec` / `run` /
+  `all` / `get` / `each` with simple arguments after it, or `prepare(<SQL>)` with
+  its statement methods, in a statement that ends with `;`, opens a
+  statement in full and holds at most five lists, no `??` and no `SET ?`. At other
+  positions (`"WHERE id = " + marks(x)`) they are values as before, and so
+  is code written without semicolons, with a callback or with `knex.raw`.
+
 ## [0.9.0] - 2026-12-08
 
 Maven projects scanned with the built-in engine alone: the transitive
@@ -1310,7 +1383,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.1
 [0.9.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.0
 [0.8.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.8.1
 [0.8.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.8.0

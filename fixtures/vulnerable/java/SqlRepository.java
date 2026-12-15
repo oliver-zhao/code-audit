@@ -74,4 +74,8 @@ public class SqlRepository {
         jdbcTemplate.queryForList(sql);
         entityManager.createQuery(jpql);
     }
+
+    public List<String> byIds(List<String> ids) {
+        return jdbcTemplate.queryForList("SELECT name FROM products WHERE id IN (" + String.join(",", ids) + ")", String.class);
+    }
 }

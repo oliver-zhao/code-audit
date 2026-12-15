@@ -33,8 +33,86 @@ definitions:
   # A string that ends at a SQL value position and is continued by
   # concatenation (+ non-literal) or a template literal with ${...} there.
   # Values that are escaped, numeric, placeholders, enum members or constants.
-  SAFEVAL: '(?:(?:[\w$]+\.){0,4}(?:escape\w{0,20}|quote\w{0,20}|format\w{0,10}|parseInt|parseFloat|Number|BigInt|toNumber|placeholders?)\s*\(|[\w$.]{0,60}(?:[Pp]laceholders?|[Bb]indings|qmarks)\b|[\w$.\[\]()]{1,80}\.map\(\s*\(\s*\)\s*=>\s*["\x27]\(?\?|new\s+Array\(|["\x27]\?["\x27]|[A-Z][\w$]*\.[A-Z][\w$]*\s*(?:\}|[+;,)]|$)|[A-Z][A-Z0-9_]{1,40}\s*(?:[+;,)}]|$))'
-  SQLVAL: '(?:"[^"\n]{0,400}?{{VALPOS}}\s*\(?\x27?%?"\s*\+\s*(?=[\w$(])(?!{{SAFEVAL}})|\x27[^\x27\n]{0,400}?{{VALPOS}}\s*\(?"?%?\x27\s*\+\s*(?=[\w$(])(?!{{SAFEVAL}})|(?<![\w$.\])])`[^`\n]{0,400}?{{VALPOS}}\s*\(?["\x27]?%?\$\{\s*(?!{{SAFEVAL}}))'
+  # --- The placeholder list of a bound IN / VALUES list -------------------
+  # `"... IN (" + marks(n) + ")"` or `... IN (${marks(n)})`: the text gets
+  # "?,?,?" and the values are bound. INMARKS is one entry of SAFEVAL, and
+  # unlike the older entries it is a whitelist of the WHOLE statement: a
+  # lookbehind checks everything from the start of the statement up to the
+  # list, the rest everything after it. Otherwise the statement is reported
+  # as before (a value before the literal, after the list, in a call around
+  # the text, or on a continuation after a comment line).
+  #
+  # The list: marks(n) and the like (by name; one plain argument such as n,
+  # ids.length, rows.size()), or Array(n).fill("?").join(",").
+  INCALL: '(?:(?:[\w$]{1,40}\.){0,4}(?:marks|qmarks|questionMarks|bindMarks)\s?\((?!(?:req|request|ctx)\b)[\w$]{1,40}(?:\.[\w$]{1,40}){0,3}(?:\(\))?\)|Array\((?!(?:req|request|ctx)\b)[\w$.]{1,60}\)\s?\.fill\(\s?["\x27]\?["\x27]\s?\)\s?\.join\(\s?(?:["\x27][ ,]{1,3}["\x27]\s?)?\))(?!\s*\+\s*["\x27]\?|\s?\}\?)'
+  INOPEN: '(?<![\w$.])(?:IN|in|VALUES|values)\s?\(\s?'
+  # Plain SQL text inside "...", '...' and `...`: no escape, no %s-like
+  # specifier that util.format could fill, no ${ in a template.
+  INLITD: '(?:(?<!(?:SET|set|UPDATE|update)\s{1,3})\?(?!\?|["\x27]\s*\+\s*["\x27]\?)|[^"\n\\%$^:?]|%(?=[\x27"])(?![\x27"]\s*\+)|\$(?![{(<\[/]|\d{0,20}[#~^:]|\d{0,20}["\x27]\s*\+)|:(?!raw|name|alias|value|csv|list|json)){0,400}'
+  INLITS: '(?:(?<!(?:SET|set|UPDATE|update)\s{1,3})\?(?!\?|["\x27]\s*\+\s*["\x27]\?)|[^\x27\n\\%$^:?]|%(?=[\x27"])(?![\x27"]\s*\+)|\$(?![{(<\[/]|\d{0,20}[#~^:]|\d{0,20}["\x27]\s*\+)|:(?!raw|name|alias|value|csv|list|json)){0,400}'
+  INLITT: '(?:(?<!(?:SET|set|UPDATE|update)\s{1,3})\?(?!\?)|[^`$\\%^:?]|%(?=[\x27"`])|:(?!raw|name|alias|value|csv|list|json)){0,400}'
+  # From the opening quote of the statement's SQL text to the list.
+  # The same inside a lookbehind, which is matched from right to left: a
+  # lookahead after a character would run before the character is tested,
+  # at every character of every literal. There the literals are plain
+  # classes, and what plain SQL text must not hold is checked once, after
+  # the lookbehind succeeded (INNOFORMAT). The scan goes to the start of the
+  # unit, so a `;` in the SQL text does not hide what stands before it, and
+  # a `$1` or `%` that ends a literal before a `+` is refused: the next
+  # literal could complete it.
+  INLITDB: '[^"\n\\]{0,400}'
+  INLITSB: '[^\x27\n\\]{0,400}'
+  INLITTB: '[^`$\\]{0,400}'
+  INNOFORMAT: '(?<!(?:%(?![\x27"`])|%(?=[\x27"`]\s*\+)|\$(?:[{(<\[/]|\d{0,20}[#~^:]|\d{0,20}["\x27]\s*\+)|:(?:raw|name|alias|value|csv|list|json)|\^|\?\?|(?:SET|set|UPDATE|update)\s{1,3}\?|\?["\x27]\s*\+\s*["\x27]\?)[\s\S]*)'
+  # In a template literal `$` is not in the class at all.
+  INNOFORMATT: '(?<!(?:%(?![\x27"`])|:(?:raw|name|alias|value|csv|list|json)|\^|\?\?|(?:SET|set|UPDATE|update)\s{1,3}\?)[\s\S]*)'
+  INPREC: '(?:"{{INLITDB}}(?:(?:"\s*\+\s*"|{{INOPEN}}"\s*\+\s*{{INCALL}}\s*\+\s*"){{INLITDB}}){0,4}{{INOPEN}}"\s{0,40}\+\s{0,40}|\x27{{INLITSB}}(?:(?:\x27\s*\+\s*\x27|{{INOPEN}}\x27\s*\+\s*{{INCALL}}\s*\+\s*\x27){{INLITSB}}){0,4}{{INOPEN}}\x27\s{0,40}\+\s{0,40})'
+  INPRET: '`{{INLITTB}}(?:{{INOPEN}}\$\{\s?{{INCALL}}\s?\}{{INLITTB}}){0,4}{{INOPEN}}\$\{\s{0,40}'
+  # From the end of the list to the end of the SQL text.
+  INRESTC: '(?:\s*\+\s*(?:"{{INLITD}}"|"{{INLITD}}{{INOPEN}}"\s*\+\s*{{INCALL}}|\x27{{INLITS}}\x27|\x27{{INLITS}}{{INOPEN}}\x27\s*\+\s*{{INCALL}})){0,5}'
+  INRESTT: '\s?\}{{INLITT}}(?:{{INOPEN}}\$\{\s?{{INCALL}}\s?\}{{INLITT}}){0,5}`'
+  # --- The statements that are let pass ------------------------------------
+  # What may stand in a statement besides its SQL is a closed set of
+  # "simple" expressions: names and member access, array and object
+  # literals, numbers, short strings that do not start like SQL, and calls
+  # of the functions in INARGCALL only. There is no `+`, `=`, `>`, `/`, no
+  # template literal, no escape, no function of any kind and no other call
+  # (every call needs one of those names directly before its `(`), and the
+  # names through which a driver takes raw SQL from a value (raw, literal,
+  # toSqlString, toPostgres, rawType) are refused as words and in strings.
+  INARGNAME: '(?<![\w$])(?!(?:raw|literal|unsafe|toSqlString|toPostgres|rawType|searchPath|includeAliases|return|function|async|await|new|class|get|set|typeof|void|delete|yield|in|of|instanceof)(?![\w$]))[A-Za-z_$][\w$]{0,80}(?![\w$]|\s*\()'
+  INARGCALL: '(?<![\w$])(?:Number|parseInt|parseFloat|BigInt|Boolean|values|keys|entries|from|slice|map|filter|flat|toISOString|getTime|now|trim|toLowerCase|toUpperCase|toArray|size)'
+  INARGSTR: '(?!["\x27]\s?(?:SELECT|select|INSERT|insert|UPDATE|update|DELETE|delete|WITH|with|REPLACE|replace|CREATE|create|DROP|drop|ALTER|alter|toSqlString|toPostgres|rawType|searchPath|includeAliases|raw|literal|unsafe)\b)(?:"[\w .:%@#*-]{0,80}"|\x27[\w .:%@#*-]{0,80}\x27)'
+  INARGS: '(?:(?:{{INARGNAME}}|\s+(?!\s)|[.,\[\]}:?]|\{(?!\s*\[)|(?<![\w$])\d\w{0,20}|{{INARGSTR}})|{{INARGCALL}}\s*\((?:(?:{{INARGNAME}}|\s+(?!\s)|[.,\[\]}:?]|\{(?!\s*\[)|(?<![\w$])\d\w{0,20}|{{INARGSTR}})|{{INARGCALL}}\s*\((?:(?:{{INARGNAME}}|\s+(?!\s)|[.,\[\]}:?]|\{(?!\s*\[)|(?<![\w$])\d\w{0,20}|{{INARGSTR}})){0,200}\)){0,200}\)){0,300}'
+  INASSIGN: '(?:(?:export\s+)?(?:const|let|var)\s+(?:[\w$]{1,60}|[\[{][\w$,\s:]{1,80}[\]}])(?:\s?:\s?[\w$<>\[\]|.]{1,60})?|(?!(?:return|else|throw|yield|case|await|typeof|void|delete|new)\b)[\w$][\w$.]{0,80})\s*=\s*'
+  # A statement is let pass when, from its first character to its last, it
+  # is one of:
+  # 1. `const sql = <static SQL>;` / `x = <static SQL>;` with the `;`
+  #    (without it, the statement may go on after a comment line). Not
+  #    `return <SQL>;`: inside a function the enclosing statement can add
+  #    to it.
+  # 2. a query method (query, execute, exec, run, all, get, each) called on
+  #    a plain receiver with the static SQL as its whole first argument,
+  #    then simple arguments, `)` and `;`:
+  #    `db.query(<static SQL>, ids);`,
+  #    `const [rows] = await pool.execute(<static SQL>, ids);`
+  # 3. `prepare(<static SQL>)` and the statement methods on it:
+  #    `return db.prepare(<static SQL>).all(ids);`
+  # Not let pass: a function written in the call, a `.then(...)`, knex.raw / sql.unsafe (their
+  # result is a SQL fragment), code without `;`.
+  # The first literal of shapes 2 and 3 starts like a SQL statement: a
+  # method of the same name that takes a table name first and SQL fragments
+  # later (Android SQLiteDatabase.query(table, ..., orderBy), which
+  # NativeScript exposes to JavaScript) is then not taken for a query call.
+  # The whole opening of the statement is asked for (INSERT INTO, UPDATE x
+  # SET, WITH x AS, ...): `merge`, `replace` and `with` alone are legal
+  # table names in SQLite.
+  INSQLSTART: '["\x27`]\s?(?:(?:SELECT|select|Select)\s|(?:INSERT|insert|Insert)\s+(?:(?:OR|or)\s+\w{1,10}\s+)?(?:INTO|into)\b|(?:UPDATE|update|Update)\s+[\w."\[\]]{1,80}\s+(?:SET|set)\b|(?:DELETE|delete|Delete)\s+(?:FROM|from)\b|(?:REPLACE|replace|MERGE|merge)\s+(?:INTO|into)\b|(?:WITH|with|With)\s+(?:(?:RECURSIVE|recursive)\s+)?\w{1,60}\s+(?:AS|as)\b)'
+  # INMARKS starts with a cheap check (a list helper follows) so that the
+  # long lookbehinds run only where a list can be.
+  INMARKS: '(?=(?:[\w$]{1,40}\.){0,4}(?:marks|qmarks|questionMarks|bindMarks)\s?\(|Array\()(?<=(?:(?:^\s{0,200}{{INASSIGN}})|(?:^\s{0,200}(?:return\s+|{{INASSIGN}})?(?:await\s+)?(?:[\w$]{1,60}(?:\(\))?\s*\.\s*){1,4}(?:query|execute|exec|run|all|get|each)\s*(?:<[\w$\[\],\s.]{1,60}>\s*)?\(\s{0,200}(?={{INSQLSTART}}))|(?:^\s{0,200}(?:return\s+|{{INASSIGN}})?(?:[\w$]{1,60}(?:\(\))?\s*\.\s*){1,4}prepare\s*\(\s{0,200}(?={{INSQLSTART}})))(?:{{INPREC}}|{{INPRET}}))(?:(?<=^\s{0,200}{{INASSIGN}}{{INPREC}}){{INNOFORMAT}}{{INCALL}}{{INRESTC}}\s*;\s*$|(?<=^\s{0,200}{{INASSIGN}}{{INPRET}}){{INNOFORMATT}}{{INCALL}}{{INRESTT}}\s*;\s*$|(?<=^\s{0,200}(?:return\s+|{{INASSIGN}})?(?:await\s+)?(?:[\w$]{1,60}(?:\(\))?\s*\.\s*){1,4}(?:query|execute|exec|run|all|get|each)\s*(?:<[\w$\[\],\s.]{1,60}>\s*)?\(\s{0,200}(?={{INSQLSTART}}){{INPREC}}){{INNOFORMAT}}{{INCALL}}{{INRESTC}}(?:\s*,{{INARGS}})?\)\s*;\s*$|(?<=^\s{0,200}(?:return\s+|{{INASSIGN}})?(?:await\s+)?(?:[\w$]{1,60}(?:\(\))?\s*\.\s*){1,4}(?:query|execute|exec|run|all|get|each)\s*(?:<[\w$\[\],\s.]{1,60}>\s*)?\(\s{0,200}(?={{INSQLSTART}}){{INPRET}}){{INNOFORMATT}}{{INCALL}}{{INRESTT}}(?:\s*,{{INARGS}})?\)\s*;\s*$|(?<=^\s{0,200}(?:return\s+|{{INASSIGN}})?(?:[\w$]{1,60}(?:\(\))?\s*\.\s*){1,4}prepare\s*\(\s{0,200}(?={{INSQLSTART}}){{INPREC}}){{INNOFORMAT}}{{INCALL}}{{INRESTC}}(?:\s*,{{INARGS}})?\)(?:\s*\.\s*(?:all|get|run|each|iterate|values|pluck|bind|first|expand|safeIntegers)\s*\({{INARGS}}\)){0,4}\s*;\s*$|(?<=^\s{0,200}(?:return\s+|{{INASSIGN}})?(?:[\w$]{1,60}(?:\(\))?\s*\.\s*){1,4}prepare\s*\(\s{0,200}(?={{INSQLSTART}}){{INPRET}}){{INNOFORMATT}}{{INCALL}}{{INRESTT}}(?:\s*,{{INARGS}})?\)(?:\s*\.\s*(?:all|get|run|each|iterate|values|pluck|bind|first|expand|safeIntegers)\s*\({{INARGS}}\)){0,4}\s*;\s*$)'
+  SAFEVAL: '(?:(?:[\w$]+\.){0,4}(?:escape\w{0,20}|quote\w{0,20}|format\w{0,10}|parseInt|parseFloat|Number|BigInt|toNumber|placeholders?)\s*\(|[\w$.]{0,60}(?:[Pp]laceholders?|[Bb]indings|qmarks)\b|[\w$.\[\]()]{1,80}\.map\(\s*\(\s*\)\s*=>\s*["\x27]\(?\?|new\s+Array\(|{{INMARKS}}|["\x27]\?["\x27]|[A-Z][\w$]*\.[A-Z][\w$]*\s*(?:\}|[+;,)]|$)|[A-Z][A-Z0-9_]{1,40}\s*(?:[+;,)}]|$))'
+  SQLVAL: '(?:"[^"\n]{0,400}?{{VALPOS}}\s*\(?\x27?%?"\s*\+\s*(?=[\w$(])|\x27[^\x27\n]{0,400}?{{VALPOS}}\s*\(?"?%?\x27\s*\+\s*(?=[\w$(])|(?<![\w$.\])])`[^`\n]{0,400}?{{VALPOS}}\s*\(?["\x27]?%?\$\{\s*)(?!{{SAFEVAL}})'
   # Request data concatenated or interpolated anywhere in SQL text (not through an escaping or numeric wrapper).
   SQLVALREQ: '(?:["\x27`]\s*\+\s*|\$\{\s*)(?!{{SAFEVAL}})(?:[\w$.]{1,60}\(\s*)?{{REQ}}'
   # Tagged templates that parameterize: sql`...`, Prisma $queryRaw`...`.

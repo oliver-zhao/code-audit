@@ -215,6 +215,270 @@ warning naming the language, file and lines (the first five regions of a
 file one by one, the rest counted in one warning; a rule scan lists at most
 1,000 warnings and counts the others).
 
+### SQL: placeholder lists of a bound `IN` clause
+
+A statement such as `"... WHERE id IN (" + marks(ids.size()) + ")"` puts no
+value into the SQL text: the helper returns `?,?,?` and the values are bound
+as parameters. Since 0.9.1 the SQL rules that report a concatenated
+run-time value let such a statement pass. The exemption is a whitelist of
+the **whole statement**, not of the operand: a statement is let pass only
+when it is, from its first character to its last, one of the shapes below.
+Every other statement is reported as it was in 0.9.0.
+
+**The list**, directly after `IN (` (JavaScript: also `VALUES (`), outside
+SQL quotes:
+
+| Language | Recognised as a placeholder list |
+|---|---|
+| Java | a call of a function named `marks`, `placeholders`, `qmarks`, `questionMarks` or `bindMarks` (also `SqlUtil.marks(n)`, `this.marks(n)`) whose arguments contain no string or character literal; `String.join(",", Collections.nCopies(n, "?"))`; `Collections.nCopies(n, "?").stream().collect(Collectors.joining(","))`; `xs.stream().map(x -> "?").collect(Collectors.joining(","))` |
+| JavaScript / TypeScript | `marks(x)`, `qmarks(x)`, `questionMarks(x)`, `bindMarks(x)` with one plain argument (`n`, `ids.length`, `rows.size()`; not one that begins with `req`, `request` or `ctx`); `Array(n).fill("?").join(",")` |
+
+**`<SQL>`** is nothing but string literals, such lists, and in Java
+constants of a class (`TABLE`, `Cols.ID`), joined by `+`; or, in
+JavaScript, one template literal whose only `${...}` are such lists. The
+literals must be plain text: no backslash; in Java a `%` only directly
+before a single quote (`LIKE '%'`), in JavaScript only directly before a
+quote, so no format specifier of any kind; no `{0}`, and after the list no
+`<name>` (Java); no `${`, `$(`, `$<`, `$[`, `$/`, `$1#`, `$1~`, `$1:...`,
+`:raw...`, `:name...`, `:value...`, `:alias...`, `:csv...`, `:list...`,
+`:json...` (so also a bound `:named`) or `^`
+(JavaScript, the placeholders that
+pg-promise fills with unquoted text), no `??` (the identifier
+placeholder of mysql and MikroORM; MikroORM before 6.6.14 / 7.0.14 did
+not escape the quote in it), and no `?` directly after `SET` or `UPDATE`
+(`SET ?`, `ON DUPLICATE KEY UPDATE ?`: the mysql drivers expand an object
+bound there into `key = value` pairs, and mariadb up to 3.5.3 wrote the keys without escaping the backtick). This holds
+for every literal of the
+statement, also before a `;` in the SQL text, and a literal may not end in
+the first half of such a placeholder (`"... $1" + "#"`, `"... %" + "s"`,
+`"... ?" + "?"`), nor start with a `?` directly after a list
+(`marks(n) + "?)"`). Among the arguments an object with a computed key
+(`{ [field]: value }`) is refused.
+
+**The statement, Java** (`java-sql-injection`, `java-sql-concat-api`):
+
+1. An assignment that ends with `;` on the statement:
+   `String sql = <SQL>;`, `this.sql = <SQL>;`
+2. A method whose result is data (`query`, `queryForObject`,
+   `queryForList`, `queryForMap`, `update`, `executeQuery`,
+   `executeUpdate`, `execute`, ...) called on a plain receiver with
+   `<SQL>` as its whole first argument, alone or as the direct argument of
+   another call:
+   `jdbc.query(<SQL>, mapper, args);`,
+   `return jdbc.update(<SQL>, args.toArray());`,
+   `out.addAll(jdbc.queryForList(<SQL>, Long.class, chunk.toArray()));`,
+   and with a lambda block as a later argument:
+   `jdbc.query(<SQL>, rs -> {` ... `}, args.toArray());`
+3. A method whose result is a query or statement object
+   (`prepareStatement`, `prepareCall`, `createQuery`,
+   `createNativeQuery`, ...) with `<SQL>` as its whole first argument,
+   followed only by calls that bind, configure or fetch:
+   `return em.createNativeQuery(<SQL>).setParameter(1, a).getResultList();`,
+   `try (PreparedStatement ps = c.prepareStatement(<SQL>)) {`
+
+**The statement, JavaScript / TypeScript** (the rules that use `SAFEVAL`):
+
+1. `const sql = <SQL>;`, `x = <SQL>;` (with the `;`)
+2. `query`, `execute`, `exec`, `run`, `all`, `get` or `each` called on a
+   plain receiver with `<SQL>` as its whole first argument:
+   `db.query(<SQL>, ids);`,
+   `const [rows] = await pool.execute(<SQL>, ids);`
+3. `prepare(<SQL>)` and the statement methods on it:
+   `return db.prepare(<SQL>).all(ids);`
+
+In shapes 2 and 3, in both languages, the first literal of `<SQL>` must
+open a statement in full: `SELECT `, `INSERT INTO`, `UPDATE x SET`,
+`DELETE FROM`, `MERGE INTO`, `REPLACE INTO`, `WITH x AS`, in JavaScript
+also `INSERT OR x INTO`, and in Java `FROM Entity ` (HQL). A single word is not enough (`merge`, `replace`,
+`with`, `call`, `truncate` are legal table names in SQLite), and `CALL`,
+`EXEC` and DDL do not count. A method of the same name that takes a table
+name first and SQL fragments later, such as Android's
+`SQLiteDatabase.query(table, columns, selection, ..., orderBy)`, is then
+not taken for one of them.
+
+In shape 3 (Java) the only arguments after the SQL are a class, a constant
+or a number: `createNativeQuery(<SQL>, Order.class)`,
+`prepareStatement(<SQL>, Statement.RETURN_GENERATED_KEYS)`. A string
+there is the name of a generated-key column (JDBC
+`prepareStatement(sql, String[])`, Sql2o `createQuery(sql, String...)`),
+which a driver appends to the statement.
+
+**The rest of the statement** (the other arguments, the calls after it) is
+a closed set of simple expressions:
+
+- names and member access (`ids`, `Long.class`, `this.mapper`), numbers,
+  array and object literals, short strings that do not start like SQL;
+- calls of a few methods only. Java: `size`, `length`, `get...`, `of`,
+  `asList`, `valueOf`, `toString`, `values`, `keySet`, `isEmpty`, `next`,
+  `wasNull`, `now` and a few more; `toArray()` without an argument; a
+  constructor of a collection, a Spring parameter source or row mapper, or
+  a value type (`new ArrayList<>(ids)`, `new MapSqlParameterSource(...)`,
+  `new BeanPropertyRowMapper<>(Row.class)`, `new Object[] {a, b}`,
+  `new int[] {...}`), and inside a row-mapper lambda any constructor
+  (`rs -> new Hit(rs.getLong(1))`). Not: `new String[] {...}`,
+  `toArray(x)`, `copyOf` (a `String[]` is how JDBC and Spring take the
+  names of generated-key columns), `name(...)` and a constructor of any
+  other class (jOOQ renders `DSL.name(x)` or `new SchemaImpl(x)` among the
+  bindings into the statement). JavaScript: `Number`, `parseInt`,
+  `parseFloat`, `BigInt`, `Boolean`, `values`, `keys`, `entries`, `from`,
+  `slice`, `map`, `filter`, `flat`, `trim`, `toLowerCase`, `toUpperCase`,
+  `toISOString`, `getTime`, `now`, `toArray`, `size` (on any receiver:
+  `Object.values(o)`, `ids.map(Number)`);
+- in Java an expression lambda whose body is such an expression
+  (`(rs, i) -> rs.getLong(1)`, `rs -> new Hit(rs.getLong(1))`), and for
+  the methods of shape 2 a lambda block as described there;
+- for shape 2 in Java, an enclosing call that collects the result (`add`,
+  `addAll`, `put`, `accept`, `set`, `of`, ...), and after the call `)` and
+  simple calls from the list above (`.isEmpty()`, `.get(0)`);
+- for shape 3, the calls that bind, configure or fetch, from a fixed list:
+  `setParameter...`, `setMaxResults`, `setFirstResult`, `setFetchSize`,
+  `setTimeout`, `setLockMode`, `setString` / `setInt` / `setLong` /
+  `setObject` and the other JDBC setters, `bind...`, `getResultList`,
+  `getSingleResult`, `list`, `one`, `first`, ... (not `setComment`,
+  `setHint`, JDBI's `setTemplateEngine`, or any other `set...`), and
+  `execute()`, `executeQuery()`, `executeUpdate()` without an argument.
+
+Everything else makes the statement be reported as before: `+`, `-`, `*`,
+`/`, `=`, `!`, `&`, `|`, a ternary in Java, `::`, a backslash, a template
+literal, a function written in the statement in JavaScript, and **a call
+of any method that is not in the list**. (What is not refused, because it
+cannot join text: `<`, `>`, `@` and braces in Java; `? :`, `??`, `?.` and
+`...` in JavaScript.) A value that reaches SQL through
+the rest of the statement has to be handed to a method, and none of the
+listed ones is known to run SQL or to build text from parts (they are
+recognised by name, like everything a rule sees). In JavaScript the names
+through which a driver takes raw SQL from a value are refused as well:
+`raw`, `literal`, `unsafe`, `toSqlString`, `toPostgres`, `rawType`,
+`searchPath`, `includeAliases` as a word, and as the first word of a
+string.
+
+The whitelist has sizes, and a statement beyond one of them is reported as
+before: 300 tokens of arguments (every name, comma and run of white space
+is a token, so about 100 arguments), 200 inside one call or lambda body,
+strings of 80 characters in the arguments, 24 chained calls in Java and 4
+statement methods after `prepare` in JavaScript, 6 closing parentheses or
+simple calls after a call of shape 2, two enclosing collecting calls, a
+receiver of up to five names in Java and four in JavaScript
+(`this.dao.jdbc.query(...)`), and in the SQL
+itself 12 literals, constants or lists before a list and 12 after it in
+Java (so up to 13 lists), 4 before and 5 after in JavaScript (up to 5
+lists), each literal up to 600 characters (400 in JavaScript).
+
+So these are all still reported, as in 0.9.0:
+
+- the values themselves: `"IN (" + ids + ")"`, `String.join(",", ids)`,
+  `ids.toString()`;
+- a helper call that is not the whole operand: `marks(n).replace(...)`,
+  `marks(n) + id`, `(ok ? marks(n) : ids)`;
+- the list inside SQL quotes (`IN ('" + marks(n) + "')`) and at the `=` and
+  `LIKE` positions (`"WHERE id = " + marks(n)`);
+- a value anywhere else in the text, before or after any number of lists:
+  `prefix + "SELECT ... IN (" + marks(n) + ")"`,
+  `"IN (" + marks(n) + ") AND owner = " + owner`,
+  `"IN (" + marks(n) + "," + id + ")"`, `... + user.NAME` (a field of an
+  object is not a constant);
+- the text inside another expression: in parentheses, as an argument of
+  `String.join`, `String.format`, `Stream.of`, `sb.append`,
+  `new StringBuilder(...)`, `util.format`, in an array, in a ternary, with
+  `.concat(x)` or `.trim() + x` behind it;
+- a format specifier in any literal of the statement
+  (`"... o = '%s' AND id IN (" + marks(n) + ")"`, also `%.40s`, `%,d`);
+- more SQL through the rest of the statement:
+  `jdbc.batchUpdate("... IN (" + marks(n) + ")", "TRUNCATE " + table)`,
+  `jdbc.query(<SQL>, rs -> other.update(base + owner))`,
+  `jdbc.queryForList(<SQL>, String.class).forEach(jdbc::execute)`,
+  `jdbc.query(<SQL>, rs -> handle.select(rs.getString(1)).list())`,
+  `em.createQuery(<SQL>).setComment("x " + name)`,
+  `db.run(<SQL>, ids).run(auditSql + user)`,
+  `pool.query(<SQL>, [...ids, mysql.raw(x)])`,
+  `pool.query(<SQL>, [...ids, { toSqlString() { return x } }])`,
+  `conn.nativeSQL(<SQL>).toLowerCase() + x`, `knex.raw(<SQL>).wrap(a, b)`;
+- `return <SQL>;` and `return s = <SQL>;` (inside a lambda block or a
+  function, the enclosing statement can add to what is returned);
+- a statement that goes on after a comment line or an empty line (the part
+  with the list has no `;`), a statement without `;`, two statements on one
+  line, `sql += ...`, and `if (x) sql = ...`.
+
+In JavaScript the older entries of `SAFEVAL` (`placeholders(...)`,
+`xs.map(() => "?")`, `new Array(...)`, a variable named `placeholders`,
+`bindings` or `qmarks`) are unchanged: they apply at every value position
+and are not checked for what stands around them.
+
+What the exemption changes, and nothing else: in a statement that is let
+pass, the rule no longer matches. A rule of lower rank that the hit used to
+cover can then show: a template literal with `${...}` in a query call
+keeps the low `js-sql-api` hotspot (as `IN (${placeholders})` always did).
+
+**Limits.**
+
+- **The helper is recognised by its name.** The body of the function is not
+  read (a rule sees one statement), and in Java neither are its arguments,
+  apart from literals. A function that is called `marks` or `placeholders`
+  and returns values instead of question marks is not reported, and
+  neither is `marks(id)` when the helper puts its argument into the text:
+  false negatives. Keep these names for helpers that return placeholders
+  only, or write the list with one of the `Collections.nCopies` /
+  `stream().map(x -> "?")` forms, which show the `"?"` in the statement
+  itself.
+- **One statement.** `String sql = "... IN (" + marks(n) + ")";` followed by
+  `sql += " AND owner = " + owner;` in a later statement: the first is not
+  reported any more, and the second never was one of the statements these
+  rules see (it does not start a SQL text).
+- **A lambda block ends what the rule sees.** In
+  `jdbc.query(<SQL>, rs -> {` ... `}, args);` the block and what follows
+  it (more arguments, the closing of an enclosing call, calls on the
+  result such as `}).forEach(...)`) are other statements for the rule and
+  are not checked by the whitelist. The SQL of these methods is their
+  first argument, and the statements inside the block are matched on
+  their own.
+- **The methods are recognised by name.** `query`, `update`, `execute`,
+  `run` on an object that is not a database handle are taken for one, and
+  what such a call returns is assumed to be data, not SQL text. The same
+  holds for the calls allowed in the rest of the statement (`get...`,
+  `new Type(...)`, `map`): a method of your own with one of these names
+  that runs SQL is not seen. The arguments after the SQL are taken for
+  bound values, which they are for JDBC, Spring, JPA, Hibernate, mysql2,
+  pg and the SQLite drivers, with the exceptions refused above (key
+  column names, a jOOQ `QueryPart` written in the statement); a library
+  whose method of the same name takes SQL text in a later argument, or
+  an object passed by name that the library renders into the statement
+  (a jOOQ `QueryPart` among the bindings), is not seen. An upper-case name
+  (`SORT`, `Cols.ID`) is taken for a constant that holds plain SQL text,
+  as the rules always did.
+- **A function passed by name** (`db.query(<SQL>, ids, cb);`,
+  `ids.map(wrap)`) is defined in another statement, like the helper.
+- **What a rule sees as a statement** is the text the lexer joins: lines
+  are joined across a break next to `+`, `.`, `=`, `?` and inside open
+  brackets. A line of more than 2,000 characters, and a statement of more
+  than 200 lines or 16,000 characters, is matched in windows, and a window
+  that happens to begin exactly where an assignment or a query call begins
+  is read as a statement of its own. In JavaScript a `//` comment is
+  blanked to the end of the physical line, also when it holds a U+2028 or
+  U+2029 character, which ends the comment for the language (this was so
+  before 0.9.1 for every rule).
+- Still reported although harmless (written as one of the shapes above,
+  they pass): the list in a variable
+  (`String m = marks(n); "IN (" + m + ")"`), helpers with other names
+  (`StringUtils.repeat("?", ",", n)`), a literal among the helper's
+  arguments, the SQL built with `StringBuilder.append` or `String.format`,
+  a literal with a `%` that is not directly before a quote,
+  `return <SQL>;`, a bound value built in the call (`"%" + term + "%"`,
+  `id + 1`, `cond ? a : b` in Java) or passed through a method that is not
+  in the list (`helper.args(a, ids)`, `ids.stream().map(...)`), a
+  try-with-resources with two resources, a call on something other than a
+  plain receiver (`getDb(x).query(...)`), `batchUpdate`, a first literal
+  that does not open a statement in full (`"{call p(?)}"`,
+  `"TRUNCATE ..."`; in JavaScript also `"/* c */ SELECT ..."`),
+  `anEnum.name()`, `ids.toArray(new Long[0])`, `new String[] {...}` or
+  `new MyType(...)` among the arguments, a variable after the SQL of
+  `prepareStatement` / `createQuery`, more than 200 spaces of indentation or after the `(` of the call
+  in JavaScript, and in
+  JavaScript: code written without `;`, a callback written in the call
+  or `.then(...)`, `knex.raw(<SQL>, ids)`, an options object with the key
+  `raw` (`{ raw: true }`), `new Date()`, white space inside the template
+  hole (`IN (${ marks(n) })`); in Java a negated call
+  (`!jdbc.queryForList(<SQL>, ...).isEmpty()`).
+
 ## Skill and plugin trees
 
 A directory that holds `SKILL.md` (in any case, also as a symbolic link),

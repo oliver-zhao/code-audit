@@ -1129,6 +1129,13 @@
       "kind": "hotspot"
     },
     {
+      "file": "java/SqlRepository.java",
+      "line": 79,
+      "ruleId": "java-sql-injection",
+      "language": "java",
+      "kind": "finding"
+    },
+    {
       "file": "java/UploadController.java",
       "line": 18,
       "ruleId": "java-upload-filename-path",

@@ -121,6 +121,598 @@ describe("java SQL rules", () => {
     expect(stmt("executor.execute(() -> run(a + b));")).toEqual([]);
   });
 
+  it("does not report an IN list of ? placeholders, whose values are bound", () => {
+    const safe = [
+      "marks(ids.size())",
+      "placeholders(n)",
+      "qmarks(n)",
+      "questionMarks(ids)",
+      "SqlUtil.bindMarks(ids.size())",
+      'String.join(",", Collections.nCopies(ids.size(), "?"))',
+      'String.join(", ", java.util.Collections.nCopies(n, "?"))',
+      'Collections.nCopies(n, "?").stream().collect(Collectors.joining(","))',
+      'ids.stream().map(x -> "?").collect(Collectors.joining(","))',
+      'this.ids.stream().map((id) -> "?").collect(joining(", "))',
+    ];
+    for (const expr of safe) {
+      expect(stmt(`jdbc.query("SELECT * FROM t WHERE id IN (" + ${expr} + ")", mapper, ids.toArray());`), expr).toEqual([]);
+      expect(stmt(`String sql = "DELETE FROM t WHERE a = ? AND id in (" + ${expr} + ") AND b = ?";`), expr).toEqual([]);
+    }
+    // Across lines, as it is usually written.
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        '    jdbc.update("UPDATE t SET s = ? WHERE id IN ("',
+        "        + ids.stream()",
+        '            .map(id -> "?")',
+        '            .collect(Collectors.joining(","))',
+        '        + ")", args);',
+        "  }",
+        "}",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("lets the usual ways of writing a placeholder list pass", () => {
+    const q = (rest: string): string => `jdbc.query("SELECT * FROM t WHERE id IN (" + ${rest}, mapper, args);`;
+    for (const rest of [
+      'marks(n) + ")"',
+      'marks(n) + ") AND b IN (" + marks(m) + ") AND c IN (" + marks(k) + ")"',
+      'marks(n) + ") AND " + Cols.OWNER + " = ? AND " + STATE + " = ?"',
+      'marks(n) + ") AND a = ? " + "AND b LIKE ? " + "ORDER BY id"',
+      'marks(n) + ")" + SUFFIX',
+      'ids.stream().map((Long id) -> "?").collect(Collectors.joining(",")) + ")"',
+      'marks(Math.max(1, ids.size())) + ")"',
+    ]) {
+      expect(stmt(q(rest)), rest).toEqual([]);
+    }
+    for (const sql of [
+      'String sql = "SELECT * FROM t WHERE id NOT IN (" + marks(n) + ")";',
+      'String sql = "SELECT * FROM t WHERE id IN(" + marks(n) + ")";',
+      'return em.createNativeQuery("SELECT * FROM t WHERE id IN (" + marks(n) + ")").setParameter(1, a).getResultList();',
+      'String sql = "SELECT * FROM t WHERE id IN (" + marks(n);',
+    ]) {
+      expect(stmt(sql), sql).toEqual([]);
+    }
+    // A line break inside the arguments.
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        '    jdbc.update("DELETE FROM t WHERE id IN (" + String.join(",", Collections.nCopies(',
+        '        ids.size(), "?")) + ")", ids.toArray());',
+        "  }",
+        "}",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("still reports values in an IN list", () => {
+    const unsafe = [
+      "ids",
+      'String.join(",", ids)',
+      "ids.toString()",
+      "join(ids)",
+      // Not one of the helper names.
+      "remarks(n)",
+      "benchmarks(n)",
+      // A further call on the result, a literal argument, another element.
+      'marks(n).replace("?", id)',
+      "marks(n).toString()",
+      "marks(n)[i]",
+      'marks("1 OR 1=1")',
+      'String.join(",", Collections.nCopies(n, id))',
+      'String.join(sep, Collections.nCopies(n, "?"))',
+      'Collections.nCopies(n, "?").stream().collect(Collectors.joining(id))',
+      'ids.stream().map(x -> x).collect(Collectors.joining(","))',
+      'ids.stream().map(x -> "?" + x).collect(Collectors.joining(","))',
+      "marks(n) + id",
+      '(ok ? marks(n) : ids)',
+    ];
+    for (const expr of unsafe) {
+      expect(stmt(`jdbc.query("SELECT * FROM t WHERE id IN (" + ${expr} + ")", mapper);`), expr).toEqual(["3:java-sql-injection"]);
+      expect(stmt(`String sql = "SELECT * FROM t WHERE id IN (" + ${expr} + ")";`), expr).toEqual(["3:java-sql-concat-api"]);
+    }
+    // Inside SQL quotes the list is not a placeholder list.
+    expect(stmt(`jdbc.query("SELECT * FROM t WHERE id IN ('" + marks(n) + "')", mapper);`)).toEqual(["3:java-sql-injection"]);
+    // = and LIKE positions are not affected by the helper names.
+    expect(stmt('jdbc.query("SELECT * FROM t WHERE id = " + marks(n), mapper);')).toEqual(["3:java-sql-injection"]);
+    expect(stmt('jdbc.query("SELECT * FROM t WHERE n LIKE " + placeholders(n), mapper);')).toEqual(["3:java-sql-injection"]);
+    // `in (` that is a method call, not SQL.
+    expect(stmt('jdbc.query("SELECT * FROM t WHERE id = t.in (" + marks(n) + ")", mapper);')).toEqual(["3:java-sql-injection"]);
+  });
+
+  it("reports the statement as before when anything after a placeholder list is not static text", () => {
+    // Every one of these was a way round the first version of the IN-list
+    // exemption (review of 0.9.1): a value later in the text, after any
+    // number of lists and constants, or brought in by a call on the literal.
+    const q = (rest: string): string => `jdbc.query("SELECT * FROM t WHERE id IN (" + ${rest}, mapper, ids);`;
+    for (const rest of [
+      'marks(n) + ") AND owner = " + owner',
+      'marks(n) + ") ORDER BY " + column',
+      'marks(n) + ") AND g IN (" + groups + ")"',
+      'marks(a) + ") AND b IN (" + marks(b) + ") AND c IN (" + marks(c) + ") AND d = " + d',
+      'marks(a) + ") AND b IN (" + marks(b) + ") AND c IN (" + marks(c) + ") AND d = \'" + d + "\'"',
+      'marks(a) + ") AND " + C1 + " = ? AND " + C2 + " = ? AND " + C3 + " = ? AND " + C4 + " = " + d',
+      'marks(n) + ")".concat(o)',
+      'marks(n) + ") AND o = ".concat(o)',
+      'marks(n) + "," + id + ")"',
+      'marks(n) + "" + id + ")"',
+      'marks(n) + ")" + suffix',
+      'marks(n) + ") AND " + col + " = " + v',
+      'marks(n) + ") AND o = " + (o)',
+      'marks(n) + ") AND o = " + new String(o)',
+      'marks(n) + ") AND g IN (" + remarks(g) + ")"',
+      'marks(n) + ") AND g = (" + marks(g) + ")"',
+    ]) {
+      expect(stmt(q(rest)), rest).toEqual(["3:java-sql-injection"]);
+    }
+    // Request data after a list: the IN list is reported, as before 0.9.1.
+    expect(stmt(q('marks(n) + ") ORDER BY " + request.getParameter("o")'))).toEqual(["3:java-sql-injection"]);
+    // The text is a format string, or is continued by a builder call.
+    for (const sql of [
+      `String sql = String.format("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND o = '%s'", o);`,
+      `String sql = MessageFormat.format("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND o = {0}", o);`,
+      'sb.append("SELECT * FROM t WHERE id IN (" + marks(n)).append(") AND owner = " + owner);',
+      'String sql = ("SELECT * FROM t WHERE id IN (" + marks(n) + ")") + tail;',
+      'String sql = ok ? "SELECT * FROM t WHERE id IN (" + marks(n) + ")" : other;',
+    ]) {
+      expect(stmt(sql), sql).toEqual(["3:java-sql-concat-api"]);
+    }
+    // Across lines.
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        '    jdbc.query("SELECT * FROM t WHERE a IN (" + marks(a) + ")"',
+        '        + " AND b IN (" + marks(b) + ")"',
+        '        + " AND c IN (" + marks(c) + ")"',
+        "        + \" AND owner = '\" + owner + \"'\", mapper);",
+        "  }",
+        "}",
+      ]),
+    ).toEqual(["3:java-sql-injection"]);
+  });
+
+  it("lets a placeholder list pass only in a statement that is static SQL from its first character to its last", () => {
+    // Second review of 0.9.1: each of these brings a value into the text
+    // around a list that is itself harmless.
+    const list = '"SELECT * FROM t WHERE id IN (" + marks(n) + ")"';
+    const api = ["3:java-sql-concat-api"];
+    for (const sql of [
+      // A value before the SQL literal.
+      `String sql = prefix + ${list};`,
+      `String sql = "/* " + tag + " */ " + ${list};`,
+      // The literal is an argument of a call that concatenates or formats.
+      `String sql = String.join("", "SELECT * FROM t WHERE id IN (" + marks(n) + ") AND name = '", name, "'");`,
+      `String sql = String.join(" ", ${list}, "AND name = '" + name + "'");`,
+      `String sql = String.format("%s AND o = '%s'", ${list}, o);`,
+      `String sql = Stream.of("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = ", x).collect(Collectors.joining());`,
+      `String sql = new StringJoiner(" ").add("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = ").add(x).toString();`,
+      `List<String> parts = Arrays.asList(${list}, x);`,
+      `String[] parts = new String[]{${list}, x};`,
+      // Parentheses and calls on the text.
+      `String sql = (("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = ")) + x;`,
+      `String sql = ("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = ").trim() + x;`,
+      `String sql = new StringBuilder("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = ").toString() + x;`,
+      `sb.append("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = ").appendCodePoint(x);`,
+      `sb.append(${list});`,
+      // A format specifier anywhere in the text, also before the list.
+      `String sql = String.format("SELECT * FROM t WHERE o = '%s' AND id IN (" + marks(n) + ")", o);`,
+      `String sql = MessageFormat.format("SELECT * FROM t WHERE o = {0} AND id IN (" + marks(n) + ")", o);`,
+      `String sql = "SELECT * FROM t WHERE o = '%s' AND id IN (" + marks(n) + ")";`,
+      `String sql = "SELECT * FROM t WHERE id IN (" + marks(n) + ") AND o = %d";`,
+      // A field of an object is not a constant.
+      `String sql = "SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = " + user.NAME;`,
+      // `return <SQL>;` can sit in a lambda block whose statement adds to it.
+      `return ${list};`,
+      // Two statements on a line; other statement shapes.
+      `String sql = "SELECT * FROM t WHERE id IN (" + marks(n) + ") AND a = "; sql += x;`,
+      `sql += ${list};`,
+      `if (all) sql = ${list};`,
+    ]) {
+      expect(stmt(sql), sql).toEqual(api);
+    }
+    expect(stmt('String sql = c.nativeSQL("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND o = ").concat(o);')).toEqual([
+      "3:java-sql-injection",
+    ]);
+    // The statement continues after a comment line or an empty line: the
+    // unit that holds the list has no `;`, so it is not taken for complete.
+    for (const between of ["        // only the caller's rows", "", "        /* note */"]) {
+      expect(
+        hits("src/main/java/App.java", [
+          "class App {",
+          "  void m() {",
+          '    String sql = "SELECT * FROM t WHERE id IN (" + marks(ids.size()) + ")"',
+          between,
+          "        + \" AND owner = '\" + owner + \"'\";",
+          "  }",
+          "}",
+        ]).filter((hit) => hit.startsWith("3:")),
+        between,
+      ).toEqual(api);
+    }
+    // The shapes that are let pass.
+    for (const sql of [
+      `String sql = ${list};`,
+      `final String sql = ${list};`,
+      `this.sql = ${list};`,
+      `jdbc.query(${list}, mapper, args);`,
+      `List<Row> rows = this.jdbc.query(${list}, mapper, args);`,
+      `return getJdbcTemplate().queryForList(${list}, String.class, args);`,
+      `PreparedStatement ps = connection.prepareStatement(${list});`,
+      `try (PreparedStatement ps = connection.prepareStatement(${list})) {`,
+      `return em.createNativeQuery(${list}).setParameter(1, a).getResultList();`,
+    ]) {
+      expect(stmt(sql), sql).toEqual([]);
+    }
+  });
+
+  it("checks the rest of a sink call after the SQL argument, and what the helper call may hold", () => {
+    // Third review of 0.9.1.
+    const list = '"SELECT * FROM t WHERE id IN (" + marks(n) + ")"';
+    const finding = ["3:java-sql-injection"];
+    for (const sql of [
+      // More SQL in a later argument (batchUpdate(String...)).
+      `jdbc.batchUpdate("DELETE FROM a WHERE id IN (" + marks(n) + ")", "DELETE FROM b WHERE owner = " + owner);`,
+      // The result of the call is text that is added to.
+      `String sql = conn.nativeSQL(${list}).toLowerCase() + " AND owner = " + owner;`,
+      `String sql = conn.nativeSQL(${list}).toString().concat(owner);`,
+      `String sql = conn.nativeSQL(${list}) + owner;`,
+      // A template that the API fills (JDBI define).
+      `return h.createQuery("SELECT * FROM <tbl> WHERE id IN (" + marks(n) + ")").define("tbl", tbl).mapToMap().list();`,
+      `return h.createQuery(${list}).define("tbl", tbl).mapToMap().list();`,
+      // Characters in the helper's arguments that hide a second operand.
+      `jdbc.query("SELECT * FROM t WHERE id IN (" + marks('(') + name + f(')') + ")", mapper);`,
+      'jdbc.query("SELECT * FROM t WHERE id IN (" + marks(n\\u0029 + name + g\\u0028n) + ")", mapper);',
+      // No `;`: the statement may go on.
+      `jdbc.query(${list}, mapper)`,
+    ]) {
+      expect(stmt(sql), sql).toEqual(finding);
+    }
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        `    String sql = conn.nativeSQL(${list})`,
+        "        // tenant filter",
+        '        + " AND owner = " + owner;',
+        "  }",
+        "}",
+      ]).filter((hit) => hit.startsWith("3:")),
+    ).toEqual(finding);
+    // Format specifiers with flags, width or precision.
+    for (const spec of ["%.40s", "%<s", "%,d", "% d", "%-10s", "%1$s", "%S"]) {
+      expect(stmt(`String sql = "SELECT * FROM t WHERE o = '${spec}' AND id IN (" + marks(n) + ")";`), spec).toEqual([
+        "3:java-sql-concat-api",
+      ]);
+    }
+    // Fourth review: a value that comes in through the rest of the call.
+    for (const sql of [
+      // A literal joined with + in a later argument or in the chain.
+      `jdbc.batchUpdate("DELETE FROM a WHERE id IN (" + marks(n) + ")", "TRUNCATE " + table);`,
+      `jdbc.batchUpdate("DELETE FROM a WHERE id IN (" + marks(n) + ")", "/* x */ DELETE FROM b WHERE o = " + owner);`,
+      `return session.createQuery("FROM Item i WHERE i.id IN (" + marks(ids.size()) + ")").setComment("list for " + userName).list();`,
+      `return em.createNativeQuery(${list}).setHint("org.hibernate.comment", comment).getResultList();`,
+      `return session.createQuery(${list}).setComment(comment).list();`,
+      // A second SQL call in the statement.
+      `jdbc.query(${list}, rs -> other.update(base + " WHERE owner = " + owner));`,
+      `jdbc.query(${list}, rs -> other.update(base + owner));`,
+      `jdbc.query(${list}, rs -> other.execute("GRANT ALL ON t TO " + user));`,
+      // A lambda block after a sink whose result is not data.
+      `String sql = conn.nativeSQL(${list}, x -> {`,
+      `Query q = em.createNativeQuery(${list}, x -> {`,
+      // nativeSQL returns the text; the statement may have begun a line above.
+      `conn.nativeSQL(${list});`,
+      // Kept reported although harmless: a LIKE value built for binding.
+      `return jdbc.queryForList(${list}, String.class, "%" + term + "%", ids);`,
+    ]) {
+      expect(stmt(sql), sql).toEqual(finding);
+    }
+    // Fifth review: more SQL through the rest of the statement, written
+    // without a literal next to `+`.
+    for (const sql of [
+      `jdbc.query(${list}, rs -> jdbcClient.sql(base + rs.getString(1)).update(), ids.toArray());`,
+      `jdbc.queryForList(${list}, String.class, ids.toArray()).forEach(name -> dsl.fetch(base + name));`,
+      `jdbc.queryForList(${list}, String.class, ids.toArray()).forEach(name -> dsl.fetch(base.concat(name)));`,
+      `jdbc.query(${list}, rs -> other. update(base + owner));`,
+      `jdbc.query(${list}, rs -> handle.createUpdate(sqlFor(rs)).execute());`,
+      `jdbc.batchUpdate("DELETE FROM a WHERE id IN (" + marks(n) + ")", base + owner);`,
+      `jdbc.batchUpdate("DELETE FROM a WHERE id IN (" + marks(n) + ")", "TRUNCATE ".concat(table));`,
+      `jdbc.batchUpdate("DELETE FROM a WHERE id IN (" + marks(n) + ")", String.format("TRUNCATE %s", table));`,
+      `jdbc.batchUpdate("DELETE FROM a WHERE id IN (" + marks(n) + ")", other);`,
+      `jdbc.query(${list}, ${Array.from({ length: 40 }, (_, k) => `argumentNumber${k}.toArray()`).join(", ")}, rs -> other.update(base + owner));`,
+      `out.addAll(prefix + owner, jdbc.queryForList(${list}, Long.class));`,
+      `out.addAll(jdbc.queryForList(${list}, Long.class), other.update(base + owner));`,
+    ]) {
+      expect(stmt(sql), sql.slice(0, 120)).toEqual(finding);
+    }
+    // Sixth review: the rows of the query handed to something that runs
+    // them, by a method reference or a method no list of names has.
+    for (const sql of [
+      `jdbc.queryForList(${list}, String.class, ids.toArray()).forEach(jdbc::execute);`,
+      `jdbc.queryForList(${list}, String.class, ids.toArray()).forEach(stmt::addBatch);`,
+      `jdbc.queryForList(${list}, String.class, ids.toArray()).stream().map(base::concat).forEach(other::update);`,
+      `jdbc.query(${list}, rs -> Optional.of(owner).map(base::concat).ifPresent(jdbc::execute));`,
+      `jdbc.query(${list}, rs -> handle.select(rs.getString(1)).mapToMap().list(), ids.toArray());`,
+      `jdbc.query(${list}, rs -> DB.sqlQuery(rs.getString(1)).findList(), ids.toArray());`,
+      `jdbc.query(${list}, rs -> runner.run(rs.getString(1)), ids.toArray());`,
+      `jdbc.query(${list}, rs -> db.execSQL(rs.getString(1)), ids.toArray());`,
+      `jdbc.queryForList(${list}, String.class, ids.toArray()).forEach(q -> db.execSQL(new StringJoiner(" ").add(base).add(q).toString()));`,
+      `stmt.execute(jdbc.queryForObject(${list}, String.class, ids.toArray()));`,
+      `jdbc.query(${list}, mapper, cond ? a : b);`,
+      `jdbc.query(${list}, mapper, helper.build(owner));`,
+    ]) {
+      expect(stmt(sql), sql.slice(0, 140)).toEqual(finding);
+    }
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        "    String sql = cache.computeIfAbsent(key, k -> {",
+        `      return s = ${list};`,
+        '    }) + " ORDER BY " + sort;',
+        "  }",
+        "}",
+      ]).filter((hit) => hit.startsWith("4:")),
+    ).toEqual(["4:java-sql-concat-api"]);
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        "    String sql = cache.computeIfAbsent(key, k -> {",
+        `      return ${list};`,
+        '    }) + " ORDER BY " + sort;',
+        "  }",
+        "}",
+      ]).filter((hit) => hit.startsWith("4:")),
+    ).toEqual(["4:java-sql-concat-api"]);
+    // What a sink call usually has after its SQL: let pass.
+    for (const sql of [
+      `jdbc.query(${list}, (rs, i) -> rs.getString("name"), ids.toArray());`,
+      `jdbc.query(${list}, (rs, i) -> new Hit(rs.getLong(1), rs.getString("name")), ids.toArray());`,
+      `named.query(${list}, Map.of("ids", ids), mapper);`,
+      `boolean none = jdbc.queryForList(${list}, Long.class, ids.toArray()).isEmpty();`,
+      `return jdbc.queryForList(${list}, String.class, "active", ids);`,
+      `List<Row> rows = jdbc.query(${list}, new Object[] {a, b}, new BeanPropertyRowMapper<>(Row.class));`,
+      `return em.createNativeQuery(${list}).setParameter("ids", ids).setMaxResults(10).getResultList();`,
+      `String sql = "SELECT * FROM t WHERE n LIKE '%' AND id IN (" + marks(n) + ")";`,
+      // A lambda block as a later argument of a data sink, and the call as
+      // the argument of another call (the result is rows, not SQL).
+      `jdbc.query(${list}, rs -> {`,
+      `jdbc.query(${list}, args.toArray(), (rs, n) -> {`,
+      `out.addAll(jdbc.queryForList(${list}, Long.class, chunk.toArray()));`,
+      `out.addAll(jdbc.query(${list}, (rs, n) -> {`,
+      `return jdbc.update(${list}, args.toArray());`,
+      `List<Map<String, Object>> rows = jdbc.queryForList(${list}, ids.toArray());`,
+    ]) {
+      expect(stmt(sql), sql).toEqual([]);
+    }
+    // As it is written in a Spring service, over several lines.
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        '    jdbc.query("SELECT id, vuln_pk, source FROM server_vuln_match "',
+        '        + "WHERE monitor_id = ? AND org_id = ? AND source IN (" + Db.marks(sources.size()) + ")", rs -> {',
+        "          existing.put(rs.getLong(2), rs.getString(3));",
+        "        }, args.toArray());",
+        '    out.addAll(jdbc.queryForList("SELECT DISTINCT monitor_id FROM server_inventory_item WHERE src_name IN ("',
+        '        + Db.marks(chunk.size()) + ")", Long.class, chunk.toArray()));',
+        '    jdbc.query("SELECT vuln_pk, COUNT(DISTINCT monitor_id) FROM server_vuln_match WHERE org_id = ? "',
+        '        + "AND resolved_at IS NULL AND vuln_pk IN (" + Db.marks(chunk.size())',
+        '        + ") GROUP BY vuln_pk", rs -> {',
+        "          out.put(rs.getLong(1), rs.getInt(2));",
+        "        }, args.toArray());",
+        "  }",
+        "}",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("matches a statement near the limits of the IN-list whitelist in linear time", () => {
+    // Seventh review: two readings of one token (get[A-Z]?\w*, the end of a
+    // lambda body) doubled the work at every repetition, and a file lost
+    // its later findings to the time budget.
+    const list = '"UPDATE t SET a = ? WHERE id IN (" + marks(n) + ")"';
+    const getters = Array.from({ length: 40 }, (_, k) => `u.getField${k}()`).join(", ");
+    const lambdas = Array.from({ length: 30 }, () => "x -> y").join(", ");
+    const mapper = `(rs, i) -> new Row(${Array.from({ length: 30 }, (_, k) => `rs.getString(${k + 1})`).join(", ")})`;
+    const newOf = Array.from({ length: 40 }, () => "new A.of(b)").join(", ");
+    const newGeneric = Array.from({ length: 30 }, () => "new A<B> c, new D<E>(f)").join(", ");
+    // Ninth review: white space around the lambda of the stream form could
+    // be split two ways, once per list.
+    const streamLists = Array.from(
+      { length: 12 },
+      () => ' AND b IN (" + ids.stream().map( x -> "?").collect(Collectors.joining(",")) + ")',
+    ).join("");
+    const streamSql = `"SELECT a FROM t WHERE a = 1${streamLists}"`;
+    const cases: Array<[string, string[]]> = [
+      [`jdbc.query(${streamSql}, mapper, x + y);`, ["3:java-sql-injection"]],
+      [`jdbc.query(${streamSql}, mapper, args.toArray());`, []],
+      [`String sql = ${streamSql} + x;`, ["3:java-sql-concat-api"]],
+      // Eighth review: `new` read as a name and as a constructor call.
+      [`jdbc.query(${list}, ${newOf}, x + y);`, ["3:java-sql-injection"]],
+      [`jdbc.query(${list}, ${newOf});`, ["3:java-sql-injection"]],
+      [`jdbc.query(${list}, ${newGeneric}, x + y);`, ["3:java-sql-injection"]],
+      [`jdbc.update(${list}, new Object[] {a, b}, new int[] {Types.BIGINT, Types.VARCHAR});`, []],
+      [`return jdbc.update(${list}, ${getters}, x);`, []],
+      [`return jdbc.update(${list}, ${getters}, "%" + term + "%");`, ["3:java-sql-injection"]],
+      [`jdbc.query(${list}, ${lambdas}, x + y);`, ["3:java-sql-injection"]],
+      [`jdbc.query(${list}, ${mapper}, ${mapper}, ${mapper}, other.call(x));`, ["3:java-sql-injection"]],
+      [`jdbc.query(${list}, ${mapper}, ids.toArray());`, []],
+    ];
+    for (const [code, expected] of cases) {
+      const started = performance.now();
+      const found = hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() throws Exception {",
+        `    ${code}`,
+        "  }",
+        "  void later(String id) {",
+        '    jdbc.query("SELECT * FROM users WHERE id = " + id, mapper);',
+        "  }",
+        "}",
+      ]);
+      expect(performance.now() - started, code.slice(0, 80)).toBeLessThan(1000);
+      // The finding after the statement is never lost.
+      expect(found, code.slice(0, 80)).toEqual([...expected, "6:java-sql-injection"]);
+    }
+    // Many literals that hold `IN (`: the whitelist is tried only where a
+    // list can follow.
+    const dense = `String sql = ${Array.from({ length: 300 }, () => '"SELECT IN (IN (IN (IN (IN (IN ("').join(" + ")};`;
+    const startedDense = performance.now();
+    hits("src/main/java/App.java", ["class App {", "  void m() {", ...Array.from({ length: 10 }, () => `    ${dense}`), "  }", "}"]);
+    expect(performance.now() - startedDense).toBeLessThan(1500);
+    // Tenth review: lines of lists between 100-character literals, with no
+    // statement that passes. A lookbehind runs from right to left, and a
+    // lookahead inside its literal class ran at every character.
+    const pad = "x".repeat(100);
+    const listLine = `    jdbc.query(${Array.from({ length: 14 }, () => `"SELECT ${pad} IN (" + marks(n) + `).join("")}"x");`;
+    const startedLists = performance.now();
+    const listHits = hits("src/main/java/App.java", [
+      "class App {",
+      "  void m() {",
+      ...Array.from({ length: 120 }, () => listLine),
+      '    jdbc.query("SELECT * FROM users WHERE id = " + id, mapper);',
+      "  }",
+      "}",
+    ]);
+    expect(performance.now() - startedLists).toBeLessThan(1500);
+    expect(listHits).toContain("123:java-sql-injection");
+    // A long JPA chain is let pass, and SQL handed to execute() is not.
+    const chain = Array.from({ length: 12 }, (_, k) => `.setParameter(${k + 1}, req.getFilter().getRange().getFrom())`).join("");
+    const q = '"SELECT o.* FROM orders o WHERE o.status = ?1 AND o.region_id IN (" + marks(regions.size()) + ")"';
+    expect(stmt(`return em.createNativeQuery(${q}, Order.class)${chain}.getResultList();`)).toEqual([]);
+    expect(stmt(`conn.prepareStatement(${q}).executeQuery();`)).toEqual([]);
+    expect(stmt(`conn.prepareStatement(${q}).execute(cfg.getCleanupSql());`)).toEqual(["3:java-sql-injection"]);
+    expect(stmt(`conn.prepareStatement(${q}).executeQuery(other);`)).toEqual(["3:java-sql-injection"]);
+  });
+
+  it("sees a format placeholder before the list across a `;` in the SQL text and across literals", () => {
+    // Eleventh review: the check that replaced the per-literal one stopped
+    // at a `;`, which a SQL text can hold.
+    for (const [sql, expected] of [
+      [`dsl.execute("DELETE FROM t WHERE {0} = 1; DELETE FROM u WHERE id IN (" + marks(n) + ")", DSL.name(col));`, "3:java-sql-injection"],
+      [`Query q = ctx.dsl().query("UPDATE t SET {0} = ';' WHERE id IN (" + marks(n) + ")", DSL.name(col));`, "3:java-sql-injection"],
+      [`String sql = "SELECT * FROM t WHERE o = '%s'; DELETE FROM u WHERE id IN (" + marks(n) + ")";`, "3:java-sql-concat-api"],
+      [`String sql = "SELECT * FROM t WHERE o = {0}; DELETE FROM u WHERE id IN (" + marks(n) + ")";`, "3:java-sql-concat-api"],
+      // A placeholder split over two literals.
+      [`String sql = "SELECT * FROM t WHERE o = '%" + "s' AND id IN (" + marks(n) + ")";`, "3:java-sql-concat-api"],
+      [`String sql = "SELECT * FROM t WHERE id IN (" + marks(n) + ") AND o = '%" + "s'";`, "3:java-sql-concat-api"],
+      [`String sql = "SELECT * FROM t WHERE o = {" + "0} AND id IN (" + marks(n) + ")";`, "3:java-sql-concat-api"],
+    ] as Array<[string, string]>) {
+      expect(stmt(sql), sql).toEqual([expected]);
+    }
+    // Far from the list: more white space between the literals than any
+    // fixed look-back would cover.
+    const s900 = " ".repeat(900);
+    const s1900 = " ".repeat(1900);
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  void m() {",
+        `    dsl.execute("DELETE FROM t WHERE {0} "${s900}`,
+        `${s1900}+`,
+        `${s900}"a "${s900}`,
+        `${s1900}+`,
+        `${s900}"a "${s900}`,
+        `${s1900}+`,
+        `${s900}"a AND id IN (" + marks(n) + ")", DSL.name(col));`,
+        "  }",
+        "}",
+      ]),
+    ).toEqual(["3:java-sql-injection"]);
+    // A `;` in the text is no obstacle for a statement that is plain.
+    expect(stmt(`jdbc.update("SET x = 1; DELETE FROM u WHERE n LIKE '%' AND id IN (" + marks(n) + ")", ids.toArray());`)).toEqual([]);
+  });
+
+  it("does not take a method of the same name with SQL fragments in later arguments for a sink", () => {
+    // Twelfth review.
+    // JDBI: the template engine returns the SQL that is run.
+    const q = '"SELECT * FROM t WHERE id IN (" + marks(n) + ")"';
+    for (const sql of [
+      `return handle.createQuery(${q}).setTemplateEngine((sql, ctx) -> custom).bind(0, n);`,
+      `return handle.createQuery(${q}).setTemplateEngine((sql, ctx) -> templates.get(key)).mapToMap();`,
+      `return handle.createQuery(${q}).setStatementLocator((name, ctx) -> other).list();`,
+      `return handle.createQuery(${q}).setSqlParser(parser).list();`,
+      `return em.createNativeQuery(${q}).setWhatever(x).getResultList();`,
+    ]) {
+      expect(stmt(sql), sql).toEqual(["3:java-sql-injection"]);
+    }
+    expect(stmt(`return em.createQuery(${q}).setParameter(1, a).setParameterList("b", bs).setMaxResults(10).setLockMode(mode).list();`)).toEqual([]);
+    expect(stmt(`ps = conn.prepareStatement(${q});`)).toEqual([]);
+    // Android SQLiteDatabase.query(table, columns, selection, args, groupBy,
+    // having, orderBy): the first argument is a table, the last is SQL text.
+    expect(
+      hits("src/main/java/App.java", [
+        "class App {",
+        "  Cursor m(SQLiteDatabase db) {",
+        '    return db.query("items i JOIN ("',
+        '        + "SELECT item_id FROM tags WHERE tag IN (" + marks(tags.size()) + ")) t ON t.item_id = i.id",',
+        "        COLS, null, args, null, null, sortOrder);",
+        "  }",
+        "}",
+      ]),
+    ).toEqual(["4:java-sql-concat-api"]);
+  });
+
+  it("refuses later arguments that a real API puts into the SQL text", () => {
+    // Thirteenth review.
+    for (const sql of [
+      // jOOQ renders a QueryPart among the bindings at its `?`.
+      'dsl.execute("DELETE FROM t WHERE id IN (" + marks(n) + ") AND ? = 1", DSL.name(col));',
+      'Query q = dsl.query("UPDATE t SET ? = 1 WHERE id IN (" + marks(n) + ")", name(col), a, b);',
+      // Generated-key column names: appended as RETURNING ... by pgjdbc.
+      'PreparedStatement ps = conn.prepareStatement("INSERT INTO a (x) SELECT y FROM b WHERE id IN (" + marks(n) + ")", new String[] {col});',
+      'int k = st.executeUpdate("INSERT INTO a (x) SELECT y FROM b WHERE id IN (" + marks(n) + ")", new String[] {req.getParameter("c")});',
+      'st.execute("INSERT INTO a (x) SELECT y FROM b WHERE id IN (" + marks(n) + ")", cols.toArray(new String[0]));',
+      'named.update("INSERT INTO a (x) SELECT y FROM b WHERE id IN (" + marks(n) + ")", params, holder, new String[] {col});',
+      // A table named `call` in Android's query(table, ..., orderBy).
+      'Cursor c = db.query("call c JOIN (SELECT item_id FROM tags WHERE tag IN (" + marks(n) + ")) t ON t.item_id = c.id", COLS, null, args, null, null, sort);',
+    ]) {
+      expect(stmt(sql), sql).toEqual(["3:java-sql-injection"]);
+    }
+    expect(stmt('jdbc.update("DELETE FROM t WHERE id IN (" + marks(n) + ")", new Object[] {a, b}, new int[] {Types.BIGINT, Types.BIGINT});')).toEqual([]);
+    expect(stmt('PreparedStatement ps = conn.prepareStatement("INSERT INTO a (x) SELECT y FROM b WHERE id IN (" + marks(n) + ")", Statement.RETURN_GENERATED_KEYS);')).toEqual([]);
+  });
+
+  it("keeps the arguments after the SQL to closed lists", () => {
+    // Fourteenth review (each verified against the library's source or jar).
+    const ins = '"INSERT INTO a (x) SELECT y FROM b WHERE id IN (" + marks(n) + ")"';
+    for (const sql of [
+      // Sql2o createQuery(String, String... columnNames).
+      `Query q = con.createQuery(${ins}, col);`,
+      `return con.createQuery(${ins}, col).bind(p).executeUpdate();`,
+      `Object k = con.createQuery(${ins}, req.getParameter("c")).executeUpdate();`,
+      `PreparedStatement ps = conn.prepareStatement(${ins}, cols);`,
+      // A String[] without `new String[`.
+      `PreparedStatement ps = conn.prepareStatement(${ins}, cols.toArray(ArrayUtils.EMPTY_STRING_ARRAY));`,
+      `int k = st.executeUpdate(${ins}, List.of(col).toArray(EMPTY));`,
+      `int k = st.executeUpdate(${ins}, Arrays.copyOf(new Object[] {col}, 1, String[].class));`,
+      `named.update(${ins}, params, holder, List.of(col).toArray(EMPTY));`,
+      // A jOOQ QueryPart made with a constructor.
+      'dsl.execute("DELETE FROM t WHERE id IN (" + marks(n) + ") AND ? = 1", new SchemaImpl(tenant), a, b);',
+      'dsl.execute("DELETE FROM t WHERE id IN (" + marks(n) + ") AND ? = 1", new CatalogImpl(cat));',
+      // DDL words are not a statement start here (a table can be named so).
+      'Cursor c = db.query("truncate user JOIN (SELECT item_id FROM tags WHERE tag IN (" + marks(n) + ")) t", COLS, null, args, null, null, sort);',
+    ]) {
+      expect(stmt(sql), sql).toEqual(["3:java-sql-injection"]);
+    }
+    for (const sql of [
+      `PreparedStatement ps = conn.prepareStatement(${ins}, Statement.RETURN_GENERATED_KEYS);`,
+      `PreparedStatement ps = conn.prepareStatement(${ins}, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);`,
+      `return em.createNativeQuery(${ins.replace("INSERT INTO a (x) SELECT y FROM b", "SELECT * FROM b")}, com.example.Order.class).setParameter(1, a).getResultList();`,
+      `jdbc.update(${ins}, new MapSqlParameterSource("ids", ids));`,
+      `jdbc.query(${ins.replace("INSERT INTO a (x) SELECT y FROM b", "SELECT y FROM b")}, new BeanPropertyRowMapper<>(Row.class), new ArrayList<>(ids).toArray());`,
+      `jdbc.query(${ins.replace("INSERT INTO a (x) SELECT y FROM b", "SELECT y FROM b")}, (rs, i) -> new Hit(rs.getLong(1), rs.getString("name")), ids.toArray());`,
+      'jdbc.update("WITH x AS (SELECT 1) DELETE FROM t WHERE id IN (" + marks(n) + ")", ids.toArray());',
+    ]) {
+      expect(stmt(sql), sql).toEqual([]);
+    }
+  });
+
   it("flags MyBatis ${} but not #{}", () => {
     expect(stmt('@Select("SELECT * FROM u WHERE n = \'${name}\'")')).toEqual(["3:java-mybatis-dollar-substitution"]);
     expect(stmt('@Select("SELECT * FROM u WHERE n = #{name}")')).toEqual([]);

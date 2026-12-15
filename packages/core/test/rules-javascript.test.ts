@@ -380,6 +380,382 @@ describe("JavaScript rule precision", () => {
     ).toEqual([]);
   });
 
+  it("skips an IN list of placeholders built by marks(n) or Array(n).fill('?').join(',')", () => {
+    expect(
+      findingRows([
+        'const mysql = require("mysql2");',
+        "db.all(`SELECT * FROM t WHERE id IN (${marks(ids.length)})`, ids);",
+        'pool.query("SELECT * FROM t WHERE id IN (" + marks(ids.length) + ")", ids);',
+        'pool.query("SELECT * FROM t WHERE id IN (" + sql.questionMarks(ids) + ")", ids);',
+        "pool.query('SELECT * FROM t WHERE id IN (' + Array(ids.length).fill('?').join(',') + ')', ids);",
+        'db.all(`DELETE FROM t WHERE key IN (${Array(n).fill("?").join(",")})`, keys);',
+      ]),
+    ).toEqual([]);
+    // The values themselves, joined into the text, are still reported.
+    expect(
+      findingRows([
+        'const mysql = require("mysql2");',
+        'pool.query("SELECT * FROM t WHERE id IN (" + ids.join(",") + ")");',
+        "pool.query(`SELECT * FROM t WHERE id IN (${Array(n).fill(id).join(',')})`);",
+        'pool.query("SELECT * FROM t WHERE id IN (" + remarks(ids) + ")");',
+      ]).map((row) => row.split(":")[0]),
+    ).toEqual(["2", "3", "4"]);
+  });
+
+  it("keeps marks(...) a value outside an IN list, with request data, or when more is appended", () => {
+    // Ways round the first version of this exemption (review of 0.9.1).
+    const lines = [
+      'const mysql = require("mysql2");',
+      'db.query("SELECT * FROM t WHERE id = " + marks(req.query.id));',
+      'db.query("SELECT * FROM t WHERE id = " + student.marks(req.query.id));',
+      'db.query("SELECT * FROM t WHERE score > " + marks(id));',
+      "db.query(`SELECT * FROM t WHERE score > ${marks(req.body.id)}`);",
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(req.query.id) + ")");',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(f(req.query.id)) + ")");',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + id + ")");',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n).replace("?", id) + ")");',
+      'db.query("SELECT * FROM t WHERE id IN (" + Array(n).fill("?").join(",") + id + ")");',
+      'db.query("SELECT * FROM t WHERE id IN (" + Array(n).fill("?").join(req.query.sep) + ")");',
+      'db.query("SELECT * FROM t WHERE id IN (" + Array(n).fill("?").join(sep) + ")");',
+      "db.query(\"SELECT * FROM t WHERE id IN ('\" + marks(n) + \"')\");",
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND owner = " + owner);',
+    ];
+    const reported = [...new Set(findingRows(lines).map((row) => Number(row.split(":")[0])))].sort((x, y) => x - y);
+    expect(reported).toEqual(lines.slice(1).map((_, index) => index + 2));
+    expect(rows(lines).filter((row) => row.includes("js-sql-injection-request")).map((row) => row.split(":")[0])).toEqual(["2", "3", "5", "6"]);
+    // The bound values as a later argument are not "request data in marks(...)".
+    expect(
+      findingRows([
+        'const mysql = require("mysql2");',
+        'db.query("SELECT * FROM t WHERE id IN (" + marks(ids.length) + ")", req.body.ids);',
+        'db.query("INSERT INTO t (a, b) VALUES (" + Array(2).fill("?").join(", ") + ")", [a, b]);',
+      ]),
+    ).toEqual([]);
+  });
+
+  it("lets a placeholder list pass only in a statement that is static SQL from first character to last", () => {
+    // Second review of 0.9.1. Every line was reported by 0.9.0 and carries a
+    // value, or is not a shape that can be told to be static.
+    const lines = [
+      'const mysql = require("mysql2");',
+      // A value after the list, at a position the rules do not look at.
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + "," + id + ")", ids);',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + "" + id + ")", ids);',
+      "db.query(\"SELECT * FROM t WHERE id IN (\" + marks(n) + `, ${id})`, ids);",
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ") ORDER BY " + col, ids);',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ")" + tail, ids);',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ")".concat(id), ids);',
+      "db.query(`SELECT * FROM t WHERE id IN (${marks(n)}${id})`, ids);",
+      "db.query(`SELECT * FROM t WHERE id IN (${marks(n)},${id})`, ids);",
+      "db.query(`SELECT * FROM t WHERE id IN (${marks(n)}) ORDER BY ${col}`, ids);",
+      "db.query(`SELECT * FROM t WHERE id IN (${marks(n), id})`, ids);",
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(a, b) + ") AND o = " + owner, ids);',
+      'db.query("SELECT * FROM t WHERE id IN (" + Array(n).fill("?").join(",") + ") AND o = " + owner, ids);',
+      // Request data in the arguments, behind a nested call.
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(f(n), req.body.id) + ")", ids);',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks((n), req.query.x) + ")", ids);',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(Object.keys(o).length, req.body) + ")", ids);',
+    ];
+    const reported = [...new Set(findingRows(lines).map((row) => Number(row.split(":")[0])))].sort((x, y) => x - y);
+    expect(reported).toEqual(lines.slice(1).map((_, index) => index + 2));
+    // Built away from the call: the hotspot of 0.9.0 stays.
+    // A value before the text, or the text inside another expression: a
+    // hotspot in 0.9.0 and now.
+    for (const call of [
+      'db.query(x + "SELECT * FROM t WHERE id IN (" + marks(n) + ")", ids);',
+      'db.query(("SELECT * FROM t WHERE id IN (" + marks(n) + ")") + x);',
+      'db.query(["SELECT * FROM t WHERE id IN (" + marks(n) + ")", x].join(" "));',
+      'db.query(util.format("SELECT * FROM t WHERE o = %s AND id IN (" + marks(n) + ")", o));',
+    ]) {
+      expect(rows([call]), call).toEqual(["1:js-sql-string-build:hotspot"]);
+    }
+    for (const built of [
+      ['const sql = x + "SELECT * FROM t WHERE id IN (" + marks(n) + ")";'],
+      ['const sql = "SELECT * FROM t WHERE id IN (" + marks(n)', "  // only these", '  + id + ")";'],
+      ['const sql = "SELECT * FROM t WHERE id IN (" + marks(n) + ")"', "", '  + " AND o = " + owner;'],
+    ]) {
+      expect(rows(built).filter((row) => row.startsWith("1:")), built[0]).toEqual(["1:js-sql-string-build:hotspot"]);
+    }
+    // `return <SQL>;` may sit in a function whose caller adds to it.
+    expect(rows(["return `SELECT * FROM t WHERE id IN (${marks(n)})`;"])).toEqual(["1:js-sql-string-build:hotspot"]);
+    // The shapes that are let pass: no row of any kind.
+    for (const ok of [
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(ids.length) + ")", ids);',
+      "db.query('SELECT * FROM t WHERE s = \"a\" AND id IN (' + marks(n) + ') AND b = ?', ids);",
+      'const rows = await pool.execute("SELECT * FROM t WHERE id IN (" + marks(n) + ")", ids);',
+      'const sql = "SELECT * FROM t WHERE id IN (" + marks(n) + ")";',
+      'return db.prepare("SELECT * FROM t WHERE id IN (" + marks(n) + ")").all(ids);',
+      'db.run("INSERT INTO t (a, b) VALUES (" + Array(2).fill("?").join(", ") + ")", [a, b]);',
+    ]) {
+      expect(rows(['const mysql = require("mysql2");', ok]), ok).toEqual([]);
+    }
+    // A template with ${...} in a query call keeps the low hotspot that
+    // every such template gets (as `IN (${placeholders})` did before).
+    expect(
+      rows(['const mysql = require("mysql2");', "db.query(`SELECT * FROM t WHERE id IN (${marks(ids.length)}) AND g IN (${marks(m)})`, args);"]),
+    ).toEqual(["2:js-sql-api:hotspot"]);
+  });
+
+  it("checks the rest of a query call after the SQL argument", () => {
+    // Third review of 0.9.1.
+    const Q = '"SELECT * FROM t WHERE id IN (" + marks(n) + ")"';
+    const lines = [
+      'const mysql = require("mysql2");',
+      `knex.raw(${Q}, ids).wrap("(", ") AS " + alias);`,
+      `const q = knex.raw(${Q}, ids).wrap("(SELECT a FROM b WHERE o = " + owner + ") UNION (", ")");`,
+      `const sql = tpl.get(${Q}).first() + " AND owner = " + owner;`,
+      `const sql = knex.raw(${Q}).toString() + owner;`,
+      `db.query(${Q}, "DELETE FROM b WHERE o = " + owner);`,
+      // A template that the driver fills (pg-promise).
+      "db.query(\"SELECT * FROM t WHERE id IN (\" + marks(n) + \") AND name = '${name:raw}'\", ids, { name });",
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND name = $2:raw", [ids, name]);',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ") AND o = %s", ids);',
+      // No `;`: the statement may go on after a comment line.
+      `knex.raw(${Q})`,
+      "  // tenant filter",
+      '  + " AND owner = " + owner;',
+    ];
+    const reported = [...new Set(findingRows(lines).map((row) => Number(row.split(":")[0])))].sort((x, y) => x - y);
+    expect(reported).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // Fourth review: a value that comes in through the rest of the call.
+    const more = [
+      'const mysql = require("mysql2");',
+      `return knex.raw(${Q}, [...ids, knex.raw("deleted_at IS NULL ORDER BY " + sort)]);`,
+      `const [rows] = await pool.query(${Q}, [...ids, mysql.raw("NOW() - INTERVAL " + days + " DAY")]);`,
+      `await db.query(${Q}, ids).then(() => db.query("CALL audit_purge(" + owner + ")"));`,
+      `await db.query(${Q}, ids).then(() => db.query(base + owner));`,
+      'return db.query("SELECT * FROM t WHERE id IN (" + marks(ids.length) + ") ORDER BY $1#", [sort]);',
+      'return db.query("SELECT * FROM t WHERE id IN (" + marks(ids.length) + ") ORDER BY $1~", [sort]);',
+      `const q = knex.raw(${Q}, [a.replace(/'/g, "''")]).wrap("(", ") AS " + alias.replace(/'/g, "''"));`,
+      `db.query(${Q}, [a.replace(/'/g, "''")]); db.query("TRUNCATE " + t.replace(/'/g, "''"));`,
+      `const sql = knex.raw(${Q}, ids, function (err) {`,
+      `db.all(${Q}, ids, (err, rows) => {`,
+      `db.query(${Q}, ids).then((rows) => {`,
+      `knex.raw(${Q});`,
+      `db.query(${Q}, ids)`,
+      // Fifth review.
+      `db.run(${Q}, ids).run(auditSql + userName);`,
+      `db.all(${Q}, ids, done).each(base.concat(where), onRow);`,
+      `db.run(${Q}, ids).run("VACUUM INTO ".concat(path));`,
+      `db.run(${Q}, ids).run(otherSql);`,
+      `const [rows] = await pool.query(${Q}, [...ids, { toSqlString() { return sort } }]);`,
+      `return db.query(${Q}, [...ids, { rawType: true, toPostgres() { return sort } }]);`,
+      `db.query(${Q}, [...ids, mysql["raw"](sort)]);`,
+      `db.query(${Q}, [...ids, wrap(a + b)]);`,
+      // Sixth review.
+      `pool.query(${Q}, [...ids, { "toSqlString": f }]);`,
+      `pool.query(${Q}, [...ids, { ["toSqlString"]: f }]);`,
+      `pool.query(${Q}, [...ids, { "rawType": true, "toPostgres": f }]);`,
+      `pool.query(${Q}, [...ids, mysql.raw?.(sort)]);`,
+      `pool.query(${Q}, [...ids, (mysql.raw)(sort)]);`,
+      `pool.query(${Q}, [...ids, (0, mysql.raw)(sort)]);`,
+      `pool.query(${Q}, [...ids, mysql.raw.bind(mysql, sort)()]);`,
+      `pool.query(${Q}, [...ids, helper(sort)]);`,
+      `pool.query(${Q}, [...ids, { get x() { return sort } }]);`,
+      // Seventh review.
+      `sequelize.query(${Q}, { replacements: ids, searchPath: req.query.schema });`,
+      `sequelize.query(${Q}, { replacements: ids, "searchPath": schema });`,
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ") ORDER BY $1000#", args);',
+      'db.query("SELECT * FROM t WHERE id IN (" + marks(n) + ") ORDER BY $1000:rawx", args);',
+    ];
+    const moreReported = [...new Set(findingRows(more).map((row) => Number(row.split(":")[0])))].sort((x, y) => x - y);
+    expect(moreReported).toEqual(more.slice(1).map((_, index) => index + 2));
+    for (const ok of [
+      `const [rows] = await pool.execute(${Q}, ids);`,
+      `const { rows } = await client.query(${Q}, [...ids, "active"]);`,
+      `const rows = await pool.execute<Row[]>(${Q}, ids);`,
+      `const sql: string = ${Q};`,
+      `export const sql = ${Q};`,
+      `return db.prepare(${Q}).all(ids);`,
+      `db.query(${Q}, [...ids, Number(limit), status.trim()]);`,
+      `db.query(${Q}, ids.map(Number));`,
+    ]) {
+      expect(rows(['const mysql = require("mysql2");', ok]), ok).toEqual([]);
+    }
+    // A line break between the literal, the + and the helper.
+    expect(
+      rows([
+        'const mysql = require("mysql2");',
+        'const sql = "SELECT * FROM t WHERE id IN (" +',
+        '      marks(ids.length) + ")";',
+        "db.query(",
+        '  "DELETE FROM t WHERE id IN (" +',
+        "        marks(ids.length) +",
+        '        ")",',
+        "  ids",
+        ");",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not try the IN-list whitelist at every joined literal", () => {
+    // Ninth review: a file of literals joined after `in (` cost 20 times
+    // more than before in the request rule.
+    const line = `  const sql = "select a from t where a in (" + ${Array.from({ length: 80 }, () => '" in ( in ( in ( in ("').join(" + ")} + "";`;
+    const lines = ['const mysql = require("mysql2");', ...Array.from({ length: 150 }, () => line), 'db.query("SELECT * FROM t WHERE id = " + req.query.id);'];
+    const started = performance.now();
+    const found = findingRows(lines);
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(found.filter((row) => row.startsWith("152:")).length).toBeGreaterThan(0);
+  });
+
+  it("walks back through long literals before a list at a small cost", () => {
+    // Tenth review: digits and `$`/`:` checks inside a lookbehind.
+    const digits = "1".repeat(100);
+    const line = `db.query(${Array.from({ length: 13 }, () => `"select a from t where ${digits} in (" + marks(n) + `).join("")}"x");`;
+    const lines = ['const mysql = require("mysql2");', ...Array.from({ length: 150 }, () => line), 'db.query("SELECT * FROM t WHERE id = " + req.query.id);'];
+    const started = performance.now();
+    const found = findingRows(lines);
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(found.filter((row) => row.startsWith("152:")).length).toBeGreaterThan(0);
+  });
+
+  it("sees a raw placeholder before the list across a `;` in the SQL text and across literals", () => {
+    // Eleventh review (pg-promise fills $1:raw from the values of the same call).
+    const lines = [
+      'const mysql = require("mysql2");',
+      'db.query("SELECT a FROM t ORDER BY $1:raw; SELECT * FROM u WHERE id IN (" + marks(n) + ")", [sort, ids]);',
+      "db.query('SELECT $1^ FROM t; SELECT * FROM u WHERE id IN (' + marks(n) + ')', [col]);",
+      'await db.query("SELECT $(col:raw) FROM t; DELETE FROM u WHERE id IN (" + marks(n) + ")", { col });',
+      'db.each("SELECT a FROM t ORDER BY $1:raw; SELECT * FROM u WHERE id IN (" + marks(n) + ")", [sort], onRow);',
+      'db.query("SELECT a FROM t WHERE id IN (" + marks(n) + ") ORDER BY $1" + "#", [sort]);',
+      'db.query("SELECT a FROM t ORDER BY $1" + ":raw WHERE id IN (" + marks(n) + ")", [sort]);',
+      'db.query("SELECT a FROM t ORDER BY $" + "{sort#} WHERE id IN (" + marks(n) + ")", { sort });',
+    ];
+    const reported = [...new Set(findingRows(lines).map((row) => Number(row.split(":")[0])))].sort((x, y) => x - y);
+    expect(reported).toEqual([2, 3, 4, 5, 6]);
+    // Split before the list: the hotspot of 0.9.0 stays.
+    expect(rows(lines).filter((row) => /^[78]:/.test(row))).toEqual(["7:js-sql-string-build:hotspot", "8:js-sql-string-build:hotspot"]);
+    expect(rows(['const sql = "SELECT * FROM t WHERE o = %s; DELETE FROM u WHERE id IN (" + marks(n) + ")";'])).toEqual([
+      "1:js-sql-string-build:hotspot",
+    ]);
+    // Plain text with a `;` and a bound $1 passes.
+    expect(
+      rows(['const mysql = require("mysql2");', 'db.query("SELECT 1; SELECT * FROM u WHERE a = $1 AND id IN (" + marks(n) + ")", ids);']),
+    ).toEqual([]);
+  });
+
+  it("takes a call for a query call only when its first literal starts like a statement", () => {
+    // Thirteenth review: Android's query(table, columns, selection, args,
+    // groupBy, having, orderBy) through NativeScript.
+    const lines = [
+      'const mysql = require("mysql2");',
+      'const c = db.query("items i JOIN (SELECT item_id FROM tags WHERE tag IN (" + marks(tags.length) + ")) t ON t.item_id = i.id", cols, null, args, null, null, sortOrder);',
+      'const d = db.query("items i JOIN (SELECT item_id FROM tags WHERE tag IN (" + marks(tags.length) + ")) t ON t.item_id = i.id", cols, null, args, null, null, req.query.sort);',
+      'db.prepare("items i JOIN (SELECT item_id FROM tags WHERE tag IN (" + marks(n) + ")) t ON t.item_id = i.id").all(ids);',
+      'db.query("call c JOIN (SELECT item_id FROM tags WHERE tag IN (" + marks(n) + ")) t", cols, null, args, null, null, sort);',
+    ];
+    // Fourteenth review: words that are legal table names in SQLite.
+    for (const word of ["merge", "replace", "with", "MERGE"]) {
+      lines.push(`db.query("${word} r JOIN (SELECT item_id FROM tags WHERE tag IN (" + marks(n) + ")) t ON t.item_id = r.id", cols, null, args, null, null, sortOrder);`);
+    }
+    lines.push('sequelize.query("SELECT a AS x FROM t WHERE id IN (" + marks(n) + ")", { replacements: ids, includeAliases: { [x]: "id" } });');
+    const reported = [...new Set(findingRows(lines).map((row) => Number(row.split(":")[0])))].sort((x, y) => x - y);
+    expect(reported).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    for (const ok of [
+      'db.query("select a from t where id in (" + marks(n) + ")", ids);',
+      'db.run("DELETE FROM t WHERE id IN (" + marks(n) + ")", ids);',
+      'db.run("INSERT INTO t (a, b) VALUES (" + marks(2) + ")", row);',
+      "db.all('WITH x AS (SELECT 1) SELECT * FROM t WHERE id IN (' + marks(n) + ')', ids);",
+      'db.run("INSERT OR IGNORE INTO t (a, b) VALUES (" + marks(2) + ")", row);',
+      'db.run("REPLACE INTO t (a, b) VALUES (" + marks(2) + ")", row);',
+      'db.query(\n  "UPDATE t SET a = ? WHERE id IN (" + marks(n) + ")",\n  args\n);',
+    ]) {
+      expect(rows(['const mysql = require("mysql2");', ok]), ok).toEqual([]);
+    }
+  });
+
+  it("does not walk long white space in the head of a call once per list", () => {
+    // Fourteenth review: 10 to 12 times the cost of before.
+    const sp = " ".repeat(700);
+    const lists = Array.from({ length: 9 }, () => '"SELECT x FROM t WHERE x IN (" + marks(n) + ") AND x IN (" + marks(n)').slice(0, 1)[0];
+    const stmt = `  return db.prepare(${sp}\n${sp}"SELECT x FROM t WHERE x IN (" + marks(n)${' + ") AND x IN (" + marks(n)'.repeat(8)} + ")").all(ids);`;
+    void lists;
+    const lines = ['const mysql = require("mysql2");', ...Array.from({ length: 60 }, () => stmt), 'db.query("SELECT * FROM t WHERE id = " + req.query.id);'];
+    const started = performance.now();
+    const found = findingRows(lines);
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(found.filter((row) => row.startsWith("122:")).length).toBeGreaterThan(0);
+  });
+
+  it("refuses the ?? identifier placeholder in the SQL text", () => {
+    // Fifteenth review: MikroORM's em.execute(sql, params) fills ?? with a
+    // quoted identifier, and before 6.6.14 / 7.0.14 without escaping the
+    // quote.
+    const lines = [
+      'const mysql = require("mysql2");',
+      'return em.execute("select * from product where id in (" + marks(ids.length) + ") order by ??", [...ids, sort]);',
+      'const rows = await em.getConnection().execute("select ?? from product where id in (" + marks(ids.length) + ")", [col, ...ids]);',
+      "db.query('select * from product where id in (' + marks(n) + ') order by ??', [...ids, req.query.sort]);",
+      'const sql = "select ?? from product where id in (" + marks(n) + ")";',
+    ];
+    expect(rows(lines).map((row) => row.split(":").slice(0, 3).join(":"))).toEqual([
+      "2:js-sql-injection:finding",
+      "3:js-sql-injection:finding",
+      "4:js-sql-injection:finding",
+      "5:js-sql-string-build:hotspot",
+    ]);
+    expect(rows(['const mysql = require("mysql2");', "db.query(`select * from product where id in (${marks(n)}) order by ??`, [...ids, sort]);"]).map((row) => row.split(":")[2])).toEqual([
+      "finding",
+    ]);
+    expect(rows(['const mysql = require("mysql2");', 'db.query("select * from product where a = ? and id in (" + marks(n) + ") and b = ?", args);'])).toEqual([]);
+  });
+
+  it("refuses a split ??, an object bound to SET ? and a computed key", () => {
+    // Sixteenth review: "?" + "?" and marks(n) + "?" form the identifier
+    // placeholder; mariadb before 3.5.4 (permitSetMultiParamEntries) wrote
+    // the keys of an object bound to SET ? without escaping the backtick.
+    const lines = [
+      'const mysql = require("mysql2");',
+      'db.query("select a from t where id in (" + marks(n) + ") order by ?" + "?", [...ids, sort]);',
+      'db.query("select a from t where id in (" + marks(n) + "?) order by a", [...ids, sort]);',
+      "db.query('select a from t where id in (' + marks(n) + '?) order by a', [...ids, sort]);",
+      "db.query(`select a from t where id in (${marks(n)}?) order by a`, [...ids, sort]);",
+      'await pool.query("UPDATE users SET ? WHERE id IN (" + marks(ids.length) + ")", [patch, ...ids]);',
+      "await pool.query(`UPDATE users SET ? WHERE id IN (${marks(ids.length)})`, [patch, ...ids]);",
+      'await pool.query("INSERT INTO t (a) VALUES (" + marks(n) + ") ON DUPLICATE KEY UPDATE ?", [...ids, patch]);',
+      'await pool.query("UPDATE users SET a = ? WHERE id IN (" + marks(ids.length) + ")", [{ [field]: value }, ...ids]);',
+    ];
+    expect(rows(lines).map((row) => row.split(":").slice(0, 3).join(":"))).toEqual([2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${n}:js-sql-injection:finding`));
+    expect(
+      rows([
+        'const mysql = require("mysql2");',
+        'db.query("UPDATE t SET a = ?, b = ? WHERE id IN (" + marks(n) + ")", [a, b, ...ids]);',
+        'db.query("select a from t where id in (" + marks(n) + ") and b = ?" + " order by a", [...ids, b]);',
+        'db.query("select a from t where id in (" + marks(n) + ") and b = ?", [...ids, { a: 1 }]);',
+      ]),
+    ).toEqual([]);
+  });
+
+  it("lets at most five lists pass in one JavaScript statement", () => {
+    const q = (k: number): string => `db.query("SELECT a FROM t WHERE x IN (" + marks(n)${' + ") AND x IN (" + marks(n)'.repeat(k - 1)} + ")", ids);`;
+    expect(rows(['const mysql = require("mysql2");', q(5)])).toEqual([]);
+    expect(findingRows(['const mysql = require("mysql2");', q(6)]).length).toBeGreaterThan(0);
+    // Fifteenth review: nine lists in a template literal that passed cost
+    // 10 to 13 times as much as before.
+    const t = `    db.query(\`SELECT a FROM t WHERE x IN (\${marks(n)})${" AND x IN (${marks(n)})".repeat(8)}\`, ids);`;
+    const lines = ['const mysql = require("mysql2");', ...Array.from({ length: 600 }, () => t), 'db.query("SELECT * FROM t WHERE id = " + req.query.id);'];
+    const started = performance.now();
+    const found = findingRows(lines);
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(found.filter((row) => row.startsWith("602:")).length).toBeGreaterThan(0);
+  });
+
+  it("matches a query call with many simple arguments in linear time", () => {
+    const Q = '"SELECT * FROM t WHERE id IN (" + marks(n) + ")"';
+    const many = Array.from({ length: 40 }, (_, k) => `Number(row.value${k})`).join(", ");
+    for (const [code, expected] of [
+      [`db.query(${Q}, [${many}]);`, 0],
+      [`db.query(${Q}, [${many}, a + b]);`, 1],
+    ] as Array<[string, number]>) {
+      const started = performance.now();
+      const found = findingRows(['const mysql = require("mysql2");', code, 'db.query("SELECT * FROM t WHERE id = " + id);']);
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(found.filter((row) => row.startsWith("2:")).length, code.slice(0, 60)).toBe(expected);
+      expect(found.filter((row) => row.startsWith("3:")).length).toBe(1);
+    }
+  });
+
   it("1. reports SQL text built away from the query call as a hotspot only", () => {
     expect(
       rows([

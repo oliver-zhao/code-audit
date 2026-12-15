@@ -3,6 +3,7 @@ package com.example.shop;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,6 +47,24 @@ public class SqlRepository {
 
     public int count() {
         return jdbcTemplate.queryForObject("SELECT count(*) FROM " + TABLE, Integer.class);
+    }
+
+    public List<String> byIds(List<Long> ids) {
+        String sql = "SELECT name FROM products WHERE id IN (" + marks(ids.size()) + ")";
+        return jdbcTemplate.queryForList(sql, String.class, ids.toArray());
+    }
+
+    public int archive(List<Object> args, List<Long> ids) {
+        return jdbcTemplate.update("UPDATE orders SET state = ? WHERE id IN (" + marks(ids.size()) + ")", args.toArray());
+    }
+
+    public int purge(List<Long> ids) {
+        return jdbcTemplate.update(
+            "DELETE FROM orders WHERE id IN (" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")", ids.toArray());
+    }
+
+    private static String marks(int n) {
+        return String.join(",", Collections.nCopies(n, "?"));
     }
 
     @Mapper

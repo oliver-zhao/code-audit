@@ -43,6 +43,147 @@ definitions:
   # or inside SQL quotes. A concatenation here inserts a value; one after
   # FROM / JOIN / ORDER BY inserts an identifier (hotspot only).
   SQLVALPOS: '(?:[=<>]\s?\x27?%?|\x27%?|\b(?:LIKE|like)\s\x27?%?|\b(?:IN|in)\s?\(\s?\x27?)'
+  # --- The placeholder list of a bound IN clause (SQL rules only) ---------
+  # `"... IN (" + marks(n) + ")"` puts "?,?,?" into the text and binds the
+  # values, so it is not a run-time value in the SQL. SQLSAFEIN is used as a
+  # negative lookahead in front of DYNCONCAT; DYNCONCAT itself is unchanged.
+  #
+  # The exemption is a whitelist of the WHOLE statement, not of the operand:
+  # a lookbehind checks everything from the start of the statement up to the
+  # list, a lookahead everything after it. Looking only at the operand, or
+  # only at what follows, leaves ways to bring a value into the text (a
+  # variable before the literal, the literal as an argument of String.join /
+  # String.format, a continuation after a comment line, ...). When the
+  # statement is not exactly of the shape below, the rule reports it as it
+  # did before these definitions existed.
+  #
+  # The arguments of a list helper, up to its closing ")": no string literal
+  # inside (a literal could carry a value), two levels of nested calls.
+  SQLMARKARGS: '(?:[^()";\x27\\]|\((?:[^()";\x27\\]|\([^()";\x27\\]{0,40}\)){0,80}\)){0,120}'
+  # An expression that only builds the list:
+  # - a call of a helper named marks / placeholders / qmarks / questionMarks
+  #   / bindMarks (by name only: docs/rules.md says what that misses);
+  # - String.join(",", Collections.nCopies(n, "?"));
+  # - Collections.nCopies(n, "?").stream().collect(Collectors.joining(","));
+  # - xs.stream().map(x -> "?").collect(Collectors.joining(",")).
+  SQLMARKCALL: '(?:(?:[A-Za-z_]\w{0,60}\.){0,3}(?:marks|placeholders|qmarks|questionMarks|bindMarks)\s*\({{SQLMARKARGS}}\)|String\.join\(\s*"\s?,\s?"\s*,\s*(?:java\.util\.)?Collections\.nCopies\({{SQLMARKARGS}},\s*"\?"\s*\)\s*\)|(?:java\.util\.)?Collections\.nCopies\({{SQLMARKARGS}},\s*"\?"\s*\)\s*\.stream\(\)\s*\.collect\(\s*(?:Collectors\.)?joining\(\s*"\s?,\s?"\s*\)\s*\)|(?:[A-Za-z_]\w{0,60}\.){0,3}[A-Za-z_]\w{0,60}(?:\(\))?\s*\.stream\(\)\s*\.map\(\s*(?:\(\s?(?:[\w.<>]{1,40}\s)?\w{1,40}\s?\)|(?:[\w.<>]{1,40}\s)?\w{1,40})\s*->\s*"\?"\s*\)\s*\.collect\(\s*(?:Collectors\.)?joining\(\s*"\s?,\s?"\s*\)\s*\))'
+  # The inside of a literal that is plain SQL text: no escape, and no format
+  # specifier or {0} that a String.format / MessageFormat could fill, in this
+  # statement or a later one.
+  SQLPLAINLIT: '(?:[^"\n\\%{<]|%(?=\x27)|\{(?![\d"])|<(?![A-Za-z_]\w{0,40}>)){0,600}'
+  # A constant of a class (Cols.ID, TABLE): every qualifier starts upper-case
+  # (user.NAME is a field of an object and not taken for a constant here).
+  # The same inside a lookbehind. A lookbehind is matched from right to
+  # left, so a lookahead after a character is evaluated BEFORE the
+  # character is: `<(?!name>)` would scan a word at every character of
+  # every literal. There the literal is a plain class, and what a plain
+  # literal must not hold is checked once, after the lookbehind succeeded
+  # (SQLNOFORMAT: a format specifier or {0} anywhere between the start of
+  # the statement and the list; the scan goes to the start of the unit, so
+  # a `;` in the SQL text does not hide what stands before it. A `%` or `{`
+  # that ends a literal is refused too: the next literal could complete it. A
+  # <name> of JDBI is not looked for there, since a generic type in the
+  # head looks the same; define() fills it with text and is not among the
+  # calls that may follow, bindList() fills it with bound parameters).
+  SQLPLAINLITB: '[^"\n\\]{0,600}'
+  SQLNOFORMAT: '(?<!(?:%(?!\x27)|\{[\d"])[\s\S]*)'
+  SQLCONST: '(?:[A-Z]\w{0,60}\.){0,3}[A-Z][A-Z0-9_]{0,60}\b(?!\s*(?:[(.\[]|\+\+|--))'
+  SQLINOPEN: '(?<![\w.])(?:IN|in)\s?\(\s?'
+  # Static text up to the list: the literal that starts the statement's SQL
+  # (its opening quote is in the heads below), then literals, constants and
+  # earlier lists.
+  SQLSTATICPRE: '{{SQLPLAINLITB}}(?:(?:"\s*\+\s*(?:{{SQLCONST}}\s*\+\s*){0,2}"|{{SQLINOPEN}}"\s*\+\s*{{SQLMARKCALL}}\s*\+\s*"){{SQLPLAINLITB}}){0,12}{{SQLINOPEN}}'
+  # Static text after the list: literals, constants, further lists.
+  SQLSTATICREST: '(?:\s*\+\s*(?:{{SQLCONST}}|"{{SQLPLAINLIT}}"|"{{SQLPLAINLIT}}{{SQLINOPEN}}"\s*\+\s*{{SQLMARKCALL}})){0,12}'
+  # --- The statements that are let pass ------------------------------------
+  # What may stand in a statement besides its SQL is a closed set of
+  # "simple" expressions: names and member access, a few punctuation
+  # characters, numbers, short strings that do not start like SQL, calls of
+  # the methods in SQLARGCALL only, and expression lambdas whose body is
+  # such an expression (row mappers). There is no `+`, no other operator, no
+  # `::`, no escape, and no call of any other method: a value that reaches
+  # SQL through the rest of the statement would have to be handed to a
+  # method, and none of these runs SQL or builds text from parts. (A list
+  # of forbidden methods was tried first and was always one method short.)
+  # Every token of this grammar can be read in one way only (a name is never
+  # followed by `(`, a call always is, white space is taken as a whole run,
+  # a lambda body ends exactly before the `,` or `)` of its argument): two
+  # readings of one text double the work at every repetition. The sizes
+  # are capped (300 tokens of arguments, where every name, comma and run of
+  # white space is a token; 200 in a call or a lambda body; 24 chained
+  # calls); a longer statement is reported as before.
+  # SQLSAFEIN starts with two cheap checks (`" + name` follows, `IN (`
+  # precedes) so that the long lookbehinds run only where a list can be.
+  # Then one lookbehind for any of the three heads, before the three
+  # shapes are tried one by one: where no shape fits (the usual case in a
+  # file full of joined literals) the text is walked back once, not three
+  # times.
+  SQLARGNAME: '(?<![\w$])(?!new(?![\w$]))(?!String\s*\[)[A-Za-z_$][\w$]{0,80}(?![\w$]|\s*\()'
+  # A constructor only of the classes named here (collections, Spring's
+  # parameter sources and row mappers, value types): a jOOQ QueryPart can be
+  # made with `new SchemaImpl(x)`. toArray is allowed without an argument
+  # only (LT below), copyOf not at all: both can make a String[].
+  # `name(...)` is not among them: jOOQ's DSL.name(x) is a QueryPart, and a
+  # QueryPart among the bindings of dsl.execute(sql, ...) is rendered into
+  # the SQL at its `?`.
+  SQLARGCALL: '(?<![\w$])(?:new\s+(?:java\.\w{1,12}\.)?(?:ArrayList|LinkedList|HashSet|LinkedHashSet|TreeSet|HashMap|LinkedHashMap|TreeMap|MapSqlParameterSource|BeanPropertySqlParameterSource|SqlParameterValue|BeanPropertyRowMapper|SingleColumnRowMapper|ColumnMapRowMapper|DataClassRowMapper|GeneratedKeyHolder|ArgumentPreparedStatementSetter|Date|Timestamp|BigDecimal|BigInteger|Integer|Long|Object)(?:<(?:[\w.<>?]|,\s?){0,40}>)?|size|length|get\w{0,40}|of|asList|valueOf|toString|values|keySet|intValue|longValue|ordinal|now|next|wasNull|isEmpty|singletonList|singleton|emptyList)'
+  # The same inside the body of an expression lambda (a row mapper builds
+  # the result there): any constructor.
+  SQLARGCALLL: '(?<![\w$])(?:new\s+[A-Z][\w.]{0,60}(?:<(?:[\w.<>?]|,\s?){0,40}>)?|size|length|get\w{0,40}|of|asList|valueOf|toString|values|keySet|intValue|longValue|ordinal|now|next|wasNull|isEmpty|singletonList|singleton|emptyList)'
+  # `new String[] {a, b}`, `new int[n]`: the keyword and the element type.
+  # Not `new String[] {...}`: JDBC and Spring have overloads that take the
+  # names of generated-key columns as a String[] after the SQL, and the
+  # PostgreSQL driver appends them to the statement (RETURNING ...).
+  SQLARGNEWARR: '(?<![\w$])new\s+(?!(?:java\.lang\.)?String\b)[A-Za-z_][\w.]{0,60}(?=\s*\[)'
+  SQLARGSTR: '(?!{{SQLSTART}})"[\w .:%@#*/-]{0,80}"|\x27[^\x27\\\n]\x27'
+  SQLARGS: '(?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,|{{SQLARGCALL}}\s*\((?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,|{{SQLARGCALL}}\s*\((?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,|{{SQLARGCALL}}\s*\((?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,){0,200}\)){0,200}\)){0,200}\)|(?:\([\w\s,.<>]{0,80}\)|(?<![\w$])\w{1,40})\s*->(?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|{{SQLARGCALLL}}\s*\((?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,|{{SQLARGCALLL}}\s*\((?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,|{{SQLARGCALLL}}\s*\((?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,){0,200}\)){0,200}\)){0,200}\)){1,200}(?=[,)])){0,300}'
+  # `x = `, `String sql = `, `List<Map<String, Object>> rows = ` (not `+=`,
+  # and not `return s = `).
+  SQLASSIGN: '(?!(?:return|else|throw|yield|case|new|do|assert)\b)(?:(?:(?:final|private|public|protected|static)\s+){0,4}[\w.]{1,80}(?:<[\w.<>,\s?\[\]]{0,80}>)?(?:\[\]){0,2}\s+)?[A-Za-z_][\w.]{0,80}\s*=\s*'
+  # Sinks whose result is data (rows, a count): what the statement does with
+  # the result cannot change the SQL. JdbcTemplate and java.sql.Statement.
+  SQLDATASINK: '\.(?:query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForStream|queryForLong|queryForInt|update|executeQuery|executeUpdate|executeLargeUpdate|execute)\s*\('
+  # Sinks whose result is a query or statement object, which the rest of the
+  # statement goes on to configure. Not here: nativeSQL (returns the SQL as
+  # text), batchUpdate / addBatch (every argument is a statement).
+  SQLOBJSINK: '\.(?:prepareStatement|prepareCall|createQuery|createNativeQuery|createSQLQuery|createSelectionQuery|createMutationQuery)\s*\('
+  # After the SQL of an object sink only a class, a constant or a number may
+  # stand (createNativeQuery(sql, Order.class), prepareStatement(sql,
+  # Statement.RETURN_GENERATED_KEYS)): a String there is the name of a
+  # generated-key column (JDBC prepareStatement(sql, String[]), Sql2o
+  # createQuery(sql, String...)), which a driver appends to the statement.
+  SQLOBJARGS: '(?:\s*,\s*(?:{{SQLCONST}}|(?:[A-Za-z_]\w{0,60}\.){0,4}[A-Z]\w{0,60}\.class|\d{1,6})){0,4}\s*'
+  # Methods on a query object that bind, configure or fetch: a closed list.
+  # (`set[A-Z]\w*` let JDBI's setTemplateEngine through, whose argument
+  # produces the SQL that is run.)
+  SQLCHAINNAME: '(?:set(?:Parameter\w{0,10}|MaxResults|FirstResult|FetchSize|Timeout|QueryTimeout|MaxRows|LockMode|FlushMode|HibernateFlushMode|Cacheable|ReadOnly|String|NString|Int|Long|Short|Byte|Bytes|Boolean|Double|Float|BigDecimal|Date|Time|Timestamp|Object|Null|Array)(?![\w$])|bind\w{0,40}|get(?:ResultList|SingleResult|ResultStream|ResultSet|UpdateCount|GeneratedKeys)|list|scroll|uniqueResult|one|first|findFirst|findOne|toList|isEmpty|size|next|close|addEntity|addScalar)'
+  # In shapes 2 and 3 the first literal must start like a SQL statement
+  # (SQLSTART): a method of the same name that takes a table name first and
+  # SQL fragments later (Android SQLiteDatabase.query(table, columns,
+  # selection, ..., orderBy)) is then not taken for one of these sinks.
+  # A statement is let pass when, from its first character to its last, it
+  # is one of:
+  # 1. `[Type] name = <static SQL>;` with the `;` on the statement (a
+  #    statement cut off by a comment line has none). Not `return <SQL>;`:
+  #    inside a lambda block the enclosing statement can add to it.
+  # 2. a data sink with the static SQL as its whole first argument, alone or
+  #    as the direct argument of up to two collecting calls (add, addAll,
+  #    put, ...), then simple arguments, `)` and simple calls up to the `;`:
+  #    `jdbc.query(<SQL>, mapper, args);`,
+  #    `out.addAll(jdbc.queryForList(<SQL>, Long.class, chunk.toArray()));`,
+  #    `return jdbc.update(<SQL>, args.toArray());`
+  #    or up to the `{` of a lambda block that is a later argument:
+  #    `jdbc.query(<SQL>, rs -> {`. What follows the block (`}, args);`) is
+  #    not seen; for these sinks it is bound values.
+  # 3. an object sink with the static SQL as its whole first argument, then
+  #    simple arguments and SQLCHAINNAME calls up to the `;` or the `{` of a
+  #    try-with-resources:
+  #    `return em.createNativeQuery(<SQL>).setParameter(1, a).getResultList();`,
+  #    `try (PreparedStatement ps = c.prepareStatement(<SQL>)) {`.
+  # The first literal of shapes 2 and 3: a SQL statement, and not CALL /
+  # EXEC (a table can be named `call`).
+  SQLSAFESTART: '"\s?(?:(?:SELECT|select|Select)\s|(?:INSERT|insert|Insert)\s+(?:INTO|into)\b|(?:UPDATE|update|Update)\s+[\w.`\[\]]{1,80}\s+(?:SET|set)\b|(?:DELETE|delete|Delete)\s+(?:FROM|from)\b|(?:MERGE|merge|REPLACE|replace)\s+(?:INTO|into)\b|(?:WITH|with)\s+(?:(?:RECURSIVE|recursive)\s+)?\w{1,60}\s+(?:AS|as)\b|(?:FROM|from)\s+[A-Z]\w{0,60}\s)'
+  SQLSAFEIN: '(?="\s*\+\s*[A-Za-z_])(?<=(?:IN|in)\s?\(\s?)(?<=^\s*(?:(?:{{SQLASSIGN}})|(?:(?:return\s+|{{SQLASSIGN}})?(?:(?:[A-Za-z_]\w{0,60}\s*\.\s*){0,3}(?:add|addAll|put|putAll|accept|set|offer|push|of|ofNullable|requireNonNull|unmodifiableList)\s*\(\s*){0,2}(?:[A-Za-z_]\w{0,60}(?:\(\))?\s*\.\s*){0,4}[A-Za-z_]\w{0,60}(?:\(\))?\s*{{SQLDATASINK}}\s*(?={{SQLSAFESTART}}))|(?:(?:return\s+|(?:try\s*\(\s*)?{{SQLASSIGN}})?(?:[A-Za-z_]\w{0,60}(?:\(\))?\s*\.\s*){0,4}[A-Za-z_]\w{0,60}(?:\(\))?\s*{{SQLOBJSINK}}\s*(?={{SQLSAFESTART}})))"{{SQLSTATICPRE}})(?:(?<=^\s*{{SQLASSIGN}}"{{SQLSTATICPRE}}){{SQLNOFORMAT}}"\s*\+\s*{{SQLMARKCALL}}{{SQLSTATICREST}}\s*;\s*$|(?<=^\s*(?:return\s+|{{SQLASSIGN}})?(?:(?:[A-Za-z_]\w{0,60}\s*\.\s*){0,3}(?:add|addAll|put|putAll|accept|set|offer|push|of|ofNullable|requireNonNull|unmodifiableList)\s*\(\s*){0,2}(?:[A-Za-z_]\w{0,60}(?:\(\))?\s*\.\s*){0,4}[A-Za-z_]\w{0,60}(?:\(\))?\s*{{SQLDATASINK}}\s*(?={{SQLSAFESTART}})"{{SQLSTATICPRE}}){{SQLNOFORMAT}}"\s*\+\s*{{SQLMARKCALL}}{{SQLSTATICREST}}(?:\s*,{{SQLARGS}})?(?:\)(?:\s*\)|\s*\.\s*{{SQLARGCALL}}\s*\((?:(?:{{SQLARGNAME}}|{{SQLARGNEWARR}}|(?<![\w$])toArray\s*\(\s*\)|\s+(?!\s)|[.<>\[\]{}@]|(?<![\w$])\d\w{0,20}|{{SQLARGSTR}})|,){0,200}\)){0,6}\s*;\s*$|\s*,\s*(?:\([\w\s,.<>]{0,80}\)|\w{1,40})\s*->\s*\{\s*$)|(?<=^\s*(?:return\s+|(?:try\s*\(\s*)?{{SQLASSIGN}})?(?:[A-Za-z_]\w{0,60}(?:\(\))?\s*\.\s*){0,4}[A-Za-z_]\w{0,60}(?:\(\))?\s*{{SQLOBJSINK}}\s*(?={{SQLSAFESTART}})"{{SQLSTATICPRE}}){{SQLNOFORMAT}}"\s*\+\s*{{SQLMARKCALL}}{{SQLSTATICREST}}{{SQLOBJARGS}}\)(?:\s*\.\s*(?:{{SQLCHAINNAME}}\s*\({{SQLARGS}}\)|execute(?:Query|Update|LargeUpdate|Batch)?\s*\(\s*\))){0,24}\s*(?:;\s*$|\)\s*\{\s*$))'
   # SQL-aware escaping (an HTML or URL encoder does not make SQL safe).
   SQLESCAPED: '(?:encodeForSQL|escapeSql|escapeSQL)\s*\('
   # A gap inside the argument list of the call whose "(" precedes it: plain
@@ -89,7 +230,7 @@ rules:
     languages: [java]
     flags: ''
     pathExclude: '{{TESTPATH}}'
-    pattern: '{{SQLSINK}}\s*(?:{{SQLSTART}}{{SQLTAIL}}{{SQLVALPOS}}{{DYNCONCAT}}|String\.format\s*\(\s*{{SQLSTART}}[^"\n]{0,600}{{SQLVALPOS}}%s)'
+    pattern: '{{SQLSINK}}\s*(?:{{SQLSTART}}{{SQLTAIL}}{{SQLVALPOS}}(?!{{SQLSAFEIN}}){{DYNCONCAT}}|String\.format\s*\(\s*{{SQLSTART}}[^"\n]{0,600}{{SQLVALPOS}}%s)'
     notPattern: '{{SQLESCAPED}}'
     group: java-sql
     message: SQL text passed to JDBC, JdbcTemplate or JPA/Hibernate is built by concatenating or formatting a run-time value into a value position (after =, LIKE, IN or inside quotes).
@@ -127,7 +268,7 @@ rules:
     languages: [java]
     flags: ''
     pathExclude: '{{TESTPATH}}'
-    pattern: '{{SQLSTART}}{{SQLTAIL}}{{DYNCONCAT}}'
+    pattern: '{{SQLSTART}}{{SQLTAIL}}(?!{{SQLSAFEIN}}){{DYNCONCAT}}'
     notPattern: '{{SQLESCAPED}}'
     group: java-sql
     message: SQL text is concatenated with a run-time value (often a table or column name); confirm the value cannot come from a user.
