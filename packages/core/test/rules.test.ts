@@ -1612,3 +1612,20 @@ describe("regular-expression cost of the built-in rules", () => {
     expect(await worstRegexCost(/\bos\.system\s*\(/i)).toBeUndefined();
   }, 120_000);
 });
+
+describe("rule patterns stay small enough to compile quickly", () => {
+  it("has no pattern longer than 27,500 characters", () => {
+    // Node 22 on arm64 compiles a pattern of about 30,000 characters or more
+    // to native code in 300 ms instead of 20 ms, once per process and
+    // pattern: 0.9.1 first shipped with nine such patterns, which added
+    // three seconds to every scan there.
+    const long: string[] = [];
+    for (const rule of loadRules(RULES_DIR).rules) {
+      const compiled = rule.compiled as unknown as Record<string, RegExp | RegExp[] | undefined>;
+      for (const value of [compiled.locator, compiled.patterns].flat()) {
+        if (value instanceof RegExp && value.source.length > 27_500) long.push(`${rule.id}: ${value.source.length}`);
+      }
+    }
+    expect(long).toEqual([]);
+  });
+});

@@ -283,8 +283,8 @@ the first half of such a placeholder (`"... $1" + "#"`, `"... %" + "s"`,
    plain receiver with `<SQL>` as its whole first argument:
    `db.query(<SQL>, ids);`,
    `const [rows] = await pool.execute(<SQL>, ids);`
-3. `prepare(<SQL>)` and the statement methods on it:
-   `return db.prepare(<SQL>).all(ids);`
+3. `prepare(<SQL>)`, with nothing else in the call, and the statement
+   methods on it: `return db.prepare(<SQL>).all(ids);`
 
 In shapes 2 and 3, in both languages, the first literal of `<SQL>` must
 open a statement in full: `SELECT `, `INSERT INTO`, `UPDATE x SET`,
@@ -355,6 +355,8 @@ string.
 The whitelist has sizes, and a statement beyond one of them is reported as
 before: 300 tokens of arguments (every name, comma and run of white space
 is a token, so about 100 arguments), 200 inside one call or lambda body,
+calls nested two deep in Java (`List.of(row.get(0))`) and one deep in
+JavaScript (`Number(x)`, `ids.map(Number)`),
 strings of 80 characters in the arguments, 24 chained calls in Java and 4
 statement methods after `prepare` in JavaScript, 6 closing parentheses or
 simple calls after a call of shape 2, two enclosing collecting calls, a
