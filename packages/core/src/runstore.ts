@@ -63,12 +63,16 @@ import {
   type RuleSet,
 } from "./rules.js";
 import { compileGlob } from "./glob.js";
+import { EVIDENCE_MIN_CODE, EvidenceFile, quoteVariants, rationaleReferences } from "./evidenceCheck.js";
+import { LINE_SNAPSHOT_FILE, LineSnapshotSchema, sha256Hex } from "./lineSnapshot.js";
+import { neutralizeMarkers } from "./markers.js";
 import { HumanDecisionError, assertHumanContext, processHumanContext } from "./humanGate.js";
 import { InterruptedError, runInterruptible } from "./interrupt.js";
 import {
   LINE_MASK_ALL,
   LINE_MASK_STRINGS,
   isCredentialFinding,
+  MAX_EVIDENCE_LINE,
   redactEvidence,
   redactLine,
   redactLineDetailed,
@@ -100,6 +104,7 @@ import {
   parseRunFile,
   type TraceStepSchema,
   type VerdictConditionsSchema,
+  type EvidenceCheckSchema,
   type VerdictControlSchema,
 } from "./runSchemas.js";
 import {
@@ -189,6 +194,7 @@ export type Independence = (typeof INDEPENDENCE_KINDS)[number];
 export type TraceStep = z.infer<typeof TraceStepSchema>;
 export type VerdictConditions = z.infer<typeof VerdictConditionsSchema>;
 export type VerdictControl = z.infer<typeof VerdictControlSchema>;
+export type EvidenceCheck = z.infer<typeof EvidenceCheckSchema>;
 
 /**
  * One entry of verdicts.json: what one reviewer decided, stored once. The
@@ -222,6 +228,8 @@ export interface VerdictRecord {
   cwe?: string;
   /** A reviewer's view of the severity. Recorded and shown; never changes the counted severity. */
   severityOverride?: { severity: Severity; reason: string };
+  /** Whether the quoted evidence was found (0.9.2 and later). */
+  evidenceCheck?: EvidenceCheck;
 }
 
 /** One fix verification record of verdicts.json (see `FixRecordSchema`). */
@@ -1062,6 +1070,9 @@ function invalidHumanEntry(entry: VerdictRecord, finding: Finding | undefined): 
       (entry.evidenceLines ?? []).some((line) => line.trim().length >= 3) ||
       LOCATION_REFERENCE.test(entry.rationale);
     if (!longEnough || !evidence) return "a high or critical dismissal without the required evidence";
+    // Absent on entries written before 0.9.2.
+    const check = entry.evidenceCheck?.result;
+    if (check === "not_found" || check === "insufficient") return "a high or critical dismissal whose evidence was not found";
   }
   return undefined;
 }
@@ -1594,6 +1605,7 @@ function withReview(run: LoadedRun, finding: Finding): Finding {
       ...(verdict.conditions ? { conditions: verdict.conditions } : {}),
       ...(verdict.control ? { control: verdict.control } : {}),
       ...(verdict.missing ? { missing: verdict.missing } : {}),
+      ...(verdict.evidenceCheck ? { evidenceCheck: verdict.evidenceCheck } : {}),
       ...(verdict.cwe ? { cwe: verdict.cwe } : {}),
       ...(verdict.severityOverride ? { severityOverride: verdict.severityOverride } : {}),
       primaryStatus: verdict.primaryStatus,
@@ -1646,7 +1658,7 @@ export const DISMISSAL_EVIDENCE_SEVERITY: Severity = "high";
 export const DISMISSAL_MIN_RATIONALE = 40;
 
 /** `path/to/file.ext:123` or `line 123` in a rationale. */
-const LOCATION_REFERENCE = /(?:[\w@~+-]+[\\/])*[\w@~+-]+\.[A-Za-z0-9_]{1,12}:\d+|\blines?\s+\d+/i;
+const LOCATION_REFERENCE = /[^\s:"'`/\\]\.[A-Za-z0-9_]{1,12}(?::|#L)\d+|\b\w*file:\d+|\blines?\s+\d+/i;
 
 /**
  * Dismissing a finding at severity >= high takes more than a word. A
@@ -1742,6 +1754,8 @@ export interface RecordVerdictResult {
   disputed: boolean;
   /** Whether structured evidence was required for this verdict. */
   strictEvidence: boolean;
+  /** What was found when this verdict's evidence was looked up. */
+  evidenceCheck?: EvidenceCheck;
   history: number;
   reviewed: number;
   total: number;
@@ -2019,11 +2033,17 @@ export function textLineCount(text: string): number {
  * the run itself scanned (coverage.json `scannedFiles`: the inventory of the
  * scan, with its own options such as `--untrusted`), reached through the path
  * jail of the audit root (no absolute path, no `..` or symbolic link that
- * leaves the root), still a regular text file, and a line within it. Returns
+ * leaves the root), still a regular text file, and a line within it that is
+ * not empty (for the control: nor only a comment). Returns
  * the evidence with each file as its path relative to the root. Throws
  * `EVIDENCE_LOCATION_INVALID` naming every bad item.
  */
-function checkEvidenceLocations(run: LoadedRun, evidence: StructuredEvidence): StructuredEvidence {
+function checkEvidenceLocations(
+  run: LoadedRun,
+  finding: Finding,
+  evidence: StructuredEvidence,
+  notices: string[],
+): StructuredEvidence {
   const items: Array<{ label: string; file: string; line: number; set: (file: string) => void }> = [];
   const trace = evidence.trace?.map((step) => ({ ...step }));
   trace?.forEach((step, index) =>
@@ -2035,8 +2055,8 @@ function checkEvidenceLocations(run: LoadedRun, evidence: StructuredEvidence): S
   }
   if (items.length === 0) return evidence;
   const root = requireAuditRoot(run);
-  const scanned = new Set(requireCoverage(run).scannedFiles.map((entry) => entry.path));
-  const lineCounts = new Map<string, number>();
+  const scanned = new Map(requireCoverage(run).scannedFiles.map((entry) => [entry.path, entry.language]));
+  const opened = new Map<string, EvidenceFile>();
   const problems: string[] = [];
   for (const item of items) {
     const shown = `${item.label} (${printable(item.file, 200)}:${item.line})`;
@@ -2061,8 +2081,8 @@ function checkEvidenceLocations(run: LoadedRun, evidence: StructuredEvidence): S
       problems.push(`${shown}: not a file this run scanned (missing, excluded, binary, oversized or created after the scan)`);
       continue;
     }
-    let count = lineCounts.get(relPath);
-    if (count === undefined) {
+    let target = opened.get(relPath);
+    if (target === undefined) {
       let stat: fs.Stats;
       try {
         stat = fs.statSync(resolved);
@@ -2074,11 +2094,22 @@ function checkEvidenceLocations(run: LoadedRun, evidence: StructuredEvidence): S
         problems.push(`${shown}: not a regular text file within the read limit`);
         continue;
       }
-      count = textLineCount(fs.readFileSync(resolved, "utf8"));
-      lineCounts.set(relPath, count);
+      target = new EvidenceFile(relPath, fs.readFileSync(resolved, "utf8"), scanned.get(relPath) ?? "unknown");
+      opened.set(relPath, target);
     }
-    if (item.line > count) {
-      problems.push(`${shown}: line ${item.line} is beyond the end of ${relPath} (${count} lines)`);
+    if (item.line > target.lineCount) {
+      problems.push(`${shown}: line ${item.line} is beyond the end of ${relPath} (${target.lineCount} lines)`);
+      continue;
+    }
+    // The reported lines themselves may be a comment (a password in an
+    // example) or empty (a finding about a whole file).
+    const kind = target.lineKind(item.line);
+    const reported = relPath === finding.file && item.line >= finding.startLine && item.line <= Math.max(finding.startLine, finding.endLine);
+    if (kind === "comment" && !reported && item.label !== "control") {
+      // A step of a path dismisses nothing: said, not refused.
+      notices.push(`${shown}: line ${item.line} looks like a comment; a trace step should name the line that holds the code`);
+    } else if (kind !== "code" && !reported) {
+      problems.push(`${shown}: line ${item.line} is ${kind === "blank" ? "empty" : "only a comment"}, name the line that holds the code`);
       continue;
     }
     item.set(relPath);
@@ -2093,6 +2124,234 @@ function checkEvidenceLocations(run: LoadedRun, evidence: StructuredEvidence): S
     );
   }
   return { ...evidence, ...(trace ? { trace } : {}), ...(control ? { control } : {}) };
+}
+
+/** Longest file read to check a quote: lockfiles are longer than `MAX_TEXT_FILE_BYTES`. */
+const EVIDENCE_FILE_MAX = 16 * 1024 * 1024;
+
+interface CheckedEvidence {
+  /** Absent when the verdict gives nothing that can be looked up. */
+  check?: EvidenceCheck;
+  notices: string[];
+}
+
+/**
+ * Look the evidence of a verdict up in the files it cites: the finding's
+ * file, the files of `control` and `trace`, and those of the `file:line`
+ * references in the rationale - not the whole tree, or any line of any file
+ * would do. A `false_positive` on a finding at severity >= high is refused
+ * with `EVIDENCE_NOT_FOUND` when a quote is not there, or when nothing given
+ * is code. `evidence` has been through `checkEvidenceLocations`.
+ */
+function checkVerdictEvidence(
+  run: LoadedRun,
+  finding: Finding,
+  input: RecordVerdictInput,
+  rationale: string,
+  evidence: StructuredEvidence,
+): CheckedEvidence {
+  const quotes = (input.evidenceLines ?? []).slice(0, MAX_EVIDENCE_LINES).map(String);
+  const given = quotes.map((quote, index) => ({ quote, index })).filter((item) => item.quote.trim() !== "");
+  const dismissal = input.status === "false_positive";
+  if (given.length === 0 && !dismissal) return { notices: [] };
+  const enforced = dismissal && finding.kind !== "hotspot" && severityAtLeast(finding.severity, DISMISSAL_EVIDENCE_SEVERITY);
+  // The files of a run that unpacked an archive are gone: nothing to look in.
+  // Any other run without a root gets one from the user (`--root`).
+  if (run.root === undefined && (run.session.rootProblemCode === "RUN_FILES_DELETED" || !enforced)) {
+    if (given.length === 0 && !LOCATION_REFERENCE.test(rationale)) return { notices: [] };
+    return {
+      check: { result: "unchecked" },
+      notices: ["the evidence was not checked: the files of this run cannot be read; the report says so"],
+    };
+  }
+  const root = requireAuditRoot(run);
+  const coverage = new Map(requireCoverage(run).scannedFiles.map((entry) => [entry.path, entry]));
+  const files = new Map<string, EvidenceFile | undefined>();
+  const shown = shownLines(run, root);
+  const roots = [root, ...(run.recordedRoot !== undefined ? [run.recordedRoot] : [])];
+  const open = (file: string): EvidenceFile | undefined => {
+    if (files.has(file)) return files.get(file);
+    const opened = openEvidenceFile(root, file, coverage.get(file)?.language ?? "unknown", shown);
+    files.set(file, opened);
+    return opened;
+  };
+  const own = open(finding.file);
+  const firstLine = finding.startLine;
+  const lastLine = Math.max(finding.startLine, finding.endLine);
+  // A finding that is itself in a comment (a password in an example) is
+  // explained by that comment; any other comment shows nothing.
+  const comments = own?.commentSpan(firstLine, lastLine, finding.category === "secrets");
+  const isReported = (file: string, start: number, end: number): boolean =>
+    file === finding.file && start >= firstLine && end <= lastLine;
+
+  const notices: string[] = [];
+  const places: boolean[] = [];
+  if (evidence.control) places.push(isReported(evidence.control.file, evidence.control.line, evidence.control.line));
+  const cited = new Set<string>([finding.file]);
+  if (evidence.control) cited.add(evidence.control.file);
+  for (const step of evidence.trace ?? []) cited.add(step.file);
+  const unresolved: string[] = [];
+  for (const reference of rationaleReferences(rationale, new Set(coverage.keys()), finding.file, roots)) {
+    const target = reference.file === undefined ? undefined : open(reference.file);
+    if (reference.file === undefined || target === undefined || reference.endLine > target.lineCount || reference.startLine < 1) {
+      unresolved.push(reference.text);
+      continue;
+    }
+    cited.add(reference.file);
+    const holdsCode =
+      target.hasCode(reference.startLine, reference.endLine) ||
+      (reference.file === finding.file &&
+        comments !== undefined &&
+        reference.startLine >= comments[0] &&
+        reference.endLine <= comments[1] &&
+        target.lineKind(reference.startLine) === "comment");
+    if (holdsCode) places.push(isReported(reference.file, reference.startLine, reference.endLine));
+    else unresolved.push(`${reference.text} (${target.lineKind(reference.startLine)} line)`);
+  }
+
+  const found: NonNullable<EvidenceCheck["quotes"]> = [];
+  const missing: number[] = [];
+  for (const { quote, index } of given) {
+    let best: { file: string; startLine: number; endLine: number; counts: boolean } | undefined;
+    const variants = quoteVariants(quote, roots);
+    // Every cited file as it is first: the masked text costs a walk of the tree.
+    search: for (const masked of [false, true]) {
+      for (const variant of variants) {
+        for (const file of cited) {
+          const match = open(file)?.find(variant, masked, file === finding.file ? comments : undefined);
+          if (match && (best === undefined || (match.counts && !best.counts))) best = { file, ...match };
+          if (best?.counts) break search;
+        }
+      }
+    }
+    if (!best) {
+      missing.push(index);
+      continue;
+    }
+    // A longer path would make verdicts.json unreadable (`LOCATION_FILE`).
+    if (best.file.length <= 1000) {
+      found.push({ index, file: best.file, line: best.startLine, ...(best.endLine > best.startLine ? { endLine: best.endLine } : {}) });
+    }
+    if (best.counts) places.push(isReported(best.file, best.startLine, best.endLine));
+  }
+  if (unresolved.length > 0) {
+    notices.push(
+      `not a line of code in a file this run scanned: ${unresolved.slice(0, 5).map((text) => printable(redactText(text), 200)).join(", ")}` +
+        `${unresolved.length > 5 ? ` and ${unresolved.length - 5} more` : ""} (named in the rationale)`,
+    );
+  }
+  if (given.length === 0 && places.length === 0 && unresolved.length === 0 && !enforced) return { notices };
+
+  let result: EvidenceCheck["result"] =
+    missing.length > 0 ? "not_found" : places.length > 0 ? "verified" : "insufficient";
+  // A file the run never read (an imported finding in an excluded or binary
+  // file) cannot be quoted through the tools either.
+  const noneReadable = [...cited].every((file) => open(file) === undefined);
+  if (result !== "verified" && noneReadable && !coverage.has(finding.file)) result = "unchecked";
+  const check: EvidenceCheck = {
+    result,
+    ...(found.length > 0 ? { quotes: found } : {}),
+    ...(missing.length > 0 ? { missing } : {}),
+    ...(result === "verified" && places.every(Boolean) ? { reportedLineOnly: true } : {}),
+  };
+  const changed = changedSinceScan(run, root, [...cited]);
+  if (result === "verified") {
+    if (changed.length > 0) {
+      notices.push(
+        `the evidence was found in the files as they are now, but ${changed.slice(0, 3).map((file) => printable(file, 200)).join(", ")}` +
+          `${changed.length > 3 ? ` and ${changed.length - 3} more` : ""} changed since the scan: scan again to see what is still reported`,
+      );
+    }
+    return { check, notices };
+  }
+  const searched = [...cited].map((file) => printable(file, 200));
+  const inFiles = `${searched.slice(0, 5).join(", ")}${searched.length > 5 ? ` and ${searched.length - 5} more` : ""}`;
+  const changedText =
+    changed.length > 0 ? ` (${changed.slice(0, 3).map((file) => printable(file, 200)).join(", ")} changed since the scan: scan again)` : "";
+  const what =
+    result === "not_found"
+      ? `${missing.length === 1 ? "a quoted evidence line is" : `${missing.length} quoted evidence lines are`} not in the cited files: ` +
+        `${missing.slice(0, 3).map((index) => `evidenceLines[${index}] ${JSON.stringify(printable(redactText(quotes[index] as string), 120))}`).join("; ")}` +
+        `${missing.length > 3 ? `; ${missing.length - 3} more` : ""}. Looked in ${inFiles}${changedText}`
+      : result === "unchecked"
+        ? `the evidence was not checked: ${printable(finding.file, 200)} is not a text file this run can read`
+        : `nothing given as evidence is code: comments, blank lines and quotes of fewer than ${EVIDENCE_MIN_CODE} characters do not count. ` +
+          `Looked in ${inFiles}${changedText}`;
+  if (!enforced || result === "unchecked") return { check, notices: [...notices, `${what}; the report says so`] };
+  throw new RunStoreError(
+    `marking ${finding.id} (${finding.severity}) false positive is refused: ${what}. ` +
+      "Quote the code exactly as audit_read shows it (of a very long line, a part without strings). For code in another file, name it with control {file, line, note} " +
+      "or as path:line in the rationale, then quote it. If you cannot point at code that makes it safe, use needs_review or proof_gap" +
+      (unresolved.length > 0 ? `. Also ${notices[0]}` : ""),
+    "EVIDENCE_NOT_FOUND",
+  );
+}
+
+/** A file for `checkVerdictEvidence`; undefined when it is not a readable text file inside the root. */
+function openEvidenceFile(
+  root: string,
+  file: string,
+  language: string,
+  shown: (file: string, lines: string[]) => string[][],
+): EvidenceFile | undefined {
+  let absolute: string;
+  let text: string;
+  try {
+    absolute = resolveInside(root, file);
+    const stat = fs.statSync(absolute);
+    if (!stat.isFile() || stat.size > EVIDENCE_FILE_MAX) return undefined;
+    const buffer = fs.readFileSync(absolute);
+    if (buffer.subarray(0, 8192).includes(0)) return undefined;
+    text = buffer.toString("utf8");
+  } catch {
+    return undefined;
+  }
+  return new EvidenceFile(file, text, language, (lines) => shown(file, lines));
+}
+
+/**
+ * The lines of a file as the tools print them: `audit_read` (secrets
+ * masked), and the excerpt of a long line in a search match or a finding,
+ * which masks every string. The tree is listed once for all files.
+ */
+function shownLines(run: LoadedRun, root: string): (file: string, lines: string[]) => string[][] {
+  let inv: InventoryResult | undefined;
+  let redactor: SourceRedactor | undefined;
+  const mask = secretLineMasker(run);
+  return (file, lines) => {
+    inv ??= loadInventoryForRun(root);
+    redactor ??= sourceRedactor(run);
+    const entry = findInventoryFile(inv, file);
+    if (!entry) return [];
+    const redact = redactor.forFile(entry, lines);
+    const read = lines.map((_line, index) => neutralizeMarkers(mask(file, index, redact(index))));
+    if (!lines.some((line) => line.length > MAX_EVIDENCE_LINE)) return [read];
+    const excerpt = lines.map((line, index) =>
+      line.length > MAX_EVIDENCE_LINE ? neutralizeMarkers(mask(file, index, redact(index, { maskAllStrings: true }))) : (read[index] as string),
+    );
+    return [read, excerpt];
+  };
+}
+
+/** The files among `files` whose content is not what the scan read (lines.json). */
+function changedSinceScan(run: LoadedRun, root: string, files: readonly string[]): string[] {
+  let inventoryHashes: Record<string, string> | undefined;
+  try {
+    const buffer = readFileNoFollow(path.join(run.runDir, LINE_SNAPSHOT_FILE), MAX_RUN_FILE_BYTES);
+    if (buffer === undefined) return [];
+    inventoryHashes = parseRunFile(buffer.toString("utf8"), LineSnapshotSchema, LINE_SNAPSHOT_FILE).inventory;
+  } catch {
+    return [];
+  }
+  return files.filter((file) => {
+    const recorded = inventoryHashes && Object.hasOwn(inventoryHashes, file) ? inventoryHashes[file] : undefined;
+    if (recorded === undefined) return false;
+    try {
+      return sha256Hex(fs.readFileSync(resolveInside(root, file)).toString("utf8")).slice(0, 16) !== recorded;
+    } catch {
+      return true;
+    }
+  });
 }
 
 /** Name of the lock file that serialises verdict writes of a run. */
@@ -2489,8 +2748,10 @@ export function recordVerdict(
     } else if (floating) {
       notices.push(`${finding.id}: your ${input.status} verdict is recorded and shown, but ${floatingText}`);
     }
-    const evidence = checkEvidenceLocations(run, shaped);
+    const evidence = checkEvidenceLocations(run, finding, shaped, notices);
     assertDismissalJustified(finding, input.status, rawRationale, input.evidenceLines, evidence.control !== undefined);
+    const checked = checkVerdictEvidence(run, finding, input, rawRationale.slice(0, REVIEWER_RATIONALE_MAX), evidence);
+    notices.push(...checked.notices);
     const previous = run.verdicts[finding.fingerprint];
     const label = reviewerInput ?? actorInput ?? UNNAMED_REVIEWER;
     if (previous && previous.history.length >= MAX_VERDICTS_PER_FINDING) {
@@ -2559,6 +2820,7 @@ export function recordVerdict(
       ...(role === "independent" ? { independence: input.independence as Independence } : {}),
       ...((role === "primary" && input.replace === true && previous) || role === "human" ? { replace: true } : {}),
       ...evidence,
+      ...(checked.check ? { evidenceCheck: checked.check } : {}),
     };
     const document: VerdictsDocument = {
       schemaVersion: VERDICTS_SCHEMA_VERSION,
@@ -2602,6 +2864,7 @@ export function recordVerdict(
         : {}),
       disputed: now.disputed,
       strictEvidence: strict,
+      ...(checked.check ? { evidenceCheck: checked.check } : {}),
       history: now.history.length,
       reviewed: Object.keys(current).length,
       total,

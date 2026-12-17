@@ -135,8 +135,10 @@ your tool list whose name ends with the bare name.
    on the report cover. For a `high` or `critical` finding the verdict is
    refused (`DISMISSAL_NEEDS_EVIDENCE`) unless the rationale has at least 40
    characters and you give evidence: a `control`, `evidenceLines` quoting the
-   code that makes it safe, or a `file:line` reference in the rationale. If
-   you cannot point at that code, the verdict is `needs_review` or
+   code that makes it safe, or a `file:line` reference in the rationale. The
+   server looks the evidence up (`EVIDENCE_NOT_FOUND`): copy quotes exactly
+   from `audit_read`, name another file with `control` or `path:line` before
+   quoting it, and do not cite comments or empty lines. If you cannot point at that code, the verdict is `needs_review` or
    `proof_gap`, not `false_positive`.
    **Independent review.** For every `critical` or `high` finding you marked
    `confirmed` or `false_positive`, get a second opinion that has not seen

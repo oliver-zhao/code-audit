@@ -233,6 +233,27 @@ export const VerdictControlSchema = z.object({
   note: NOTE,
 });
 
+/**
+ * What the tool found when it looked for the evidence of a verdict in the
+ * cited files, at the time of the verdict. `verified`: every quote is there
+ * and at least one piece of evidence is code. `not_found`: a quote is not
+ * there. `insufficient`: nothing given is code (a comment, a bracket, an
+ * empty line). `unchecked`: the files of the run could not be read.
+ * `verified` says the code exists, not that it makes the finding safe.
+ */
+export const EvidenceCheckSchema = z.object({
+  result: z.enum(["verified", "not_found", "insufficient", "unchecked"]),
+  /** Where each quote was found: its index in the given evidence lines. */
+  quotes: z
+    .array(z.object({ index: z.number().int().nonnegative(), file: LOCATION_FILE, line: LOCATION_LINE, endLine: LOCATION_LINE.optional() }))
+    .max(100)
+    .optional(),
+  /** Indexes of the quotes that are not in the cited files. */
+  missing: z.array(z.number().int().nonnegative()).max(100).optional(),
+  /** All evidence is the reported line itself. */
+  reportedLineOnly: z.boolean().optional(),
+});
+
 /** Longest rationale, note or `missing` text stored with a verdict. */
 export const MAX_VERDICT_TEXT = 4000;
 /** Most verdict entries (primary and independent) stored for one finding. */
@@ -267,6 +288,8 @@ export const VerdictRecordSchema = z.object({
   severityOverride: z
     .object({ severity: z.enum(SEVERITIES), reason: z.string().max(MAX_VERDICT_TEXT) })
     .optional(),
+  /** New in 0.9.2, optional: absent on older entries, which were not checked. */
+  evidenceCheck: EvidenceCheckSchema.optional(),
 });
 
 /** Most fix verification records kept for one finding. */

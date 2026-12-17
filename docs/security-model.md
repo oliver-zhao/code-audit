@@ -228,7 +228,9 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
   `audit_status` / `audit_report` results carry `WARNING: N finding(s) at
   severity ≥ <fail-on> were marked false positive by <reviewers> ...`.
   Dismissing a `high` or `critical` finding is refused without a rationale of
-  at least 40 characters plus evidence lines or a `file:line` reference. The
+  at least 40 characters plus evidence lines or a `file:line` reference, and
+  the evidence is looked up: a quote that is not in the cited files, or a
+  location that is empty or only a comment, does not count. The
   reviewer label and the rationale are whatever the reviewer wrote; they are
   rendered as one escaped line each.
 - **Repository text cannot restructure a report.** Every file name, ignore
@@ -273,7 +275,11 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
   tool's control. Review an agent's verdicts, in particular
   `false_positive`, before relying on them: the report lists them for that
   purpose ("Dismissed by review"). The evidence requirement stops a careless
-  mass dismissal; an agent that is told what to write can still satisfy it.
+  mass dismissal, and the evidence check stops invented code; an agent that is
+  told what to write can still satisfy both by quoting real code that has
+  nothing to do with the finding. A docstring or a string that claims the code
+  is safe is code to the check, and so is a comment in a language whose
+  comments it does not know, or in a layout it misreads.
   Verdict rationales are stored as the agent wrote them (secret-like values
   are masked where the report shows them).
 - **Detection or masking of every secret.** The generic password detector

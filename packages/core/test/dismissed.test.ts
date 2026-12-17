@@ -41,6 +41,11 @@ async function freshRun(name: string, lang: "en" | "zh" = "en") {
   return { project, runId: result.runId, runDir: result.runDir, options, pick };
 }
 
+/** The reported line as it is in the project: evidence must be in the file. */
+function sourceLine(project: string, finding: Finding): string {
+  return (fs.readFileSync(path.join(project, finding.file), "utf8").split("\n")[finding.startLine - 1] as string).trim();
+}
+
 describe("dismissing a serious finding needs a rationale and evidence", () => {
   let ctx: Awaited<ReturnType<typeof freshRun>>;
   beforeAll(async () => {
@@ -88,7 +93,7 @@ describe("dismissing a serious finding needs a rationale and evidence", () => {
         {
           status: "false_positive",
           rationale: "The query text is a literal and the only argument is bound as a parameter.",
-          evidenceLines: ['cursor.execute("SELECT 1 WHERE id = ?", (item_id,))'],
+          evidenceLines: [sourceLine(ctx.project, second)],
         },
         ctx.options,
       ).status,
@@ -122,7 +127,7 @@ describe("dismissing a serious finding needs a rationale and evidence", () => {
       [
         CLI, "verdict", ctx.runId, high.id, "--status", "false_positive",
         "--rationale", "The argument is a fixed list and no shell is involved in this call.",
-        "--evidence-line", 'subprocess.run(["ls", "-l"])', "--reviewer", "cli-reviewer",
+        "--evidence-line", sourceLine(ctx.project, high), "--reviewer", "cli-reviewer",
       ],
       { cwd: ctx.project, encoding: "utf8" },
     );
@@ -152,7 +157,7 @@ describe("dismissed findings stay visible", () => {
           status: "false_positive",
           rationale: index === 0 ? HOSTILE_RATIONALE : `${GOOD} (#${index})`,
           reviewer: index === 0 ? HOSTILE_REVIEWER : index % 2 === 0 ? "model-a" : "model-b",
-          ...(index === 1 ? { evidenceLines: ["safe_call(constant)"] } : {}),
+          ...(index === 1 ? { evidenceLines: [sourceLine(ctx.project, finding)] } : {}),
         },
         ctx.options,
       );
@@ -175,7 +180,7 @@ describe("dismissed findings stay visible", () => {
       expect(row).toMatch(/model-a|model-b|evil/);
       expect(row).toContain("never comes from the request");
     }
-    expect(section).toMatch(/evidence: safe\\?_call/);
+    expect(section).toMatch(/evidence: found at /);
     // Reviewer and rationale are one escaped line each: no injected heading,
     // table row or HTML, and a secret quoted in a rationale is masked.
     expect(section).not.toMatch(/^#+ (All clear|Injected)/m);

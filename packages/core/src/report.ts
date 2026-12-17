@@ -157,6 +157,11 @@ const EN = {
   dismissedReviewer: "Reviewer",
   dismissedRationale: "Rationale",
   dismissedEvidence: "evidence",
+  evidenceFoundAt: "found at {place}",
+  evidenceReportedLine: "only the reported line",
+  evidenceMissing: "NOT FOUND in the cited files",
+  evidenceInsufficient: "no code quoted",
+  evidenceUnchecked: "not checked",
   dismissedKind: "Kind",
   dismissedKindFinding: "finding",
   dismissedKindHotspot: "hotspot",
@@ -482,6 +487,11 @@ const ZH: Labels = {
   dismissedReviewer: "复核者",
   dismissedRationale: "理由",
   dismissedEvidence: "证据",
+  evidenceFoundAt: "位于 {place}",
+  evidenceReportedLine: "仅引用了被报告的行",
+  evidenceMissing: "在被引用的文件中未找到",
+  evidenceInsufficient: "未引用任何代码",
+  evidenceUnchecked: "未核对",
   dismissedKind: "类型",
   dismissedKindFinding: "发现",
   dismissedKindHotspot: "热点",
@@ -3217,6 +3227,26 @@ function reviewSummary(finding: Finding, l: Labels): string {
   return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
 }
 
+/**
+ * Whether the evidence of a dismissal was found, in square brackets. Says
+ * "not checked" for quotes recorded before 0.9.2; nothing when there is
+ * nothing to look up.
+ */
+function evidenceCheckText(review: Finding["review"], l: Labels): string {
+  const check = review?.evidenceCheck;
+  const state = (text: string): string => ` [${l.dismissedEvidence}: ${text}]`;
+  if (!check) return (review?.evidenceLines ?? []).length > 0 ? state(l.evidenceUnchecked) : "";
+  if (check.result === "not_found") return state(l.evidenceMissing);
+  if (check.result === "insufficient") return state(l.evidenceInsufficient);
+  if (check.result !== "verified") return state(l.evidenceUnchecked);
+  const first = check.quotes?.[0];
+  const parts = [
+    ...(first ? [fmt(l.evidenceFoundAt, { place: `${singleLineText(first.file, PATH_TEXT_MAX)}:${first.line}` })] : []),
+    ...(check.reportedLineOnly ? [l.evidenceReportedLine] : []),
+  ];
+  return parts.length > 0 ? state(parts.join(", ")) : "";
+}
+
 /** "independently reviewed (subagent)" for a verdict that is. */
 function independentText(review: Finding["review"], l: Labels): string {
   const person = personText(review, l);
@@ -4181,7 +4211,7 @@ export function renderMarkdown(input: ReportContext): string {
         const rationale = review
           ? `${redactText(singleLineText(review.rationale, DISMISSED_RATIONALE_MAX))}${
               evidence.length > 0 ? ` (${l.dismissedEvidence}: ${evidence.join(" / ")})` : ""
-            }${redactText(control)}`
+            }${redactText(control)}${evidenceCheckText(review, l)}`
           : l.dismissedNoVerdict;
         lines.push(
           tableRow([

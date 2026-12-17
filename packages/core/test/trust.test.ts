@@ -531,7 +531,7 @@ describe("suppression data", () => {
     // other than confirmed leaves a suppressed record suppressed (0.6.1 B1);
     // the verdict is its review, the suppression record stays.
     const target = inMemory[0] as Finding;
-    recordVerdict(result.runDir, target.fingerprint, { status: "false_positive", rationale: "the value is a constant and never user input; see python/app.py:12 for the assignment" });
+    recordVerdict(result.runDir, target.fingerprint, { status: "false_positive", rationale: "the value is a constant and never user input; see app.py:5 for the assignment" }, { root });
     const loaded = loadRun(result.runDir);
     const effective = [...effectiveFindings(loaded), ...effectiveHotspots(loaded)];
     const withRecord = effective.filter((item) => item.suppression !== undefined);

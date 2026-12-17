@@ -27,8 +27,14 @@ export function hasCommentSyntax(language: string): boolean {
 /**
  * Comment ranges of a file: zero-based line number to `[start, end)` column
  * pairs. An empty map for a language this module does not know.
+ *
+ * `exact` is for the evidence check of verdicts, where a wrong answer refuses
+ * real code or accepts a comment: a block comment also goes on to the next
+ * line when it opens after code and closes before another one opens, a block
+ * that never closes is no comment, and `"""` opens a string in Java and C#.
+ * The secret heuristics keep the cheaper rule, so scan results do not change.
  */
-export function commentRanges(lines: readonly string[], language: string): CommentRanges {
+export function commentRanges(lines: readonly string[], language: string, exact = false): CommentRanges {
   const ranges: CommentRanges = new Map();
   const python = language === "python";
   if (!python && !CLIKE.has(language)) return ranges;
@@ -43,9 +49,27 @@ export function commentRanges(lines: readonly string[], language: string): Comme
   let block = false;
   let longString: string | undefined;
   const multilineBacktick = language === "javascript" || language === "typescript" || language === "go";
+  const textBlocks = exact && (language === "java" || language === "csharp");
+  // `exact`: whether the block opened on a line is closed on a later one.
+  let noCloseAfter = Number.POSITIVE_INFINITY;
+  const closesLater = (from: number, stopAtOpen: boolean): boolean => {
+    if (from >= noCloseAfter) return false;
+    for (let next = from + 1; next < lines.length; next += 1) {
+      const text = lines[next] as string;
+      const close = text.indexOf("*/");
+      if (stopAtOpen) {
+        const open = text.indexOf("/*");
+        if (open >= 0 && (close < 0 || open < close)) return false;
+      }
+      if (close >= 0) return true;
+    }
+    if (!stopAtOpen) noCloseAfter = from;
+    return false;
+  };
   const js = language === "javascript" || language === "typescript";
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
-    const line = lines[lineNumber] as string;
+    const full = lines[lineNumber] as string;
+    const line = exact ? full.trimEnd() : full;
     // Minified code or data: nothing on such a line is called a comment, and
     // whatever was open is closed (the secret detectors skip these lines).
     if (line.length > MAX_COMMENT_LINE_LENGTH) {
@@ -109,6 +133,13 @@ export function commentRanges(lines: readonly string[], language: string): Comme
       }
       if (char === "/" && line[index + 1] === "*" && !inRegex) {
         const close = line.indexOf("*/", index + 2);
+        if (close < 0 && exact) {
+          const first = line.slice(0, index).trim() === "";
+          block = closesLater(lineNumber, !first);
+          // Not closed: not a comment (a glob in a string or a regular expression).
+          if (block || !first) add(lineNumber, index, line.length);
+          break;
+        }
         if (close < 0) {
           add(lineNumber, index, line.length);
           // Carried to the next lines only when the comment opens the
@@ -123,6 +154,42 @@ export function commentRanges(lines: readonly string[], language: string): Comme
         index = close + 2;
         continue;
       }
+      // A regular expression may hold a quote: `/"/g` opens no string.
+      if (exact && js && char === "/") {
+        const close = closeOfRegex(line, index);
+        if (close > 0) {
+          index = close;
+          continue;
+        }
+      }
+      if (exact && language === "rust") {
+        // A character, not a string: '"' and '\"'.
+        const quoted = /^'(?:\\.|[^\\'])'/.exec(line.slice(index, index + 4));
+        if (quoted) {
+          index += quoted[0].length;
+          continue;
+        }
+        if (char === '"') {
+          const hashes = /\br(#{0,20})$/.exec(line.slice(Math.max(0, index - 22), index));
+          const token = hashes ? `"${hashes[1]}` : '"';
+          const close = hashes ? line.indexOf(token, index + 1) + token.length : closeOfString(line, index, char);
+          if (hashes ? close < token.length : close > line.length) {
+            longString = token;
+            break;
+          }
+          index = close;
+          continue;
+        }
+      }
+      if (textBlocks && line.startsWith('"""', index)) {
+        const close = line.indexOf('"""', index + 3);
+        if (close < 0) {
+          longString = '"""';
+          break;
+        }
+        index = close + 3;
+        continue;
+      }
       if (char === '"') {
         // C# verbatim string: no backslash escapes, `""` is a quote.
         if (language === "csharp" && index > 0 && (line[index - 1] === "@" || (line[index - 1] === "$" && line[index - 2] === "@"))) {
@@ -132,6 +199,10 @@ export function commentRanges(lines: readonly string[], language: string): Comme
               if (line[close + 1] === '"') close += 2;
               else break;
             } else close += 1;
+          }
+          if (exact && close >= line.length) {
+            longString = '"';
+            break;
           }
           index = close + 1;
           continue;
@@ -161,6 +232,25 @@ export function commentRanges(lines: readonly string[], language: string): Comme
     }
   }
   return ranges;
+}
+
+/**
+ * Index after the regular expression literal that starts at `open`, or 0
+ * when the `/` is more likely a division (it follows a value) or the literal
+ * does not end on the line.
+ */
+function closeOfRegex(line: string, open: number): number {
+  const before = line.slice(Math.max(0, open - 20), open).trimEnd();
+  if (before !== "" && !/(?:[(,=:[!&|?{};+>]|\b(?:return|typeof|case))$/.test(before)) return 0;
+  let inClass = false;
+  for (let index = open + 1; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === "\\") index += 1;
+    else if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) return index + 1;
+  }
+  return 0;
 }
 
 /**

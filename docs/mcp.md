@@ -68,6 +68,7 @@ document. A failed call has `isError: true` and the document
 `DUPLICATE_FINDING`, `OUTSIDE_BASE`, `ROOT_SENSITIVE`, `SEARCH_TIMEOUT`,
 `DISMISSAL_NEEDS_EVIDENCE`, the verdict codes `INVALID_VERDICT`,
 `INVALID_EVIDENCE`, `EVIDENCE_REQUIRED`, `EVIDENCE_LOCATION_INVALID`,
+`EVIDENCE_NOT_FOUND`,
 `PRIMARY_VERDICT_REQUIRED`, `INDEPENDENT_SAME_REVIEWER`,
 `PRIMARY_REPLACE_REFUSED`, `HUMAN_DECISION_CLI_ONLY`,
 `HUMAN_DECISION_STANDS`, `VERDICT_LIMIT`, `VERDICT_STORE_FULL`,
@@ -445,7 +446,7 @@ it (see [independent review](#independent-review)).
 | `finding` | string, required | Finding id (`AUD-...`, `HOT-...`) or fingerprint. |
 | `status` | `confirmed` \| `likely` \| `needs_review` \| `false_positive` \| `proof_gap`, required | The decision. `proof_gap`: neither proved nor refuted; `missing` names the fact. |
 | `rationale` | string, required, not empty | Why: the source-to-sink reasoning and the lines checked. |
-| `evidenceLines` | list of strings | Lines of code that support the verdict (secrets in them are masked). Needed to dismiss a `high` or `critical` finding, see below. |
+| `evidenceLines` | list of strings | Lines of code that support the verdict, quoted exactly (secrets in them are masked). They are looked up in the cited files, see [evidence check](#evidence-check). Needed to dismiss a `high` or `critical` finding, see below. |
 | `reviewer` | string | Reviewer label, for example the model name. |
 | `role` | `primary` \| `independent` \| `human` | Default `primary`. See [independent review](#independent-review). `human` is refused over MCP (`HUMAN_DECISION_CLI_ONLY`); a person records it with the CLI. |
 | `independence` | `subagent` \| `same-session` | Required with `role: "independent"`: a fresh sub-agent that did not see the decision, or a devil's-advocate pass in the session that made it. Shown in the report. |
@@ -511,10 +512,53 @@ the finding stays suppressed, see
   rationale has at least 40 characters **and** there is evidence:
   a non-empty `evidenceLines`, or a `file:line` reference
   (`src/app.py:10`, `line 10`) in the rationale. The CLI applies the same
-  rule (`--evidence-line`).
+  rule (`--evidence-line`). The evidence must also exist, or the verdict is
+  refused with `EVIDENCE_NOT_FOUND` (next section).
 
 This makes a mass dismissal visible and a careless one fail; it does not make
 a dismissal correct. A person should read the section.
+
+### Evidence check
+
+The evidence of a verdict is looked up in the files as they are now. Only
+the **cited files** are searched: the finding's file, the files of `control`
+and `trace`, and the files of `path:line` references in the rationale. A
+quote from any other file is not found; name that file first.
+
+- Every entry of `evidenceLines` must be in a cited file. White space is
+  collapsed, so a quote may span lines. Text as `audit_read` shows it (secrets
+  masked, `>>>` written `(gt x3)`) is accepted, and so are `...` at an end
+  and `12:` or `path:12:` in front of the lines when they name the place the
+  code is at. A quote with something left out in
+  the middle is not found.
+- At least one piece of evidence must be code: a quote with 8 or more
+  characters of code, a `control`, or a `path:line` (`path:3-5`, `line 10`)
+  that names a line of code in a scanned file. A comment, an empty line or a
+  bracket alone is not enough. For a finding that is itself in a comment,
+  that comment counts; for a secret, so does a comment on the reported line. Comments are recognised in C#, Java, JavaScript,
+  TypeScript, Go, C, C++, Rust and Python; in other files only empty lines
+  are refused. The recognition is approximate: in unusual layouts (a `/*`
+  inside a comment that opens after code, say) a comment can pass as code.
+
+A `false_positive` on a finding at severity `high` or `critical` that fails
+this is refused with `EVIDENCE_NOT_FOUND`; the message names the quote, the
+files searched and any of them that changed since the scan. It needs the
+audit root, so for a run outside `<root>/.audit` pass `root`. Every other
+verdict is recorded with a notice. Only the stored part of the rationale
+(4,000 characters) is read for references.
+
+The result is stored with the verdict and returned as `evidenceCheck`:
+`result` (`verified`, `not_found`, `insufficient`, or `unchecked` when no
+cited file can be read: a run of an unpacked archive, or an imported finding
+in a binary file), `quotes` (`{index, file, line, endLine?}`; the response
+lists at most 3, `verdicts.json` all),
+`missing` (indexes of quotes that were not found) and `reportedLineOnly` (the
+evidence is nothing but the reported line). The report shows it next to the
+rationale under "Dismissed by review". Verdicts recorded before 0.9.2 stay as
+they are and are shown as not checked.
+
+`verified` means that the code exists. It does not mean that the code makes
+the finding safe: that is what the independent review is for.
 
 ### Structured evidence
 
@@ -524,7 +568,9 @@ strict evidence is on: the file must be one the run itself scanned (the
 `dist/` or `vendor/` files and a file created after the scan is refused),
 named by its path relative to the audit root (an absolute path, a `..` that
 leaves the root or a symbolic link that leads out of it is refused), and the
-line must exist in it (a final line break does not start another line). Otherwise the call fails with `EVIDENCE_LOCATION_INVALID` and a
+line must exist in it (a final line break does not start another line) and
+must not be empty, unless it is the reported line itself. A `control` may not name
+a comment either; a `trace` step on a comment is recorded with a notice. Otherwise the call fails with `EVIDENCE_LOCATION_INVALID` and a
 message naming each bad item, for example `trace[1] (src/db.py:999): line 999
 is beyond the end of src/db.py (40 lines)`. Paths are stored relative to the
 root. A malformed field (a `trace` step without `role`, a `missing` shorter

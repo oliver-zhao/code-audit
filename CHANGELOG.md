@@ -7,6 +7,40 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+A dismissal now needs evidence that exists. Until 0.9.1 a `false_positive`
+on a `high` or `critical` finding was accepted with a quote that is nowhere
+in the project, a reference to a file that does not exist, or a `control` on
+an empty line, and the finding left the counts and the exit code.
+
+**What can change for you:** such a verdict is refused, so the finding keeps
+counting. Verdicts already recorded are not touched; the report shows their
+evidence as "not checked". Counts, fingerprints and the upload format do not
+change, and `verdicts.json` stays at `schemaVersion` 2.
+
+### Changed
+
+- **The evidence of a verdict is looked up in the cited files** (the
+  finding's file, the files of `control` and `trace`, and `path:line`
+  references in the rationale). A `false_positive` on a `high` or `critical`
+  finding is refused with the new code `EVIDENCE_NOT_FOUND` when a quote is
+  not there, or when nothing given is code (a comment, an empty line, a
+  bracket). Other verdicts are recorded with a notice. White space, masked
+  secrets, correct line numbers copied from a tool and a trailing `...` are
+  understood. The same holds for `--role human`.
+- **`control` may not name an empty line or a comment, and `trace` no empty
+  line** (`EVIDENCE_LOCATION_INVALID`), except the reported line itself. A
+  `trace` step on a comment gets a notice.
+- Dismissing a `high` or `critical` finding of a run outside
+  `<root>/.audit` needs `--root <project>` (MCP: `root`), because the files
+  have to be read.
+
+### Added
+
+- `evidenceCheck` in `verdicts.json`, in `review` of `findings.json` and in
+  the result of `audit_verdict`: whether the evidence was found, and where.
+  "Dismissed by review" shows it. It says that the quoted code exists, not
+  that it makes the finding safe.
+
 ## [0.9.1] - 2026-12-15
 
 A false positive of the Java SQL rules, found on a Spring Boot project that

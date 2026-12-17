@@ -382,7 +382,6 @@ describe("structured triage over MCP", () => {
       finding: dismissed.id,
       status: "false_positive",
       rationale: `The value is a constant assigned at ${path.basename(dismissed.file)}:${dismissed.start_line} and never user controlled.`,
-      evidenceLines: ["x = 1"],
     });
     for (const item of serious.slice(1, 12)) {
       await call("audit_verdict", { run_id: runId, finding: item.id, status: "proof_gap", rationale: "x", missing: "m".repeat(400) });
@@ -415,7 +414,6 @@ describe("structured triage over MCP", () => {
       status: "false_positive",
       rationale: `The value is a constant assigned at ${high.file}:${high.start_line} and never user controlled.`,
       reviewer: "secret-label-p",
-      evidenceLines: ["x = 1"],
     });
     const humanError = await callError("audit_verdict", {
       run_id: runId,

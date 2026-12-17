@@ -335,6 +335,17 @@ export const FindingSchema = z
           .object({ file: z.string(), line: z.number(), note: z.string() })
           .optional(),
         missing: z.string().optional(),
+        /** See `EvidenceCheckSchema` (runSchemas.ts). */
+        evidenceCheck: z
+          .object({
+            result: z.string(),
+            quotes: z
+              .array(z.object({ index: z.number(), file: z.string(), line: z.number(), endLine: z.number().optional() }))
+              .optional(),
+            missing: z.array(z.number()).optional(),
+            reportedLineOnly: z.boolean().optional(),
+          })
+          .optional(),
         cwe: z.string().optional(),
         severityOverride: z
           .object({ severity: z.string(), reason: z.string() })

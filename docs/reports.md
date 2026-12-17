@@ -116,7 +116,9 @@ summary, MCP `audit_status` / `audit_report` and `run.summary` in
   dismissed` holds the counts and reviewer labels.) A verdict of
   `false_positive` on a `high` or `critical` finding is only accepted with a
   rationale of at least 40 characters and evidence lines, a checked `control`
-  location or a `file:line` reference. The reviewer column says when the
+  location or a `file:line` reference, and only when that evidence is found in
+  the cited files (see [docs/mcp.md](mcp.md#evidence-check)). The rationale
+  says where the quote was found, or that it was not found or not checked. The reviewer column says when the
   dismissal was independently reviewed, and the rationale shows the control.
 - **Review coverage** (under the run details), kept to a few lines so a
   reviewed report is no longer than an unreviewed one: the heading names the

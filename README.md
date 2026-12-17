@@ -467,7 +467,7 @@ findings"; only `confirmed` counts such a finding again, listed as
 [docs/vex.md](docs/vex.md#verdicts-on-suppressed-findings)).
 Dismissing a `high` or `critical` finding needs a rationale of at least 40
 characters and evidence (`--evidence-line`, or a `file:line` reference in the
-rationale). `search` takes literal text; with `--regex` the search is
+rationale) that is found in the cited files; an invented quote is refused. `search` takes literal text; with `--regex` the search is
 interrupted after `--timeout-ms` (default 2000) and fails with
 `SEARCH_TIMEOUT`. For a run written with `--out <dir>` outside
 `.audit`, pass the run directory instead of the id and `--root <project>` to
