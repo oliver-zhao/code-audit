@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "adapter": "claude-code",
+  "arm": "A1",
+  "project": "sample-shop",
+  "repeat": 4,
+  "model": "fixture-model",
+  "workdir": "/tmp/agent-bench/work",
+  "exitCode": 0,
+  "timedOut": false
+}

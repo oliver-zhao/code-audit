@@ -1,0 +1,60 @@
+{
+  "project": "sample-shop",
+  "language": "javascript",
+  "description": "Answers of the replay fixture. There is no code: the recorded runs are made up to cover every case of the scoring.",
+  "findings": [
+    {
+      "file": "a.js",
+      "line": 10,
+      "cwe": "CWE-89",
+      "note": "SQL built from a request value"
+    },
+    {
+      "file": "a.js",
+      "line": 30,
+      "cwe": "CWE-78",
+      "lines": [
+        29,
+        30
+      ],
+      "note": "request value in a shell command"
+    },
+    {
+      "file": "b.js",
+      "line": 5,
+      "cwe": "CWE-22",
+      "note": "request value in a file path"
+    },
+    {
+      "file": "b.js",
+      "line": 40,
+      "cwe": "CWE-798",
+      "note": "hard-coded token"
+    },
+    {
+      "file": "c.js",
+      "line": 12,
+      "cwe": "CWE-918",
+      "note": "request value as the URL of a server-side request"
+    },
+    {
+      "file": "d.js",
+      "line": 7,
+      "cwe": "CWE-502",
+      "note": "request body deserialized"
+    },
+    {
+      "file": "e/f.js",
+      "line": 3,
+      "cwe": "CWE-601",
+      "note": "redirect to a request value"
+    }
+  ],
+  "mustNotReport": [
+    {
+      "file": "a.js",
+      "line": 20,
+      "reason": "parameterized query"
+    }
+  ]
+}

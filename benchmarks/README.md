@@ -27,6 +27,10 @@ Benchmark, Juliet, DVWA or other test suites.
 The current numbers are in [RESULTS.md](RESULTS.md) (machine-readable:
 [results.json](results.json)).
 
+The same projects and answers are used to measure an AI agent with and
+without code-audit: see [docs/agent-benchmark.md](../docs/agent-benchmark.md)
+(a manual tool that calls a model; not part of CI).
+
 ## Layout
 
     benchmarks/<project>/
