@@ -37,7 +37,8 @@ SARIF and the upload format (`schemaVersion` 1) do not change.
   or `follow_up`. Whatever is not recorded is reported as unexamined.
 - **Read receipts.** The tool records which lines `audit_read` and
   `audit_search` (and `code-audit read` / `search`) returned in a run. A
-  `no_issue` for code that was never returned is stored and shown as
+  conclusion about an entry whose declaration was never returned, and a
+  `no_issue` whose cited line was never returned, is stored and shown as
   self-reported.
 - **"Entry coverage" in the report** (Markdown and HTML): at most four lines
   with the number of entry points, how many are fully, partly and not
@@ -47,8 +48,12 @@ SARIF and the upload format (`schemaVersion` 1) do not change.
 ### Changed
 
 - The MCP server has twelve tools (was ten).
-- A directory named `surface` at the top of a `--rules` directory is read as
-  entry rules, not as finding rules.
+- Files in a directory named `surface` at the top of a `--rules` directory
+  whose rules have no `severity` are read as entry rules. Finding rules kept
+  in such a directory load as before.
+- Files named `surface.json`, `surface-ledger.json` and `read-receipts.json`
+  in a run directory inside the audited tree (`--out` below the root) are
+  skipped as the tool's own output, like `findings.json` already was.
 
 ### Known limits
 

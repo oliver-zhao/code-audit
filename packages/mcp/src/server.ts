@@ -1017,7 +1017,10 @@ function readTool(base: ServerBase, args: Record<string, unknown>): unknown {
   const result = payload(snippet.notices);
   if (typeof deliveredPayload(result).content !== "string") return result;
   const receiptNotice = noteReads(runId, [{ file: snippet.file, startLine: snippet.startLine, endLine: snippet.endLine }], options);
-  return receiptNotice ? payload([...snippet.notices, receiptNotice]) : result;
+  if (!receiptNotice) return result;
+  // The notice must not push the content out of the response.
+  const noticed = payload([...snippet.notices, receiptNotice]);
+  return typeof deliveredPayload(noticed).content === "string" ? noticed : result;
 }
 
 function searchTool(base: ServerBase, args: Record<string, unknown>): unknown {
@@ -1700,6 +1703,7 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
     lookupOptions: (runId, args) => lookupOptions(base, runId, args),
     encodeCursor,
     decodeCursor,
+    maxBytes: MAX_RESPONSE_BYTES,
     runIdShape,
     runIdRule: RUN_ID_RULE,
     trustedNote: TRUSTED_NOTE,

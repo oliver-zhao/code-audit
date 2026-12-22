@@ -16,7 +16,7 @@ rules:
       - { filePattern: '\baiohttp\b', framework: aiohttp }
       - { filePattern: '\bbottle\b', framework: bottle }
     languages: [python]
-    pattern: '^[ \t]*@\s*(?<recv>[A-Za-z_][\w.]*)\.(?<verb>route|get|post|put|delete|patch|head|options|api_route|websocket|websocket_route)\(\s*(?<path>{{STR}})'
+    pattern: '^[ \t]*@\s*(?<recv>[A-Za-z_][\w.]*)\.(?<verb>route|get|post|put|delete|patch|head|options|api_route|websocket|websocket_route)\(\s*(?:(?:path|rule)\s*=\s*)?(?<path>{{STR}})'
     pathPattern: '^(?:/|$|<|\{)'
     methodMap: { ROUTE: GET, API_ROUTE: GET, WEBSOCKET: WS, WEBSOCKET_ROUTE: WS }
     fields:
@@ -96,6 +96,16 @@ rules:
     pattern: '(?<![\w.])(?:path|re_path|url)\(\s*(?<path>{{STR}})\s*,\s*(?!include\b)(?<handler>[A-Za-z_][\w.]*)'
     method: ANY
 
+  # Django REST framework: router.register(r"users", UserViewSet).
+  - id: py-drf-register
+    kind: route
+    framework: django-rest
+    languages: [python]
+    filePattern: '\brest_framework\b'
+    pattern: '(?<recv>[A-Za-z_][\w.]*)\.register\(\s*(?<path>{{STR}})\s*,\s*(?<handler>[A-Za-z_][\w.]*)'
+    method: ANY
+    note: A viewset answers on several paths and methods below this prefix.
+
   - id: py-mcp-tool
     kind: mcp-tool
     framework: mcp
@@ -153,7 +163,7 @@ rules:
     scope: entry
     languages: [python]
     flags: i
-    pattern: '^[ \t]*@\s*[\w.]*(?:login_required|auth|permission|roles?_|require|jwt|token|protected|admin|staff|csrf)[\w.]*(?:\([^()\n]{0,60}\))?'
+    pattern: '^[ \t]*@\s*(?![\w.]*\.(?:route|get|post|put|delete|patch|head|options|api_route|websocket|websocket_route|tool|resource|prompt)\b)[\w.]*(?:login_required|auth|permission|roles?_|require|jwt|token|protected|admin|staff|csrf)[\w.]*(?:\([^()\n]{0,60}\))?'
 
   - id: py-hint-depends
     kind: hint

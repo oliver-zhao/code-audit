@@ -44,7 +44,7 @@ import { InterruptedError, runInterruptible } from "./interrupt.js";
 import { clikeLogicalLines, isClikeLanguage } from "./lexers/clike.js";
 import { TOOL_NAME, TOOL_VERSION } from "./meta.js";
 import { redactText, splitLines } from "./redact.js";
-import { emptyLexDiagnostics, pythonLogicalLines, type LogicalLine } from "./rules.js";
+import { emptyLexDiagnostics, isEntryRuleFile, pythonLogicalLines, type LogicalLine } from "./rules.js";
 
 export const SURFACE_FILE = "surface.json";
 export const SURFACE_SCHEMA_VERSION = 1;
@@ -122,6 +122,13 @@ const SurfaceRuleSchema = z
     pathFromHandler: z.boolean().optional(),
     /** Fields that must have a value, else the match is no entry. */
     requires: z.array(z.enum(["path", "handler", "method"])).optional(),
+    /**
+     * The receiver (`recv` group) must be acceptable: its last name matches
+     * `recvNames`, or `recvDeclared` (a pattern in which `%RECV%` stands for
+     * the receiver) matches somewhere in the file.
+     */
+    recvNames: z.string().min(1).optional(),
+    recvDeclared: z.string().min(1).optional(),
     /** A named group that must not match these patterns. */
     reject: z.record(z.string(), z.string().min(1)).optional(),
     fields: z
@@ -176,6 +183,7 @@ export interface SurfaceRule extends Omit<SurfaceRuleDefinition, "frameworks" | 
   fieldSources: { path: CompiledField[]; method: CompiledField[]; handler: CompiledField[] };
   rejects: Array<{ group: string; regex: RegExp }>;
   chainVerbs?: RegExp;
+  recvNamesRegex?: RegExp;
 }
 
 export interface SurfaceRuleSet {
@@ -268,6 +276,10 @@ function compileSurfaceRule(definition: SurfaceRuleDefinition, file: string): Su
       group,
       regex: compileRegex(source, "", file, what(`reject.${group}`)),
     })),
+    ...(definition.recvNames ? { recvNamesRegex: compileRegex(`^(?:${definition.recvNames})$`, "", file, what("recvNames")) } : {}),
+    ...(definition.recvDeclared
+      ? { recvDeclared: (compileRegex(definition.recvDeclared.split("%RECV%").join("x"), "m", file, what("recvDeclared")), definition.recvDeclared) }
+      : {}),
     ...(definition.chain ? { chainVerbs: compileRegex(`^(?:${definition.chain.verbs})$`, "", file, what("chain.verbs")) } : {}),
   };
 }
@@ -283,7 +295,8 @@ export function loadSurfaceRules(rulesDir: string): SurfaceRuleSet {
   try {
     names = fs
       .readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name))
+      // A finding rule kept in a directory of this name is not an entry rule.
+      .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name) && isEntryRuleFile(path.join(dir, entry.name)))
       .map((entry) => entry.name)
       .sort();
   } catch {
@@ -482,6 +495,8 @@ interface RawEntry {
   offset: number;
   /** End of the declaration line region used for entry hints. */
   end: number;
+  /** The declaration is a decorator or attribute: the handler follows it. */
+  decorator: boolean;
   kind: SurfaceKind;
   framework: string;
   method: string;
@@ -515,13 +530,50 @@ function lastSegment(name: string): string {
   return index < 0 ? name : name.slice(index + 1);
 }
 
-function matchFile(text: FileText, rules: SurfaceRule[]): { entries: RawEntry[]; scopes: Scope[]; receivers: ReceiverPrefix[]; hints: Hint[]; dropped: number } {
+interface MatchResult {
+  entries: RawEntry[];
+  scopes: Scope[];
+  receivers: ReceiverPrefix[];
+  hints: Hint[];
+  dropped: number;
+}
+
+function emptyMatchResult(): MatchResult {
+  return { entries: [], scopes: [], receivers: [], hints: [], dropped: 0 };
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Match the rules against one file, appending to `out`: when the caller
+ * interrupts a match that takes too long, what was found so far is kept.
+ * Rules must be ordered with the entry and prefix rules before the hints.
+ */
+function matchFile(text: FileText, rules: SurfaceRule[], out: MatchResult): void {
   const { code, skeleton } = text;
-  const entries: RawEntry[] = [];
-  const scopes: Scope[] = [];
-  const receivers: ReceiverPrefix[] = [];
-  const hints: Hint[] = [];
-  let dropped = 0;
+  const { entries, scopes, receivers, hints } = out;
+  // Whether a receiver variable is one a rule accepts, per rule and name.
+  const receiverChecks = new Map<string, boolean>();
+  const receiverAccepted = (rule: SurfaceRule, recv: string | undefined): boolean => {
+    if (!rule.recvNamesRegex && rule.recvDeclared === undefined) return true;
+    if (recv === undefined) return false;
+    const key = `${rule.id}\u0000${recv}`;
+    let accepted = receiverChecks.get(key);
+    if (accepted === undefined) {
+      accepted = rule.recvNamesRegex?.test(lastSegment(recv)) === true;
+      if (!accepted && rule.recvDeclared !== undefined && recv.length <= 80) {
+        try {
+          accepted = new RegExp(rule.recvDeclared.split("%RECV%").join(escapeRegex(recv)), "m").test(code);
+        } catch {
+          accepted = false;
+        }
+      }
+      receiverChecks.set(key, accepted);
+    }
+    return accepted;
+  };
   const frameworkOf = (rule: SurfaceRule): string => {
     for (const test of rule.frameworkTests) if (test.regex.test(code)) return test.framework;
     return rule.framework ?? "unknown";
@@ -545,6 +597,7 @@ function matchFile(text: FileText, rules: SurfaceRule[]): { entries: RawEntry[];
       if (rule.notAfterRegex && rule.notAfterRegex.test(afterText)) continue;
       const groups = match.groups ?? {};
       if (rule.rejects.some((item) => groups[item.group] !== undefined && item.regex.test(groups[item.group] as string))) continue;
+      if (!receiverAccepted(rule, groups.recv)) continue;
 
       // Windows are computed when a field asks for one.
       let callEnd: number | undefined;
@@ -591,7 +644,12 @@ function matchFile(text: FileText, rules: SurfaceRule[]): { entries: RawEntry[];
       const rawPath = rule.pathConst ?? groups.path ?? fieldValue(rule.fieldSources.path);
 
       if (rule.kind === "hint") {
-        const hint: Hint = { offset: match.index, scope: rule.scope ?? "entry", text: match[0].trim().replace(/\s+/g, " ") };
+        const hintText = groups.hint ?? match[0];
+        const hint: Hint = {
+          offset: match.index + Math.max(0, match[0].indexOf(hintText)),
+          scope: rule.scope ?? "entry",
+          text: hintText.trim().replace(/\s+/g, " "),
+        };
         if (hint.scope === "block") {
           const open = skeleton.indexOf("{", end);
           if (open < 0 || open - end > MAX_BLOCK_SEARCH) continue;
@@ -656,13 +714,14 @@ function matchFile(text: FileText, rules: SurfaceRule[]): { entries: RawEntry[];
       const base: Omit<RawEntry, "offset" | "method" | "handler"> = {
         rule,
         end: lineEnd < 0 ? code.length : lineEnd,
+        decorator,
         kind: rule.kind as SurfaceKind,
         framework,
         path: entryPath,
         ...(groups.recv !== undefined ? { recv: groups.recv } : {}),
       };
       const push = (entry: RawEntry): void => {
-        if (entries.length >= MAX_SURFACE_ENTRIES_PER_FILE) dropped += 1;
+        if (entries.length >= MAX_SURFACE_ENTRIES_PER_FILE) out.dropped += 1;
         else entries.push(entry);
       };
       if (!rule.chain?.only) {
@@ -701,7 +760,6 @@ function matchFile(text: FileText, rules: SurfaceRule[]): { entries: RawEntry[];
       }
     }
   }
-  return { entries, scopes, receivers, hints, dropped };
 }
 
 /** Lines right above `line` that are decorators or attributes (`@x`, `[x]`, `#[x]`). */
@@ -772,7 +830,8 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
   const fileBudget = options.fileBudgetMs ?? SURFACE_FILE_BUDGET_MS;
   const maxEntries = Math.min(options.maxEntries ?? MAX_SURFACE_ENTRIES, MAX_SURFACE_ENTRIES);
   const byLanguage = new Map<string, SurfaceRule[]>();
-  for (const rule of ruleSet.rules) {
+  // Entry and prefix rules first, hints last (see matchFile).
+  for (const rule of [...ruleSet.rules].sort((a, b) => Number(a.kind === "hint") - Number(b.kind === "hint"))) {
     for (const language of rule.languages) {
       const list = byLanguage.get(language);
       if (list) list.push(rule);
@@ -786,7 +845,10 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
   let dropped = 0;
   let unreadFiles = 0;
   let longLines = 0;
-  let reason: string | undefined;
+  const reasons: string[] = [];
+  const because = (text: string): void => {
+    if (!reasons.includes(text)) reasons.push(text);
+  };
   const warn = (text: string): void => {
     if (warnings.length < 10) warnings.push(text);
   };
@@ -801,7 +863,7 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
     const tally = (languages[file.language] ??= { files: 0, entries: 0 });
     if (performance.now() > deadline) {
       unreadFiles += 1;
-      reason ??= `the time budget of ${Math.round((options.budgetMs ?? SURFACE_BUDGET_MS) / 1000)} s was used up`;
+      because(`the time budget of ${Math.round((options.budgetMs ?? SURFACE_BUDGET_MS) / 1000)} s was used up`);
       continue;
     }
     if (file.size > MAX_TEXT_FILE_BYTES) {
@@ -818,28 +880,31 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
     }
     tally.files += 1;
     let text: FileText;
-    let matched: ReturnType<typeof matchFile>;
+    const matched = emptyMatchResult();
     try {
       text = fileText(splitLines(content), file.language);
       const lexed = text;
-      matched = runInterruptible(() => matchFile(lexed, rules), Math.max(1, Math.min(fileBudget, deadline - performance.now())));
+      runInterruptible(() => matchFile(lexed, rules, matched), Math.max(1, Math.min(fileBudget, deadline - performance.now())));
     } catch (error) {
-      unreadFiles += 1;
-      if (error instanceof InterruptedError) {
-        reason ??= "matching a file took too long";
-        warn(`entry inventory: ${stored(file.relPath)} was not matched within ${fileBudget} ms; its entries are not listed`);
-      } else {
+      if (!(error instanceof InterruptedError)) {
+        unreadFiles += 1;
         warn(`entry inventory: ${stored(file.relPath)} could not be matched`);
+        continue;
       }
-      continue;
+      // What was found before the interruption is kept (the rule that was
+      // running and those after it gave nothing for this file).
+      unreadFiles += 1;
+      because("matching a file took too long");
+      warn(`entry inventory: ${stored(file.relPath)} was not matched completely within ${fileBudget} ms; entries and hints of it may be missing`);
+      text = fileText(splitLines(content), file.language);
     }
     if (text.longLines > 0) {
       longLines += text.longLines;
-      reason ??= "lines longer than 2000 characters are not matched";
+      because("lines longer than 2000 characters are not matched");
       warn(`entry inventory: ${text.longLines} over-long line(s) of ${stored(file.relPath)} were not matched`);
     }
     dropped += matched.dropped;
-    if (matched.dropped > 0) reason ??= `a file has more than ${MAX_SURFACE_ENTRIES_PER_FILE} entries`;
+    if (matched.dropped > 0) because(`a file has more than ${MAX_SURFACE_ENTRIES_PER_FILE} entries`);
     // One declaration, one entry: a fallback rule yields to a specific one,
     // and two rules that read the same call give the first.
     const taken = new Map<string, RawEntry>();
@@ -864,7 +929,10 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
           const inDeclaration = hint.offset >= lineStart && hint.offset <= entry.end;
           const inAbove = above !== undefined && hint.offset >= above[0] && hint.offset <= above[1];
           const inBelow = below !== undefined && hint.offset >= below[0] && hint.offset <= below[1];
-          if (inDeclaration || inAbove || inBelow) addHint(hint.text);
+          // The line after the decorators is the handler's signature.
+          const signatureLine = lineOf(text, below !== undefined ? below[1] : entry.end) + 1;
+          const inSignature = entry.decorator && lineOf(text, hint.offset) === signatureLine;
+          if (inDeclaration || inAbove || inBelow || inSignature) addHint(hint.text);
         } else if (hint.scope === "file") addHint(hint.text, "file");
         else if (hint.scope === "following") {
           if (hint.offset < entry.offset) addHint(hint.text, "earlier in file");
@@ -876,7 +944,7 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
       }
       if (entries.length >= maxEntries) {
         dropped += 1;
-        reason ??= `more than ${maxEntries} entries`;
+        because(`more than ${maxEntries} entries`);
         continue;
       }
       tally.entries += 1;
@@ -896,7 +964,8 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
       });
     }
   }
-  if (unreadFiles > 0 && reason === undefined) reason = "some files could not be read";
+  if (unreadFiles > 0 && reasons.length === 0) because("some files could not be read");
+  const reason = reasons.length > 0 ? reasons.join(" and ") : undefined;
   return {
     schemaVersion: SURFACE_SCHEMA_VERSION,
     tool: { name: TOOL_NAME, version: TOOL_VERSION },
@@ -911,20 +980,37 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
   };
 }
 
-const SHORT = z.string().max(MAX_SURFACE_TEXT * 12);
+const SHORT = z.string().max(MAX_SURFACE_TEXT + 8);
+
+/**
+ * A path as the inventory writes it: relative, no `..` segment, no control
+ * character. surface.json is a file of the run directory, so what it names
+ * is checked again when it is read.
+ */
+export function isPlainRelativePath(value: string): boolean {
+  if (value === "" || value.length > 4096) return false;
+  if (value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:/.test(value)) return false;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return false;
+  return !value.split(/[\\/]/).includes("..");
+}
+
+const RELATIVE_PATH = z.string().refine(isPlainRelativePath, "must be a relative path inside the audit root");
+const NAME = z.string().regex(/^[a-z0-9][a-z0-9+#./-]{0,39}$/);
+/** The reasons `extractSurface` writes: lowercase words and numbers. */
+const REASON = z.string().regex(/^[a-z0-9 ]{1,400}$/);
 
 export const SurfaceEntrySchema = z.object({
   id: z.string().regex(/^E[1-9][0-9]{0,5}$/),
   kind: z.enum(SURFACE_KINDS),
-  framework: z.string().max(40),
-  method: z.string().max(80),
+  framework: NAME,
+  method: z.string().regex(/^[A-Z]{2,10}(?:,[A-Z]{2,10}){0,11}$/),
   path: SHORT,
   prefix: SHORT.optional(),
-  file: z.string().min(1).max(4096),
+  file: RELATIVE_PATH,
   line: z.number().int().min(1),
-  handler: SHORT.optional(),
-  authHints: z.array(SHORT).max(MAX_HINTS_PER_ENTRY).optional(),
-  rule: z.string().max(80),
+  handler: z.string().max(128).optional(),
+  authHints: z.array(z.string().max(MAX_HINT_TEXT + 32)).max(MAX_HINTS_PER_ENTRY).optional(),
+  rule: z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/),
   note: z.string().max(200).optional(),
 });
 
@@ -933,11 +1019,11 @@ export const SurfaceDocumentSchema = z.object({
   tool: z.object({ name: z.string(), version: z.string() }),
   runId: z.string(),
   entries: z.array(SurfaceEntrySchema).max(MAX_SURFACE_ENTRIES),
-  languages: z.record(z.string(), z.object({ files: z.number().int().min(0), entries: z.number().int().min(0) })),
-  unsupportedLanguages: z.array(z.string().max(40)).max(100),
+  languages: z.record(NAME, z.object({ files: z.number().int().min(0), entries: z.number().int().min(0) })),
+  unsupportedLanguages: z.array(NAME).max(100),
   truncated: z
     .object({
-      reason: z.string().max(200),
+      reason: REASON,
       droppedEntries: z.number().int().min(0),
       unreadFiles: z.number().int().min(0),
       skippedLongLines: z.number().int().min(0).optional(),

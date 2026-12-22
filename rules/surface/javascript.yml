@@ -5,7 +5,11 @@ definitions:
   FN: '[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*'
   RECV: (?<![\w$.)\]])(?<recv>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)
   WEB: (?:\b(?:require\s*\(\s*|from\s+|import\s+)['"](?:express|express-promise-router|koa|@koa/router|koa-router|fastify|restify|hono|polka|router)['"]|\bexpress\s*\(\s*\)|\b(?:express\.)?Router\s*\(|\bfastify\s*\(|\bnew\s+(?:Koa|Hono|Router|KoaRouter)\b)
-  CLIENTS: ^(?:axios|http|https|request|superagent|got|fetch|ky|\$|jQuery|nock|chai|agent|cache|redis|map|store|session|headers|params|cookies|config|searchParams|formData|localStorage|sessionStorage|[\w$.]*[Cc]lient|[\w$.]*Service|[\w$.]*Api|this\.http|instance)$
+  # A receiver is a router when its name says so, or when the file shows it:
+  # made by a framework factory, or a parameter of the enclosing function.
+  ROUTER_NAMES: app|router|routes|server|fastify|[A-Za-z_$][\w$]*(?:Router|App|Routes)
+  ROUTER_DECLARED: (?:\b%RECV%\s*(?::[^=\n]{1,80})?=\s*(?:await\s+)?(?:express\s*\(|(?:express\.)?Router\s*\(|new\s+[\w$.]*Router\b|[Ff]astify\s*\(|require\(\s*['"]fastify['"]\s*\)\s*\(|new\s+(?:Koa|Hono)\b|restify\.createServer|polka\s*\()|\bfunction\b[^(\n]*\([^)\n]*\b%RECV%\b|\(\s*%RECV%\s*[,):]|,\s*%RECV%\s*[,):][^\n]*=>|^\s*%RECV%\s*=>)
+  GENERIC: (?:<[^>\n()]{0,200}>)?
   VERBS: get|post|put|delete|del|patch|options|head|all
   MCP: (?:@modelcontextprotocol/sdk|\bMcpServer\b|\bFastMCP\b|['"]fastmcp['"])
 
@@ -20,8 +24,9 @@ rules:
       - { filePattern: "['\"]restify['\"]", framework: restify }
     languages: [javascript, typescript]
     filePattern: "{{WEB}}"
-    pattern: '{{RECV}}\s*\.\s*(?<method>{{VERBS}})\s*\(\s*(?<path>{{STR}})\s*,(?:\s*(?<handler>{{FN}})\s*(?=[,)]))?'
-    reject: { recv: "{{CLIENTS}}" }
+    pattern: '{{RECV}}\s*\.\s*(?<method>{{VERBS}})\s*{{GENERIC}}\(\s*(?<path>{{STR}})\s*,(?:\s*(?<handler>{{FN}})\s*(?=[,)]))?'
+    recvNames: "{{ROUTER_NAMES}}"
+    recvDeclared: "{{ROUTER_DECLARED}}"
     pathPattern: '^[/*]'
     methodMap: { DEL: DELETE, ALL: ANY }
 
@@ -60,7 +65,16 @@ rules:
       method:
         - { from: call, pattern: '\bmethod\s*:[^\n]{0,80}?[''"](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)[''"]', all: true }
       handler:
-        - { from: call, pattern: '\bhandler\s*:\s*([A-Za-z_$][\w$.]*)' }
+        - { from: call, pattern: '\bhandler\s*:\s*(?!async\b|function\b)([A-Za-z_$][\w$.]*)' }
+
+  # new Router({ prefix: '/users' }) of koa-router.
+  - id: js-router-prefix
+    kind: prefix-receiver
+    languages: [javascript, typescript]
+    pattern: '(?<![\w$.])(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,80})?=\s*new\s+[\w$.]*Router\s*\(\s*\{'
+    fields:
+      path:
+        - { from: call, pattern: '\bprefix\s*:\s*({{STR}})' }
 
   - id: js-mount
     kind: mount
@@ -71,6 +85,8 @@ rules:
     languages: [javascript, typescript]
     filePattern: "{{WEB}}"
     pattern: '{{RECV}}\s*\.\s*use\s*\(\s*(?<path>{{STR}})\s*,\s*(?<handler>[A-Za-z_$][\w$.]*)?'
+    recvNames: "{{ROUTER_NAMES}}"
+    recvDeclared: "{{ROUTER_DECLARED}}"
     pathPattern: '^/'
     method: USE
     note: Everything registered on the mounted router or middleware answers below this path.
@@ -126,11 +142,11 @@ rules:
     scope: entry
     languages: [javascript, typescript]
     flags: i
-    pattern: '(?<=,\s*)[A-Za-z_$][\w$.]*(?:auth|login|logged|admin|permission|role|jwt|session|protect|guard|verifytoken|requireuser|csrf|passport)[\w$.]*(?:\([^()\n]{0,60}\))?(?=\s*,)'
+    pattern: '[,\[]\s*(?<hint>(?<![\w$.])[\w$.]*(?:auth|login|logged|admin|permission|role|jwt|session|protect|guard|verifytoken|requireuser|csrf|passport)[\w$.]*(?:\([^()\n]{0,60}\))?)(?=\s*[,\]])'
 
   - id: js-hint-router-use
     kind: hint
     scope: following
     languages: [javascript, typescript]
     flags: i
-    pattern: '\b[A-Za-z_$][\w$]*\s*\.\s*use\s*\(\s*[A-Za-z_$][\w$.]*(?:auth|login|logged|admin|permission|role|jwt|session|protect|guard|token|require|csrf|passport)[\w$.]*(?:\([^()\n]{0,60}\))?\s*\)'
+    pattern: '\b[A-Za-z_$][\w$]*\s*\.\s*use\s*\(\s*[\w$.]*(?:auth|login|logged|admin|permission|role|jwt|session|protect|guard|token|require|csrf|passport)[\w$.]*(?:\([^()\n]{0,60}\))?\s*\)'

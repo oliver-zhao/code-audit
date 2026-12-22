@@ -136,7 +136,8 @@ summary, MCP `audit_status` / `audit_report` and `run.summary` in
   changes no count and no exit code, and it is not in `findings.json`,
   SARIF or the upload. A run without `surface.json` (made by an earlier
   version), and a project without source in a language the inventory knows,
-  has no such section.
+  has no such section. When `surface.json` is there and cannot be used
+  (damaged or edited), the section says that entry coverage is not known.
 - **Review coverage** (under the run details), kept to a few lines so a
   reviewed report is no longer than an unreviewed one: the heading names the
   records still open after review (`needs_review`, `proof_gap`) and the

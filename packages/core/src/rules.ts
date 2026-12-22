@@ -466,6 +466,26 @@ function compileRule(definition: RuleDefinition, sourceFile: string): LoadedRule
   };
 }
 
+/**
+ * True for a YAML file of entry rules (`rules/surface`, see `surface.ts`):
+ * it has a rules array and none of its rules has a `severity`, which every
+ * finding rule must have. Anything else, a file that does not parse
+ * included, is treated as a finding rule file.
+ */
+export function isEntryRuleFile(file: string): boolean {
+  try {
+    const document = parseYaml(fs.readFileSync(file, "utf8")) as { rules?: unknown } | null;
+    const rules = document?.rules;
+    return (
+      Array.isArray(rules) &&
+      rules.length > 0 &&
+      rules.every((rule) => typeof rule === "object" && rule !== null && !("severity" in rule) && "kind" in rule)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function listYamlFiles(dir: string): string[] {
   const result: string[] = [];
   const walk = (current: string): void => {
@@ -479,7 +499,17 @@ function listYamlFiles(dir: string): string[] {
         if (entry.name === "opengrep") continue;
         // Entry rules (rules/surface) describe where a project takes
         // requests, not findings; `surface.ts` loads them.
-        if (entry.name === "surface" && current === dir) continue;
+        // Only files that really are entry rules are left out: a finding
+        // rule someone keeps in a directory of that name still loads, and a
+        // file that does not parse still fails the load.
+        if (entry.name === "surface" && current === dir) {
+          for (const item of fs.readdirSync(abs, { withFileTypes: true })) {
+            const file = path.join(abs, item.name);
+            if (item.isDirectory()) walk(file);
+            else if (item.isFile() && /\.ya?ml$/.test(item.name) && !isEntryRuleFile(file)) result.push(file);
+          }
+          continue;
+        }
         walk(abs);
       } else if (
         entry.isFile() &&

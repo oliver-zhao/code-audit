@@ -33,13 +33,26 @@ reader of the report.
 Each entry has an id (`E1`, `E2`, ... in file and line order), kind
 (`route`, `mount`, `mcp-tool`, `mcp-resource`, `mcp-prompt`), framework,
 method (`ANY` when the declaration names none), path, file, line, the handler
-name when the declaration shows one, and **access hints**.
+name when the declaration shows one (for a call it is the first function
+argument, which can be a middleware), and **access hints**.
+
+In JavaScript and TypeScript `x.get('/path', ...)` is a route only when `x`
+is a router: its name says so (`app`, `router`, `routes`, `server`,
+`fastify`, `...Router`, `...App`), or the file shows it being made by a
+framework factory (`express()`, `Router()`, `new Router()`, `Fastify()`) or
+being a parameter of the enclosing function. Calls on an HTTP client, a
+cache or a map in the same file are not listed.
 
 An access hint is text near the entry that looks like an access check: a
 decorator or attribute (`@login_required`, `[Authorize]`, `@PreAuthorize`), a
-middleware argument (`requireUser`), a `router.use(auth)` earlier in the
-file. It is a place to look. It is never taken as "protected": the reviewer
-still has to read what the check does.
+middleware argument (`requireUser`), a dependency in the handler's signature
+(`Depends(get_current_user)`), a `router.use(auth)` earlier in the file. It
+is a place to look. It is never taken as "protected": the reviewer still has
+to read what the check does. Hints are found by name, so a check with an
+unusual name gives none, and a hint marked "(earlier in file)" or "(file)"
+is not tied to the router the entry is registered on: `without_hint` does
+not count those two kinds, so such entries stay on the list of entries to
+look at first.
 
 ## Limits
 
@@ -56,11 +69,27 @@ still has to read what the check does.
   (`app.use('/orders', orders)`) is not applied: the mount is listed as its
   own entry and the routes keep the path their file shows.
 - **Declarations, not behaviour.** A route built at run time, a path held in
-  a variable or constant, a handler registered through reflection or a
-  convention (ASP.NET actions without an `Http*` attribute, Spring functional
-  routes, JAX-RS) is not listed. A path of several literals
-  (`@GetMapping({"/a", "/b"})`) is listed with the first. An `[HttpGet]`
-  combined with an action-level `[Route]` is listed without that route.
+  a variable, a handler registered through reflection or a convention
+  (ASP.NET actions without an `Http*` attribute, Spring functional routes,
+  JAX-RS, NestJS decorators, file-based routing) is not listed. A path of
+  several literals (`@GetMapping({"/a", "/b"})`) is listed with the first; a
+  Spring path given as a constant is listed with the constant's name. An
+  `[HttpGet]` combined with an action-level `[Route]` is listed without that
+  route. An f-string path is listed as written.
+- **Known gaps in the supported frameworks** (found in review, not yet
+  covered): Express paths given as an array or a regular expression;
+  `fastify.register(plugin, { prefix })`; koa named routes
+  (`router.get('name', '/path', h)`); routes registered on a call result
+  instead of a variable (`r.With(mw).Get(...)`, `r.Group("/x").GET(...)`,
+  `app.MapGroup("/x").MapGet(...)`); gin and echo `Static`, `StaticFile`,
+  `NoRoute`; gorilla `Methods(...).Path(...)` builders and
+  `PathPrefix(...).Subrouter()`; an actix `web::resource(...)` whose
+  `.route(...)` is on a following line (listed with method `ANY`); Flask
+  `add_url_rule` with a class-based view (listed as `GET`); FastAPI
+  dependencies given on the `APIRouter`.
+- **A language with one recognised entry is not reported as "not
+  recognised"**, even when most of its entry points use a framework the
+  rules do not know. The inventory is a floor, not a census.
 - **One declaration, one entry.** `methods=["GET", "POST"]` on one decorator
   is one entry with method `GET,POST`; two chained handlers are two entries.
 - Lines over 2,000 characters are not matched (minified bundles); files over
@@ -134,9 +163,12 @@ The last record of an entry and area is the current one; ten are kept.
 The tool records which lines of which files it handed out through
 `audit_read` / `audit_search` (and `code-audit read` / `search`) in this
 run: the lines of a read that fit the response, the line of each match that
-was returned. A `no_issue` whose cited line, or whose entry line, is not
-among them is stored and shown as **self-reported**. It is not refused: a
-reviewer may have read the file with the host's own tools. A receipt shows
+was returned. A `no_issue` whose cited line or whose entry line is not among
+them, and a `reported` or `not_applicable` for an entry whose own line is
+not among them, is stored and shown as **self-reported**: an entry cannot be
+made to look examined without the tool having handed out at least its
+declaration. It is not refused: a reviewer may have read the file with the
+host's own tools. A receipt shows
 that the code was fetched. It does not show that it was understood, and it
 is kept per run, not per reviewer.
 
@@ -147,11 +179,16 @@ directory, which anyone who can write the project can write. A hand-edited
 ledger with valid records is indistinguishable from a real one. The files
 are a working record, not proof, which is why nothing in them reaches a
 count, the exit code or the upload. What the tool does check: a file that is
-not valid, is a symbolic link, is larger than 48 MB or carries the run id of
-another run is not used (every entry is then unexamined, with a notice, and
-`audit_cover` refuses with `COVER_LEDGER_INVALID` instead of writing over
-it); records for entries or areas the run does not have are ignored; cited
-locations go through the same path jail as verdict evidence.
+not valid, is not a regular file (a symbolic link, a FIFO, a directory), is
+larger than 48 MB or carries the run id of another run is not used (every
+entry is then unexamined, with a notice, and `audit_cover` refuses with
+`COVER_LEDGER_INVALID` instead of writing over it); records for entries or
+areas the run does not have are ignored; cited locations go through the same
+path jail as verdict evidence. `surface.json` is checked the same way when
+it is read: a file name that is absolute or has a `..` segment, a framework
+or language name that is not a plain name, or a reason that is not one the
+scan writes makes the whole file unusable. The tools then list no entry, and
+the report says that entry coverage is not known.
 
 A cited location that exists but has nothing to do with the entry is
 accepted, as with verdict evidence: the check stops invention, not
@@ -161,9 +198,13 @@ irrelevance.
 
 The rules are YAML files in `rules/surface/`, loaded by
 `packages/core/src/surface.ts`. They are not finding rules: the finding-rule
-loader skips the directory `surface` at the top of a rules directory, so the
-rule hash recorded in `run.json` does not change. A `--rules <dir>` with its
-own `surface/` uses that; without one the bundled entry rules are used.
+loader leaves out the entry rule files of the directory `surface` at the top
+of a rules directory, so the rule hash recorded in `run.json` does not
+change. A file there is an entry rule file when none of its rules has a
+`severity`; a finding rule kept in a directory of that name is loaded as
+before, and a file that does not parse fails the scan as before. A
+`--rules <dir>` with entry rules in its own `surface/` uses those; without
+them the bundled entry rules are used.
 
 A file is lexed with the lexers of the rule engine (comments blanked, a
 second text with string contents blanked) and matched as one text, so a
@@ -179,6 +220,7 @@ pattern can span lines. A match must start in code.
 | `filePattern`, `fileAbsentPattern` | The file must (not) match. |
 | `after`, `notAfter` | Must (not) match right after the match. |
 | `method`, `methodMap` | The method when none is found; a map of names to methods. |
+| `recvNames`, `recvDeclared` | The receiver (`recv` group) must be a router: its last name matches `recvNames`, or `recvDeclared` (a pattern in which `%RECV%` stands for the receiver) matches in the file. |
 | `pathConst`, `pathPattern`, `methodInPath`, `pathFromHandler`, `requires`, `reject` | A fixed path; a pattern the path must match; split `GET /x`; use the handler name as path; fields that must be present; groups that must not match. |
 | `fields` | For `path`, `method`, `handler`: a list of `{ from, pattern, all, sameLine }`. `from` is a named group or a window: `after` (text after the match), `call` (up to the bracket that closes the enclosing call), `rest` (after that bracket). Group 1 is the value; `all` collects every match. |
 | `chain` | `{ verbs, startDepth, only }`: method calls chained after the match are entries of their own. |
@@ -188,4 +230,5 @@ pattern can span lines. A match must start in code.
 
 A regular expression source may not exceed 27,500 characters (a longer one
 compiles slowly on Node 22). Matching one file is interrupted after 1.5
-seconds whatever the pattern does.
+seconds whatever the pattern does; the entries found before that are kept,
+and the file is named in `warnings`.

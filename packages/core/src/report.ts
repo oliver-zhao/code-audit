@@ -61,6 +61,8 @@ export interface EntryCoverageReport {
   truncated?: string;
   /** Areas of the project-level entry without a conclusion. */
   projectOpen: string[];
+  /** The inventory file of the run is there and cannot be used. */
+  unusable?: boolean;
 }
 
 export interface ReportContext {
@@ -211,13 +213,16 @@ const EN = {
   entryHeading: "Entry coverage",
   entryCounts:
     "Entry points (routes, mounts, MCP tools): {entries} · fully examined {complete} · partly {partial} · not examined {unexamined}",
-  entrySelfReported: "self-reported (cited code was not fetched through the tool): {n}",
+  entrySelfReported: "self-reported (the code was not fetched through the tool): {n}",
   entryFollowUp: "with an open follow-up: {n}",
   entryAdded: "added by a reviewer: {n}",
   entryUnexamined: "Not examined at all",
   entrySelfReportedList: "Self-reported",
   entryNone:
     "No entry point was recognised in {languages}. Not recognised is not none: the frameworks in use may not be supported.",
+  entryUnusable:
+    "The entry inventory of this run (surface.json) cannot be read, so which entry points were examined is not known. Nothing here says they were.",
+  entryNoneListed: "No entry point is listed.",
   entryUnrecognised: "not recognised (source files, no entry) in: {languages}",
   entryTruncated: "the inventory is incomplete: {reason}",
   entryProjectOpen: "project-level checks without a conclusion: {areas}",
@@ -555,12 +560,14 @@ const ZH: Labels = {
     "复核未完成：{findingsTotal} 条发现中有 {findings} 条、{hotspotsTotal} 个热点中有 {hotspots} 个尚无裁定（见“复核覆盖”）。不要把本次结果描述为没有问题。",
   entryHeading: "入口覆盖",
   entryCounts: "入口（路由、挂载、MCP 工具）：{entries} · 全部查完 {complete} · 部分查 {partial} · 完全未查 {unexamined}",
-  entrySelfReported: "自述（引用的代码未通过本工具读取）：{n}",
+  entrySelfReported: "自述（相关代码未通过本工具读取）：{n}",
   entryFollowUp: "有待跟进项：{n}",
   entryAdded: "由复核者添加：{n}",
   entryUnexamined: "完全未查",
   entrySelfReportedList: "自述",
   entryNone: "在 {languages} 中未识别出任何入口。未识别不等于没有：项目使用的框架可能不受支持。",
+  entryUnusable: "本次运行的入口清单（surface.json）无法读取，因此不知道哪些入口被查过。这里不表示它们已被检查。",
+  entryNoneListed: "没有列出任何入口。",
   entryUnrecognised: "未识别（有源文件但没有入口）：{languages}",
   entryTruncated: "入口清单不完整：{reason}",
   entryProjectOpen: "项目级检查尚无结论：{areas}",
@@ -3842,7 +3849,11 @@ export function renderMarkdown(input: ReportContext): string {
     lines.push(`### ${l.entryHeading}`);
     const entryText = (item: EntryCoverageReport["unexaminedSample"][number]): string =>
       `**${escapeMarkdown(item.id, 12)}** ${escapeMarkdown(item.text, 100)} — ${escapeMarkdown(item.file, 120)}:${item.line}`;
-    if (entryCoverage.entries === 0) {
+    if (entryCoverage.unusable) {
+      lines.push(`- ${l.entryUnusable}`);
+    } else if (entryCoverage.entries === 0 && entryCoverage.unrecognised.length === 0) {
+      lines.push(`- ${l.entryNoneListed}`);
+    } else if (entryCoverage.entries === 0) {
       lines.push(`- ${fmt(l.entryNone, { languages: entryCoverage.unrecognised.map((name) => escapeMarkdown(name, 40)).join(", ") })}`);
     } else {
       const counts = [fmt(l.entryCounts, {
@@ -3872,7 +3883,7 @@ export function renderMarkdown(input: ReportContext): string {
     }
     if (entryCoverage.truncated) limits.push(fmt(l.entryTruncated, { reason: escapeMarkdown(entryCoverage.truncated, 200) }));
     if (entryCoverage.projectOpen.length > 0) limits.push(fmt(l.entryProjectOpen, { areas: entryCoverage.projectOpen.join(", ") }));
-    lines.push(`- ${[...limits, l.entryRule].join(" · ")}`);
+    if (!entryCoverage.unusable) lines.push(`- ${[...limits, l.entryRule].join(" · ")}`);
     lines.push("");
   }
 

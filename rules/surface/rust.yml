@@ -36,8 +36,11 @@ rules:
       - { filePattern: '\bactix_web\b', framework: actix }
       - { filePattern: '\brocket\b', framework: rocket }
     languages: [rust]
-    pattern: '#\[\s*(?:[A-Za-z_]\w*::)*(?<verb>get|post|put|delete|patch|head|options)\s*\(\s*(?<path>{{STR}})'
+    pattern: '#\[\s*(?:[A-Za-z_]\w*::)*(?<verb>get|post|put|delete|patch|head|options|route)\s*\(\s*(?<path>{{STR}})'
+    methodMap: { ROUTE: ANY }
     fields:
+      method:
+        - { from: call, pattern: '\bmethod\s*=\s*"([A-Za-z]+)"', all: true }
       handler:
         - { from: rest, pattern: '^\s*\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)\n]*\))?\s+)?(?:async\s+)?fn\s+(\w+)' }
 

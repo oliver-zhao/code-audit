@@ -57,7 +57,7 @@ rules:
     kind: hint
     scope: entry
     languages: [csharp]
-    pattern: '\[\s*(?:Authorize|AllowAnonymous|ValidateAntiForgeryToken|IgnoreAntiforgeryToken|RequireHttps)\b[^\]\n]{0,60}\]'
+    pattern: '[\[,]\s*(?<hint>(?:Authorize|AllowAnonymous|ValidateAntiForgeryToken|IgnoreAntiforgeryToken|RequireHttps)\b[^\],\n]{0,60})'
 
   - id: cs-hint-class-attribute
     kind: hint

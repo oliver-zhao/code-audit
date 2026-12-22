@@ -138,7 +138,8 @@ Usage:
                         [--kind <k>] [--file <glob>] [--without-hint]
                         [--entry <id>] [--json]
                         [--add-file <f> --add-line N --add-path <p>
-                         [--add-method <m>] [--add-kind <k>] [--note <t>]]
+                         [--add-method <m>] [--add-kind <k>]
+                         [--add-handler <h>] [--note <t>] [--reviewer <name>]]
                         list the entry points of a run (routes, mounts, MCP
                         tools) and what was concluded about each; an entry
                         without a recorded conclusion is unexamined

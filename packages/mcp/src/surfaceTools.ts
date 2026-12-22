@@ -37,6 +37,8 @@ export interface SurfaceToolHelpers {
   lookupOptions: (runId: string, args: Record<string, unknown>) => ResolveRunOptions;
   encodeCursor: (offset: number) => string;
   decodeCursor: (cursor: string) => number;
+  /** Response cap in bytes of the JSON text. */
+  maxBytes: number;
   runIdShape: Record<string, z.ZodTypeAny>;
   runIdRule: string;
   trustedNote: string;
@@ -91,21 +93,38 @@ function compactEntry(item: EntryCoverage, helpers: SurfaceToolHelpers, blind: b
   };
 }
 
-/** One entry with the notes of its records. */
+function coded(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+function clip(value: string, max: number): string {
+  const chars = [...value];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : value;
+}
+
+/**
+ * One entry with the notes of its records. Notes, reviewer labels and the
+ * note of the entry are text someone wrote (a reviewer, or whoever edited
+ * the ledger): wrapped, and cut so that six areas fit one response.
+ */
 function entryDetail(item: EntryCoverage, helpers: SurfaceToolHelpers): Record<string, unknown> {
   return {
     ...compactEntry(item, helpers, false),
-    ...(item.entry.note ? { about: item.entry.note } : {}),
+    ...(item.entry.note ? { about: helpers.wrapContent(clip(item.entry.note, 200)) } : {}),
     areas: item.areas.map((area) => ({
       area: area.area,
       state: area.state,
       ...(area.selfReported ? { self_reported: true } : {}),
       ...(area.finding ? { finding: area.finding } : {}),
       ...(area.location ? { location: `${area.location.file}:${area.location.line}` } : {}),
-      ...(area.reviewer ? { reviewer: area.reviewer } : {}),
-      ...(area.note ? { note: helpers.wrapContent(area.note) } : {}),
+      ...(area.reviewer ? { reviewer: helpers.wrapContent(clip(area.reviewer, 60)) } : {}),
+      ...(area.note ? { note: helpers.wrapContent(clip(area.note, 160)) } : {}),
     })),
   };
+}
+
+function byteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value, null, 2), "utf8");
 }
 
 function summaryOf(coverage: SurfaceCoverage): Record<string, unknown> {
@@ -146,7 +165,7 @@ function limits(coverage: SurfaceCoverage): string[] {
   }
   if (coverage.truncated) {
     out.push(
-      `The inventory is incomplete (${coverage.truncated.reason}): ${coverage.truncated.droppedEntries} entr(ies) left out, ${coverage.truncated.unreadFiles} file(s) not read.`,
+      `The inventory is incomplete (${coverage.truncated.reason}): ${coverage.truncated.droppedEntries} entr(ies) left out, ${coverage.truncated.unreadFiles} file(s) not read or not matched completely, ${coverage.truncated.skippedLongLines ?? 0} over-long line(s) not matched. The files are named in warnings.`,
     );
   }
   return out;
@@ -183,9 +202,10 @@ function surfaceTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>)
     rule: NOT_EXAMINED_RULE,
   };
   if (typeof args.entry === "string" && args.entry.trim()) {
+    if (blind) throw coded("INVALID_ARGUMENT", "a blind listing does not show one entry with its recorded conclusions; leave out entry");
     const wanted = args.entry.trim();
     const item = wanted === PROJECT_ENTRY ? coverage.project : coverage.entries.find((candidate) => candidate.entry.id === wanted);
-    if (!item) throw Object.assign(new Error(`unknown entry ${wanted.slice(0, 40)}; list the entries without the entry argument`), { code: "COVER_ENTRY_UNKNOWN" });
+    if (!item) throw coded("COVER_ENTRY_UNKNOWN", `unknown entry ${wanted.slice(0, 40)}; list the entries without the entry argument`);
     return {
       ...base,
       untrusted_content: true,
@@ -195,7 +215,7 @@ function surfaceTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>)
   }
   const state = (SURFACE_STATES as readonly string[]).includes(String(args.state)) ? (args.state as SurfaceFilter["state"]) : "all";
   if (blind && state !== "all") {
-    throw new Error("INVALID_ARGUMENT: a blind listing does not filter by state (it depends on recorded conclusions); filter by kind or file instead");
+    throw coded("INVALID_ARGUMENT", "a blind listing does not filter by state (it depends on recorded conclusions); filter by kind or file instead");
   }
   const filter: SurfaceFilter = {
     state,
@@ -204,13 +224,28 @@ function surfaceTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>)
     ...(args.without_hint === true ? { withoutHint: true } : {}),
   };
   const matching = filterSurfaceCoverage(coverage, filter);
+  // The cursor is a position in the whole entry list of the run, not in the
+  // filtered one: a filter such as state=unexamined changes while the
+  // reviewer records conclusions, and an offset into it would skip entries.
+  const position = new Map(coverage.entries.map((item, index) => [item.entry.id, index] as const));
   const cursor = typeof args.cursor === "string" && args.cursor ? args.cursor : undefined;
-  const offset = cursor ? helpers.decodeCursor(cursor) : 0;
+  let offset = 0;
+  if (cursor) {
+    try {
+      offset = helpers.decodeCursor(cursor);
+    } catch {
+      throw coded("INVALID_CURSOR", "pass next_cursor exactly as returned by the previous audit_surface page");
+    }
+  }
   const limit = typeof args.limit === "number" ? Math.max(1, Math.min(20, Math.trunc(args.limit))) : 20;
-  const page = matching.slice(offset, offset + limit);
+  const remaining = matching.filter((item) => (position.get(item.entry.id) ?? 0) >= offset);
   const first = offset === 0;
   const projectOpen = coverage.project.areas.filter((area) => area.state === "unexamined").map((area) => area.area);
-  return {
+  // Fill the page item by item while it fits the response cap, so that the
+  // cursor always names the first entry that was not returned.
+  const items: Array<Record<string, unknown>> = [];
+  const notes = limits(coverage);
+  const headFields: Record<string, unknown> = {
     ...base,
     ...(first
       ? {
@@ -224,17 +259,37 @@ function surfaceTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>)
                 },
               }),
           areas: `${CHECK_AREAS.join(", ")} for every entry; ${PROJECT_AREAS.join(", ")} for the entry "${PROJECT_ENTRY}"`,
-          ...(limits(coverage).length > 0 ? { limits: limits(coverage) } : {}),
-          ...(coverage.notices.length > 0 ? { warnings: coverage.notices } : {}),
+          ...(notes.length > 0 ? { limits: notes } : {}),
+          // Notices can quote a file name or a damaged run file: capped.
+          ...(coverage.notices.length > 0 ? { warnings: coverage.notices.slice(0, 6).map((notice) => clip(notice, 300)) } : {}),
         }
       : {}),
+  };
+  const head = (nextCursor: string | null): Record<string, unknown> => ({
+    ...headFields,
     total: matching.length,
-    cursor_start: offset,
-    next_cursor: offset + page.length < matching.length ? helpers.encodeCursor(offset + page.length) : null,
+    next_cursor: nextCursor,
     untrusted_content: true,
     note: helpers.trustedNote,
-    items: page.map((item) => compactEntry(item, helpers, blind)),
-  };
+    items,
+  });
+  const placeholder = helpers.encodeCursor(Number.MAX_SAFE_INTEGER >> 8);
+  let taken = 0;
+  for (const item of remaining.slice(0, limit)) {
+    let compact = compactEntry(item, helpers, blind);
+    items.push(compact);
+    if (byteLength(head(placeholder)) > helpers.maxBytes - 200) {
+      items.pop();
+      if (taken > 0) break;
+      // A single entry that does not fit (only a hand-edited inventory has
+      // one): its text is left out rather than the entry skipped.
+      compact = { id: item.entry.id, kind: item.entry.kind, file: item.entry.file, line: item.entry.line, shortened: true, ...entryState(item, blind) };
+      items.push(compact);
+    }
+    taken += 1;
+  }
+  const next = remaining[taken];
+  return head(next ? helpers.encodeCursor(position.get(next.entry.id) ?? 0) : null);
 }
 
 function coverTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>): unknown {
@@ -304,7 +359,7 @@ export function registerSurfaceTools(server: McpServer, helpers: SurfaceToolHelp
       .describe(
         "reported: a finding of the run covers it (finding required). no_issue: you read the handling code and it is safe for this area (file and line required). not_applicable: the area cannot apply to this entry (say why in note). follow_up: you could not decide (name the missing fact in note).",
       ),
-    note: z.string().max(600).optional().describe("Short reason, at most 300 characters are kept. Required for not_applicable (10+ characters) and follow_up (20+)."),
+    note: z.string().max(600).optional().describe("Short reason, at most 300 characters are kept. Required for no_issue and not_applicable (10+ characters) and follow_up (20+)."),
     finding: z.string().optional().describe("For reported: finding id (AUD-...) or fingerprint."),
     file: z.string().optional().describe("For no_issue: file of the code that handles or protects the entry, relative to the audit root."),
     line: z.number().int().min(1).optional().describe("For no_issue: the line of that code. It must hold code, not a comment."),

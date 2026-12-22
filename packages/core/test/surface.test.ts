@@ -485,7 +485,7 @@ describe("Java, Go, C# and Rust", () => {
       "mount USE /chat @7",
     ]);
     expect(document.entries.slice(0, 3).map((entry) => entry.handler)).toEqual(["List", "Get", "Login"]);
-    expect(document.entries[2]?.authHints?.join(" ")).toContain("[AllowAnonymous]");
+    expect(document.entries[2]?.authHints?.join(" ")).toContain("AllowAnonymous");
     expect(document.entries[0]?.authHints?.join(" ")).toContain("[Authorize] (enclosing block)");
     expect(document.entries[4]?.handler).toBe("CreateOrder");
     expect(document.entries[4]?.authHints?.join(" ")).toContain("RequireAuthorization");
@@ -534,6 +534,163 @@ describe("Java, Go, C# and Rust", () => {
     expect(document.entries[0]?.handler).toBe("item");
     expect(document.entries[0]?.framework).toBe("actix");
     expect(document.entries[6]?.handler).toBe("create_user");
+  });
+});
+
+describe("findings of the review", () => {
+  it("still loads a finding rule kept in a directory named surface, and fails on one that does not parse", () => {
+    const dir = makeTempDir("surface-custom");
+    temps.push(dir);
+    const finding = "rules:\n  - id: danger-call\n    title: Danger\n    severity: high\n    confidence: high\n    cwe: CWE-78\n    message: m\n    remediation: r\n    languages: [javascript]\n    pattern: 'dangerCall\\('\n";
+    writeFile(dir, "surface/attack-surface.yml", finding);
+    writeFile(dir, "surface/entries.yml", "rules:\n  - id: my-route\n    kind: route\n    framework: mine\n    languages: [javascript]\n    pattern: 'handle\\((?<path>\"[^\"]*\")'\n");
+    const findingRules = loadRules(dir);
+    expect(findingRules.rules.map((rule) => rule.id)).toEqual(["danger-call"]);
+    expect(loadSurfaceRules(dir).rules.map((rule) => rule.id)).toEqual(["my-route"]);
+    writeFile(dir, "surface/broken.yml", "rules: [\n");
+    expect(() => loadRules(dir)).toThrow(/broken\.yml/);
+  });
+
+  it("does not list calls on objects that are not routers in a file that uses a web framework", () => {
+    const document = surfaceOf({
+      "svc.js": [
+        "const express = require('express');",
+        "const axios = require('axios');",
+        "const router = express.Router();",
+        "const api = axios.create({ baseURL: 'https://x' });",
+        "const users = express.Router();",
+        "async function load() {",
+        "  await api.get('/remote/users', { params: {} });",
+        "  db.get('/users/1', cb);",
+        "  settings.get('/x/y', fallback);",
+        "  this.cache.get('/k', 1);",
+        "  _.get('/y', obj);",
+        "  userRepo.get('/z', 1);",
+        "}",
+        "router.get('/real', load);",                                           // 14
+        "users.post('/also-real', load);",                                      // 15
+        "module.exports = (admin) => { admin.delete('/param-router', load); };", // 16
+        "",
+      ].join("\n"),
+      "Client.java": [
+        "@FeignClient(name = \"billing\")",
+        "public interface BillingClient {",
+        "    @GetMapping(\"/invoices/{id}\")",
+        "    Invoice invoice(@PathVariable long id);",
+        "}",
+        "",
+      ].join("\n"),
+    });
+    expect(rows(document)).toEqual(["route GET /real @14", "route POST /also-real @15", "route DELETE /param-router @16"]);
+  });
+
+  it("reads declarations the first version missed", () => {
+    const document = surfaceOf({
+      "f.ts": [
+        'import Fastify from "fastify";',
+        "const fastify = Fastify();",
+        "fastify.get<{ Params: { id: string } }>('/f2/:id', async (req) => req.params.id);", // 3
+        "fastify.route({ method: 'POST', url: '/obj', handler: async (req) => 1 });",        // 4
+        "",
+      ].join("\n"),
+      "k.js": [
+        "const Router = require('@koa/router');",
+        "const router = new Router({ prefix: '/users' });",
+        "router.get('/:id', show);",                                            // 3
+        "",
+      ].join("\n"),
+      "m.go": [
+        "package main",
+        'import ("net/http"; "github.com/go-chi/chi/v5")',
+        "func routes(r chi.Router) {",
+        '\tr.MethodFunc(http.MethodGet, "/mf", h)',                             // 4
+        '\thttp.HandleFunc("/inline", func(w http.ResponseWriter, r *http.Request) {})', // 5
+        "}",
+        "",
+      ].join("\n"),
+      "C.java": [
+        "@RestController",
+        "class C {",
+        "    @GetMapping(Routes.BY_ID)",                                         // 3
+        "    String byId() { return \"\"; }",
+        "}",
+        "",
+      ].join("\n"),
+      "v.py": [
+        "from fastapi import APIRouter, Depends",
+        "from rest_framework import routers",
+        "auth = APIRouter()",
+        '@auth.post(path="/login")',                                           // 4
+        "async def login(form: Form = Depends()):",
+        "    pass",
+        '@auth.get("/me")',                                                    // 7
+        "async def me(user=Depends(get_current_user)):",
+        "    pass",
+        'router.register(r"users", UserViewSet)',                              // 10
+        "",
+      ].join("\n"),
+      "a.rs": [
+        "use actix_web::route;",
+        '#[route("/multi", method = "GET", method = "HEAD")]',                 // 2
+        "async def_not_rust() {}",
+        "",
+      ].join("\n"),
+    });
+    expect(rows(document)).toEqual([
+      "route ANY Routes.BY_ID @3",
+      "route GET,HEAD /multi @2",
+      "route GET /f2/:id @3",
+      "route POST /obj @4",
+      "route GET /users/:id @3",
+      "route GET /mf @4",
+      "route ANY /inline @5",
+      "route POST /login @4",
+      "route GET /me @7",
+      "route ANY users @10",
+    ].map((row) => row.replace("route ANY Routes.BY_ID", "route GET Routes.BY_ID")));
+    const byPath = new Map(document.entries.map((entry) => [entry.path, entry]));
+    expect(byPath.get("/obj")?.handler).toBeUndefined();
+    expect(byPath.get("/inline")?.handler).toBeUndefined();
+    // A router that happens to be called auth is not its own access hint;
+    // a dependency in the handler's signature is one.
+    expect(byPath.get("/login")?.authHints).toBeUndefined();
+    expect(byPath.get("/me")?.authHints?.join(" ")).toContain("Depends(get_current_user");
+  });
+
+  it("gives access hints for plain middleware names", () => {
+    const document = surfaceOf({
+      "h.js": [
+        "const express = require('express');",
+        "const app = express();",
+        "app.get('/a', auth, h);",
+        "app.get('/b', requireUser, h);",
+        "app.get('/c', [authenticate, isAdmin], h);",
+        "app.get('/d', verifyToken, h);",
+        "app.get('/e', h);",
+        "",
+      ].join("\n"),
+      "T.cs": [
+        "public class T : ControllerBase {",
+        "    [HttpPost, Authorize(Roles = \"Admin\")]",
+        "    public IActionResult Save() => Ok();",
+        "}",
+        "",
+      ].join("\n"),
+    });
+    const hints = document.entries.map((entry) => `${entry.path}:${(entry.authHints ?? []).join("|")}`);
+    expect(hints).toEqual([':Authorize(Roles = "Admin")', "/a:auth", "/b:requireUser", "/c:authenticate|isAdmin", "/d:verifyToken", "/e:"]);
+  });
+
+  it("keeps listing the routes of a file with tens of thousands of blank lines", () => {
+    const blank = "\n".repeat(60_000);
+    const started = performance.now();
+    const document = surfaceOf({
+      "w.js": `const express = require('express');\nconst app = express();\napp.get('/first', auth, h);${blank}app.get('/last', h);\n`,
+      "w.go": `package main\nimport "github.com/gin-gonic/gin"\nfunc f(r *gin.Engine) {\n\tr.GET("/first", requireAuth(h))${blank}\tr.GET("/last", h)\n}\n`,
+    });
+    expect(performance.now() - started).toBeLessThan(3000);
+    expect(document.entries.map((entry) => entry.path)).toEqual(["/first", "/last", "/first", "/last"]);
+    expect(document.truncated).toBeUndefined();
   });
 });
 

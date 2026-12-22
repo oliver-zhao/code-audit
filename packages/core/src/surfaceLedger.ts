@@ -52,6 +52,7 @@ import {
 import { printable, readFileNoFollow, SafeFsError } from "./safeFs.js";
 import {
   MAX_SURFACE_ENTRIES,
+  isPlainRelativePath,
   SURFACE_FILE,
   SURFACE_KINDS,
   SurfaceDocumentSchema,
@@ -110,7 +111,8 @@ export const MAX_RECEIPT_RANGES_PER_FILE = 2000;
 const AREA = z.enum([...CHECK_AREAS, ...PROJECT_AREAS]);
 const ENTRY_ID = z.string().regex(/^(?:E[1-9][0-9]{0,5}|A[1-9][0-9]{0,3}|project)$/);
 const TEXT = z.string().max(MAX_COVER_NOTE * 8);
-const LocationSchema = z.object({ file: z.string().min(1).max(4096), line: z.number().int().min(1) });
+const RELATIVE_PATH = z.string().refine(isPlainRelativePath, "must be a relative path inside the audit root");
+const LocationSchema = z.object({ file: RELATIVE_PATH, line: z.number().int().min(1) });
 
 const LedgerRecordSchema = z.object({
   entry: ENTRY_ID,
@@ -119,7 +121,11 @@ const LedgerRecordSchema = z.object({
   note: TEXT,
   finding: z.string().max(200).optional(),
   location: LocationSchema.optional(),
-  /** `no_issue` only: was the cited code handed out by the tool in this run? */
+  /**
+   * Was the code the conclusion rests on handed out by the tool in this run:
+   * the entry's own line, and for `no_issue` the cited line. Not set for
+   * `follow_up` and for the project entry without a location.
+   */
   basis: z.enum(["read", "self_reported"]).optional(),
   reviewer: z.string().max(200).optional(),
   at: z.string().max(40),
@@ -131,7 +137,7 @@ const AddedEntrySchema = z.object({
   kind: z.enum(SURFACE_KINDS),
   method: z.string().max(80),
   path: TEXT,
-  file: z.string().min(1).max(4096),
+  file: RELATIVE_PATH,
   line: z.number().int().min(1),
   handler: TEXT.optional(),
   note: TEXT.optional(),
@@ -162,6 +168,11 @@ export type ReceiptsDocument = z.infer<typeof ReceiptsSchema>;
 function readSmallRunFile<S extends z.ZodTypeAny>(runDir: string, name: string, schema: S, maxBytes: number): z.infer<S> | undefined {
   let buffer: Buffer | undefined;
   try {
+    // Only a regular file is opened: a FIFO planted under this name would
+    // block the open, a directory or device is not a run file.
+    const stat = fs.lstatSync(path.join(runDir, name), { throwIfNoEntry: false });
+    if (stat === undefined) return undefined;
+    if (!stat.isFile()) throw new RunStoreError(`cannot use ${name}: it is not a regular file`, "RUN_STORE_READ");
     buffer = readFileNoFollow(path.join(runDir, name), maxBytes);
   } catch (error) {
     if (error instanceof SafeFsError) throw new RunStoreError(`cannot use ${name}: ${error.message}`, "RUN_STORE_READ");
@@ -171,7 +182,9 @@ function readSmallRunFile<S extends z.ZodTypeAny>(runDir: string, name: string, 
   try {
     return parseRunFile(buffer.toString("utf8"), schema, name);
   } catch (error) {
-    if (error instanceof RunFileError) throw new RunStoreError(error.message, "RUN_STORE_CORRUPT");
+    // Without the detail of what is wrong: it quotes keys and values of the
+    // file, which is text an agent would read as the tool's own words.
+    if (error instanceof RunFileError) throw new RunStoreError(error.message.replace(/ \([\s\S]*$/, ""), "RUN_STORE_CORRUPT");
     throw error;
   }
 }
@@ -211,7 +224,7 @@ function emptyLedger(runDir: string): LedgerDocument {
 function readLedger(runDir: string): LedgerDocument | undefined {
   const document = readSmallRunFile(runDir, LEDGER_FILE, LedgerSchema, MAX_LEDGER_BYTES);
   if (document && document.runId !== runIdOf(runDir)) {
-    throw new RunStoreError(`${LEDGER_FILE} belongs to another run (${printable(document.runId, 60)})`, "RUN_STORE_CORRUPT");
+    throw new RunStoreError(`${LEDGER_FILE} belongs to another run`, "RUN_STORE_CORRUPT");
   }
   return document;
 }
@@ -219,7 +232,7 @@ function readLedger(runDir: string): LedgerDocument | undefined {
 function readReceipts(runDir: string, runId = runIdOf(runDir)): ReceiptsDocument | undefined {
   const document = readSmallRunFile(runDir, RECEIPTS_FILE, ReceiptsSchema, MAX_LEDGER_BYTES);
   if (document && document.runId !== runId) {
-    throw new RunStoreError(`${RECEIPTS_FILE} belongs to another run (${printable(document.runId, 60)})`, "RUN_STORE_CORRUPT");
+    throw new RunStoreError(`${RECEIPTS_FILE} belongs to another run`, "RUN_STORE_CORRUPT");
   }
   return document;
 }
@@ -305,7 +318,8 @@ export function recordReadReceipts(ref: string, reads: readonly ReadReceipt[], o
       return undefined;
     });
   } catch (error) {
-    return `the read was not added to ${RECEIPTS_FILE} (${error instanceof Error ? error.message : String(error)}); a later no_issue conclusion for this code is marked self-reported`;
+    const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code: unknown }).code) : "error";
+    return `the read was not added to ${RECEIPTS_FILE} (${printable(code, 40)}); a later conclusion about this code is marked self-reported`;
   }
 }
 
@@ -365,6 +379,8 @@ export interface SurfaceCoverageSummary {
 export interface SurfaceCoverage {
   /** False for a run without surface.json (made by a version before the inventory). */
   available: boolean;
+  /** surface.json is there and cannot be used: coverage is unknown, not absent. */
+  unusable?: boolean;
   summary: SurfaceCoverageSummary;
   project: EntryCoverage;
   entries: EntryCoverage[];
@@ -417,7 +433,11 @@ function coverageOf(entry: LedgerEntry, latest: Map<string, LedgerRecord>): Entr
     return {
       area,
       state: record.conclusion,
-      ...(record.conclusion === "no_issue" && record.basis !== "read" ? { selfReported: true } : {}),
+      // A no_issue without a recorded basis (a hand-written record) is not
+      // taken as read.
+      ...((record.conclusion === "no_issue" && record.basis !== "read") || (record.conclusion !== "follow_up" && record.basis === "self_reported")
+        ? { selfReported: true }
+        : {}),
       ...(record.note ? { note: record.note } : {}),
       ...(record.finding ? { finding: record.finding } : {}),
       ...(record.location ? { location: record.location } : {}),
@@ -442,7 +462,11 @@ function buildCoverage(runDir: string): SurfaceCoverage {
   if (ledger.problem) {
     notices.push(`the coverage ledger of this run cannot be used, every entry is shown as unexamined: ${ledger.problem}`);
   }
-  return assembleCoverage(surface.value, ledger, notices);
+  // What the scan could not do (a file that took too long, over-long lines).
+  for (const warning of surface.value?.warnings ?? []) notices.push(surfaceText(warning, 300));
+  if (ledger.value?.dropped) notices.push(`${ledger.value.dropped} older record(s) of the coverage ledger were dropped (history limit)`);
+  const coverage = assembleCoverage(surface.value, ledger, notices);
+  return surface.problem ? { ...coverage, unusable: true } : coverage;
 }
 
 /** The coverage of an inventory nobody has recorded anything about (scan time). */
@@ -506,6 +530,20 @@ const REPORT_ENTRY_SAMPLE = 5;
  * a language the inventory knows).
  */
 export function entryCoverageReport(coverage: SurfaceCoverage): EntryCoverageReport | undefined {
+  const none: EntryCoverageReport = {
+    entries: 0,
+    complete: 0,
+    partial: 0,
+    unexamined: 0,
+    selfReported: 0,
+    followUp: 0,
+    addedByReviewer: 0,
+    unexaminedSample: [],
+    selfReportedSample: [],
+    unrecognised: [],
+    projectOpen: [],
+  };
+  if (coverage.unusable) return { ...none, unusable: true };
   if (!coverage.available) return undefined;
   if (coverage.entries.length === 0 && coverage.unrecognised.length === 0 && !coverage.truncated) return undefined;
   const sample = (items: EntryCoverage[]): EntryCoverageReport["unexaminedSample"] =>
@@ -573,7 +611,9 @@ export function filterSurfaceCoverage(coverage: SurfaceCoverage, filter: Surface
     if (filter.state === "self_reported" && !item.areas.some((area) => area.selfReported)) return false;
     if (filter.kind && item.entry.kind !== filter.kind) return false;
     if (glob && !(item.entry.file !== undefined && glob(item.entry.file))) return false;
-    if (filter.withoutHint && item.entry.authHints && item.entry.authHints.length > 0) return false;
+    // A hint that only says "something earlier in this file" does not take
+    // an entry off the list of those to look at first.
+    if (filter.withoutHint && (item.entry.authHints ?? []).some((hint) => !/ \((?:file|earlier in file)\)$/.test(hint))) return false;
     return true;
   });
 }
@@ -754,6 +794,11 @@ export function recordCoverage(
           );
         }
         extra = { finding: finding?.id };
+        if (entry?.file !== undefined && entry.line !== undefined) {
+          const fetched = wasRead(receipts, entry.file, entry.line);
+          extra.basis = fetched ? "read" : "self_reported";
+          if (!fetched) selfReported.push(`rows[${index}] ${entryId}: not fetched with audit_read or audit_search in this run: the entry itself (${entry.file}:${entry.line})`);
+        }
       } else if (conclusion === "no_issue") {
         if (typeof row.file !== "string" || typeof row.line !== "number") {
           rowError(index, "no_issue needs file and line: the code that handles or protects the entry, as you read it", "COVER_LOCATION_REQUIRED");
@@ -782,6 +827,12 @@ export function recordCoverage(
         if (note.length < MIN_NOT_APPLICABLE_NOTE) {
           rowError(index, `not_applicable needs a note of at least ${MIN_NOT_APPLICABLE_NOTE} characters saying why the area does not apply`, "COVER_NOTE_REQUIRED");
         }
+        // Saying that an area cannot apply still takes a look at the entry.
+        if (entry?.file !== undefined && entry.line !== undefined) {
+          const fetched = wasRead(receipts, entry.file, entry.line);
+          extra = { basis: fetched ? "read" : "self_reported" };
+          if (!fetched) selfReported.push(`rows[${index}] ${entryId}: not fetched with audit_read or audit_search in this run: the entry itself (${entry.file}:${entry.line})`);
+        }
       } else if (note.length < MIN_FOLLOW_UP_NOTE) {
         rowError(index, `follow_up needs a note of at least ${MIN_FOLLOW_UP_NOTE} characters naming the fact that is missing`, "COVER_NOTE_REQUIRED");
       }
@@ -794,23 +845,32 @@ export function recordCoverage(
         ...(extra.finding ? { finding: extra.finding } : {}),
       });
     });
-    // Keep the newest records of every entry and area.
+    // Keep the newest records of every entry and area; when the ledger is
+    // full, history goes first so that a first record is never refused.
     const all = [...ledger.records, ...fresh];
-    const count = new Map<string, number>();
     let dropped = ledger.dropped ?? 0;
-    const kept: LedgerRecord[] = [];
-    for (let index = all.length - 1; index >= 0; index -= 1) {
-      const record = all[index] as LedgerRecord;
-      const key = `${record.entry}\u0000${record.area}`;
-      const seen = count.get(key) ?? 0;
-      if (seen >= MAX_RECORDS_PER_CELL) {
-        dropped += 1;
-        continue;
+    let kept: LedgerRecord[] = [];
+    for (const perCell of [MAX_RECORDS_PER_CELL, 2, 1]) {
+      const count = new Map<string, number>();
+      let left = 0;
+      kept = [];
+      for (let index = all.length - 1; index >= 0; index -= 1) {
+        const record = all[index] as LedgerRecord;
+        const key = `${record.entry}\u0000${record.area}`;
+        const seen = count.get(key) ?? 0;
+        if (seen >= perCell) {
+          left += 1;
+          continue;
+        }
+        count.set(key, seen + 1);
+        kept.push(record);
       }
-      count.set(key, seen + 1);
-      kept.push(record);
+      kept.reverse();
+      if (kept.length <= MAX_LEDGER_RECORDS) {
+        dropped += left;
+        break;
+      }
     }
-    kept.reverse();
     if (kept.length > MAX_LEDGER_RECORDS) {
       throw new RunStoreError(`the coverage ledger holds ${MAX_LEDGER_RECORDS} records and takes no more`, "COVER_LEDGER_FULL");
     }
@@ -876,6 +936,9 @@ export function addSurfaceEntry(ref: string, input: AddEntryInput, options: Reso
       throw new RunStoreError(`a run takes at most ${MAX_ADDED_ENTRIES} added entries`, "SURFACE_ENTRY_LIMIT");
     }
     const numbers = ledger.added.map((entry) => Number(entry.id.slice(1)));
+    if (Math.max(0, ...numbers) >= 9999) {
+      throw new RunStoreError("the ids of added entries are used up for this run", "SURFACE_ENTRY_LIMIT");
+    }
     const reviewer = reviewerLabel(input.reviewer);
     const added: AddedEntry = {
       id: `A${Math.max(0, ...numbers) + 1}`,

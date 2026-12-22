@@ -2,7 +2,7 @@
 definitions:
   STR: (?:"[^"\n]*"|`[^`\n]*`)
   RECV: (?<![\w.)\]])(?<recv>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)
-  HANDLER: (?<handler>[A-Za-z_][\w.]*)
+  HANDLER: (?<handler>(?!func\b)[A-Za-z_][\w.]*)
   QUOTED_VERB: '"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"'
 
 rules:
@@ -50,7 +50,7 @@ rules:
       - { filePattern: 'go-chi/chi', framework: chi }
       - { filePattern: 'labstack/echo', framework: echo }
     languages: [go]
-    pattern: '{{RECV}}\.(?:Method|MethodFunc|Handle|Add)\(\s*"(?<verb>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*,\s*(?<path>{{STR}})\s*,\s*{{HANDLER}}?'
+    pattern: '{{RECV}}\.(?:Method|MethodFunc|Handle|Add)\(\s*(?:"|http\.Method)(?<verb>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Get|Post|Put|Delete|Patch|Head|Options)"?\s*,\s*(?<path>{{STR}})\s*,\s*{{HANDLER}}?'
 
   - id: go-group
     kind: prefix-receiver
@@ -90,4 +90,4 @@ rules:
     scope: entry
     languages: [go]
     flags: i
-    pattern: '(?<=,\s*)[\w.]*(?:auth|jwt|login|session|admin|guard|permission|require)[\w.]*\('
+    pattern: ',\s*(?<hint>[\w.]*(?:auth|jwt|login|session|admin|guard|permission|require)[\w.]*\()'
