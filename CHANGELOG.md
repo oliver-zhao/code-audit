@@ -7,6 +7,8 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-22
+
 A dismissal now needs evidence that exists. Until 0.9.1 a `false_positive`
 on a `high` or `critical` finding was accepted with a quote that is nowhere
 in the project, a reference to a file that does not exist, or a `control` on
@@ -1417,7 +1419,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.2
 [0.9.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.1
 [0.9.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.0
 [0.8.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.8.1

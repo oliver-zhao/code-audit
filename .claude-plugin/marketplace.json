@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Deterministic source audit with agent review for Claude Code.",
-    "version": "0.9.1"
+    "version": "0.9.2"
   },
   "plugins": [
     {

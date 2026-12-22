@@ -69,7 +69,7 @@ empty `engines` list.
 ```json
 {
   "schemaVersion": 1,
-  "tool": { "name": "code-audit", "version": "0.9.1" },
+  "tool": { "name": "code-audit", "version": "0.9.2" },
   "run": {
     "runId": "20261208T101500Z-1a2b3c4d",
     "finishedAt": "2026-12-08T10:15:07.412Z",
