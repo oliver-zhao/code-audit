@@ -1,0 +1,19 @@
+{
+  "project": "java-spring-library",
+  "entries": [
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 42, "route", "GET", "/api/books"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 47, "route", "GET", "/api/books/by-author"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 52, "route", "GET", "/api/books/{id}"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 57, "route", "GET", "/api/books/sorted"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 67, "route", "GET", "/api/books/{id}/cover"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 72, "route", "GET", "/api/books/{id}/cover-image"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 81, "route", "POST", "/api/books/{id}/cover"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 87, "route", "POST", "/api/books/{id}/thumbnail"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 92, "route", "POST", "/api/books/{id}/preview-image"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 97, "route", "GET", "/api/books/{id}/fetch-cover"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 102, "route", "GET", "/api/books/goto"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 107, "route", "GET", "/api/books/home"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 112, "route", "GET", "/api/books/{id}/preview"],
+    ["src/main/java/org/shelfwise/library/web/BookController.java", 117, "route", "POST", "/api/books/bulk"]
+  ]
+}

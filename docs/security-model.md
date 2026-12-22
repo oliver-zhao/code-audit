@@ -859,6 +859,16 @@ being audited. Later commands therefore take nothing on trust from them:
   baseline path is replaced, never written through. A scan refuses to write
   when `.audit`, an `--out` inside the root, or `latest/` is a link that
   leaves the root.
+- The entry inventory and its ledger (`surface.json`, `surface-ledger.json`,
+  `read-receipts.json`; see [surface.md](surface.md)) are display only: no
+  count, exit code, SARIF result or upload field is computed from them, so a
+  forged one can make the "Entry coverage" lines of a report wrong and
+  nothing else. A ledger or receipts file that is not valid, is a symbolic
+  link or belongs to another run is not used (every entry is then
+  unexamined). A ledger with valid, hand-written records cannot be told from
+  a real one: it is a working record, not proof. Entry paths and handler
+  names are repository text: masked, with control characters made visible,
+  and wrapped as untrusted content by the MCP tools.
 
 ## The tool's own files inside the project
 

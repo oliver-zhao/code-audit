@@ -108,10 +108,11 @@ afterAll(async () => {
 });
 
 describe("MCP server", () => {
-  it("exposes exactly the ten audit tools", async () => {
+  it("exposes exactly the twelve audit tools", async () => {
     const tools = await client.listTools();
     expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
       "audit_add_finding",
+      "audit_cover",
       "audit_findings",
       "audit_read",
       "audit_report",
@@ -119,6 +120,7 @@ describe("MCP server", () => {
       "audit_skill",
       "audit_start",
       "audit_status",
+      "audit_surface",
       "audit_verdict",
       "audit_verify_fix",
     ]);
@@ -611,6 +613,8 @@ describe("MCP trust boundary", () => {
     "audit_add_finding",
     "audit_report",
     "audit_verify_fix",
+    "audit_surface",
+    "audit_cover",
   ];
 
   async function finishedRun(root: string, args: Record<string, unknown> = {}): Promise<{ id: string; runDir: string }> {
@@ -896,7 +900,7 @@ describe("MCP stdio entrypoint", () => {
     const stdioClient = new Client({ name: "stdio-test", version: "1.0.0" });
     await stdioClient.connect(transport);
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(10);
+    expect(tools.tools).toHaveLength(12);
     await stdioClient.close();
   });
 });

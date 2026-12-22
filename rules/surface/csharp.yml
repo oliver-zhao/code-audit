@@ -1,0 +1,72 @@
+# Entry rules: ASP.NET Core attribute routes and minimal APIs.
+# Actions reached only by conventional routing (no Http* attribute) are not
+# listed one by one; the call that enables them is listed as a mount.
+definitions:
+  STR: '"[^"\n]*"'
+  ATTRS: (?:\[[^\]\n]*\]\s*)*
+  CLASS_NEXT: '{{ATTRS}}(?:(?:public|internal|protected|private|sealed|abstract|static|partial|unsafe)\s+)*class\b'
+  RECV: (?<![\w.)\]])(?<recv>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)
+
+rules:
+  - id: cs-class-route
+    kind: prefix-scope
+    languages: [csharp]
+    pattern: '\[\s*Route\s*\(\s*(?<path>{{STR}})[^\]\n]*\]'
+    after: "{{CLASS_NEXT}}"
+
+  - id: cs-http-attribute
+    kind: route
+    framework: aspnet
+    languages: [csharp]
+    pattern: '\[\s*Http(?<verb>Get|Post|Put|Delete|Patch|Head|Options)\b[ \t]*(?:\(\s*(?<path>{{STR}})?[^)\n]*\))?[ \t]*(?=[\],])'
+    fields:
+      handler:
+        - { from: after, pattern: '^[^\]\n]*\]\s*{{ATTRS}}[^;{}=(\n]*?\b(\w+)\s*\(' }
+
+  - id: cs-minimal-api
+    kind: route
+    framework: aspnet-minimal
+    languages: [csharp]
+    pattern: '{{RECV}}\.Map(?<verb>Get|Post|Put|Delete|Patch)\(\s*(?<path>{{STR}})\s*,\s*(?:(?<handler>[A-Za-z_][\w.]*)\s*\))?'
+
+  - id: cs-minimal-map
+    kind: route
+    framework: aspnet-minimal
+    languages: [csharp]
+    pattern: '{{RECV}}\.(?:Map|MapMethods|MapFallback)\(\s*(?<path>{{STR}})\s*,'
+    pathPattern: '^[/{]'
+    method: ANY
+    fields:
+      method:
+        - { from: call, pattern: '"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"', all: true, sameLine: true }
+
+  - id: cs-map-group
+    kind: prefix-receiver
+    languages: [csharp]
+    pattern: '(?<![\w.])(?<name>[A-Za-z_]\w*)\s*=\s*(?<parent>[A-Za-z_][\w.]*)\.MapGroup\(\s*(?<path>{{STR}})'
+
+  - id: cs-map-conventional
+    kind: mount
+    framework: aspnet
+    languages: [csharp]
+    pattern: '{{RECV}}\.(?<handler>MapControllers|MapDefaultControllerRoute|MapControllerRoute|MapAreaControllerRoute|MapRazorPages|MapBlazorHub|MapHealthChecks|MapHub<[\w.]+>|MapGrpcService<[\w.]+>)\(\s*(?<path>{{STR}})?'
+    method: USE
+    note: Enables routes that are declared elsewhere (controllers, pages, hubs); actions reached only by convention are not listed one by one.
+
+  - id: cs-hint-attribute
+    kind: hint
+    scope: entry
+    languages: [csharp]
+    pattern: '[\[,]\s*(?<hint>(?:Authorize|AllowAnonymous|ValidateAntiForgeryToken|IgnoreAntiforgeryToken|RequireHttps)\b[^\],\n]{0,60})'
+
+  - id: cs-hint-class-attribute
+    kind: hint
+    scope: block
+    languages: [csharp]
+    pattern: '\[\s*(?:Authorize|AllowAnonymous)\b[^\]\n]{0,60}\]'
+
+  - id: cs-hint-endpoint-call
+    kind: hint
+    scope: entry
+    languages: [csharp]
+    pattern: '\.(?:RequireAuthorization|AllowAnonymous)\([^()\n]{0,60}\)'

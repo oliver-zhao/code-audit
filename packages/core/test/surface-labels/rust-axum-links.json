@@ -1,0 +1,15 @@
+{
+  "project": "rust-axum-links",
+  "entries": [
+    ["src/main.rs", 42, "route", "GET", "/links"],
+    ["src/main.rs", 43, "route", "GET", "/links/sorted"],
+    ["src/main.rs", 44, "route", "GET", "/links/:code"],
+    ["src/main.rs", 45, "route", "POST", "/links"],
+    ["src/main.rs", 46, "route", "GET", "/go"],
+    ["src/main.rs", 47, "route", "GET", "/assets"],
+    ["src/main.rs", 48, "route", "GET", "/assets/file"],
+    ["src/main.rs", 49, "route", "GET", "/preview"],
+    ["src/main.rs", 50, "route", "GET", "/title"],
+    ["src/main.rs", 51, "route", "POST", "/admin/backup"]
+  ]
+}

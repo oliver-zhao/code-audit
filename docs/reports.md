@@ -22,6 +22,8 @@ A scan writes a run directory, `<project>/.audit/<run-id>/` by default or
 | `lines.json` | A salted hash of every line of each file a finding or hotspot is reported in (no source text), for `verify-fix` (see [Fix verification](#fix-verification)). |
 | `sbom.cdx.json` / `sbom.spdx.json` | Software bill of materials of the parsed dependencies, with `--sbom cyclonedx` / `--sbom spdx` (see [sbom-licenses.md](sbom-licenses.md)). |
 | `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`; `verify-fix` appends its results to `verdicts.json` (`fixes`). |
+| `surface.json` | The entry inventory: HTTP routes, router mounts and MCP tools the scan extracted, with file, line, method, path, framework, handler and access hints (see [surface.md](surface.md)). Feeds no count. |
+| `surface-ledger.json`, `read-receipts.json` | Written by `cover` / `audit_cover` and by `read` / `search`: the reviewer's conclusions per entry and check area, and which lines the tool handed out. Absent until something is recorded. |
 
 `<project>/.audit/index.json` lists the runs of a project. With
 `--latest-link`, `findings.json`, `report.md`, `results.sarif` and
@@ -120,6 +122,22 @@ summary, MCP `audit_status` / `audit_report` and `run.summary` in
   the cited files (see [docs/mcp.md](mcp.md#evidence-check)). The rationale
   says where the quote was found, or that it was not found or not checked. The reviewer column says when the
   dismissal was independently reviewed, and the rationale shows the control.
+- **Entry coverage** (after "Review coverage"), at most four lines, when
+  the run has an [entry inventory](surface.md) with something to say: how
+  many entry points (routes, mounts, MCP tools) there are and how many are
+  fully examined, partly examined and not examined at all; how many carry a
+  self-reported conclusion (the cited code was not fetched through the tool)
+  or an open follow-up; the first five entries nobody examined (those without
+  an access hint first) and the first five self-reported ones, then
+  "… N more"; languages with source files where no entry was recognised
+  ("not recognised is not none"); and, once the review has started, the
+  project-level checks without a conclusion. An entry or check area without
+  a recorded conclusion is unexamined, not free of problems. The section
+  changes no count and no exit code, and it is not in `findings.json`,
+  SARIF or the upload. A run without `surface.json` (made by an earlier
+  version), and a project without source in a language the inventory knows,
+  has no such section. When `surface.json` is there and cannot be used
+  (damaged or edited), the section says that entry coverage is not known.
 - **Review coverage** (under the run details), kept to a few lines so a
   reviewed report is no longer than an unreviewed one: the heading names the
   records still open after review (`needs_review`, `proof_gap`) and the

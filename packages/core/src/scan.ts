@@ -37,7 +37,9 @@ import {
   toolConfigHashes,
 } from "./lineSnapshot.js";
 import { secretHash } from "./external/gitleaks.js";
-import { readFileNoFollow } from "./safeFs.js";
+import { printable, readFileNoFollow } from "./safeFs.js";
+import { extractSurface, loadSurfaceRules, SURFACE_FILE, type SurfaceDocument } from "./surface.js";
+import { entryCoverageReport, surfaceCoverageOfDocument } from "./surfaceLedger.js";
 import { SOURCE_LIKE_LANGUAGES, type Language } from "./language.js";
 import { defaultRulesDir, TOOL_NAME, TOOL_VERSION } from "./meta.js";
 import { validateAuditRoot } from "./pathJail.js";
@@ -2665,11 +2667,28 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
       adjustments: adjustmentCounts,
     };
 
+    // The entry inventory: where the project takes requests. It is not a
+    // finding list and feeds no count; a failure leaves a document that says
+    // so instead of failing the scan.
+    let surfaceDocument: SurfaceDocument;
+    try {
+      const customRules = options.rulesDir !== undefined ? loadSurfaceRules(options.rulesDir) : undefined;
+      // A custom rules directory without entry rules keeps the bundled ones.
+      const surfaceRules = customRules && customRules.dir !== undefined ? customRules : loadSurfaceRules(defaultRulesDir());
+      surfaceDocument = extractSurface(inv.files, surfaceRules, { runId });
+    } catch (error) {
+      surfaceDocument = extractSurface([], { rules: [], files: [] }, { runId });
+      surfaceDocument.truncated = { reason: "the entry inventory could not be built", droppedEntries: 0, unreadFiles: 0 };
+      surfaceDocument.warnings.push(printable(error instanceof Error ? error.message : String(error), 300));
+    }
+    const entryCoverage = entryCoverageReport(surfaceCoverageOfDocument(surfaceDocument));
+
     const reportContext = buildReportContext(run, {
       findings,
       hotspots,
       coverage,
       rules: ruleSet.rules,
+      ...(entryCoverage ? { entryCoverage } : {}),
     });
 
     // Line hashes of the files with findings and salted secret value hashes,
@@ -2712,6 +2731,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // nothing of the run is written.
     const runFiles: Array<[string, string]> = [
       [LINE_SNAPSHOT_FILE, snapshotText],
+      [SURFACE_FILE, `${JSON.stringify(surfaceDocument, null, 2)}\n`],
       ["run.json", `${JSON.stringify(run, null, 2)}\n`],
       ["coverage.json", `${JSON.stringify(coverage, null, 2)}\n`],
       ["findings.json", renderFindingsJson(findingsJsonRun(run), findings, hotspots)],

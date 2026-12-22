@@ -72,6 +72,11 @@ export const RUN_OUTPUT_FILES: ReadonlySet<string> = new Set([
   "agent-findings.json",
   // Line hashes of the files with findings, for verify-fix.
   "lines.json",
+  // The entry inventory, the reviewer's conclusions about it and the record
+  // of what the tool handed out (see surface.ts and surfaceLedger.ts).
+  "surface.json",
+  "surface-ledger.json",
+  "read-receipts.json",
   // Written by `code-audit skill`.
   "skill.json",
   "skill.md",

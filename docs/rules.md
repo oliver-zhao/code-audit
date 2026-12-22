@@ -18,8 +18,9 @@ finding rules and hotspot rules.
 | `rules/agent/` | Agent configuration, instruction files and agent supply chain; skills, commands, subagents, their scripts and bundled binaries, and MCP server source (`agent-skills.yml`). |
 | `rules/deps/` | Dependency hygiene (installs over plain HTTP, `--trusted-host`, downloads in post-install scripts) in Markdown, JSON, YAML, shell scripts, requirements files, `pip.conf`, `uv.toml` and `.npmrc`. |
 | `rules/opengrep/` | Rules in Opengrep/Semgrep syntax, including the Python taint rules. They are **not** loaded by the built-in engine; they are passed to `opengrep` (or `semgrep`) when that tool is installed, and use that tool's schema. |
+| `rules/surface/` | Entry rules: where a project takes requests (routes, mounts, MCP tools). They are **not** finding rules and are not loaded by the built-in engine; `surface.json` is built from them. Their own schema is in [surface.md](surface.md#entry-rules). |
 
-Every `.yml` / `.yaml` file below the rules directory (except `opengrep/`) is
+Every `.yml` / `.yaml` file below the rules directory (except `opengrep/` and `surface/` at its top) is
 loaded. `--rules <dir>` or `CODE_AUDIT_RULES_DIR` replaces the whole built-in
 rule set with another directory in the same format.
 

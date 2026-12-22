@@ -466,6 +466,39 @@ function compileRule(definition: RuleDefinition, sourceFile: string): LoadedRule
   };
 }
 
+/**
+ * True for a YAML file of entry rules (`rules/surface`, see `surface.ts`):
+ * most of its rules have a `kind` only entry rules have (a finding rule has
+ * `finding`, `hotspot` or none). Anything else, a file that does not parse
+ * included, is treated as a finding rule file and fails the load when it
+ * is not a valid one.
+ */
+const ENTRY_RULE_KINDS: ReadonlySet<string> = new Set([
+  "route",
+  "mount",
+  "mcp-tool",
+  "mcp-resource",
+  "mcp-prompt",
+  "prefix-scope",
+  "prefix-receiver",
+  "hint",
+  "exclude-scope",
+]);
+
+export function isEntryRuleFile(file: string): boolean {
+  try {
+    const document = parseYaml(fs.readFileSync(file, "utf8")) as { rules?: unknown } | null;
+    const rules = document?.rules;
+    if (!Array.isArray(rules) || rules.length === 0) return false;
+    const entryRules = rules.filter(
+      (rule) => typeof rule === "object" && rule !== null && ENTRY_RULE_KINDS.has(String((rule as { kind?: unknown }).kind)),
+    ).length;
+    return entryRules * 2 > rules.length;
+  } catch {
+    return false;
+  }
+}
+
 function listYamlFiles(dir: string): string[] {
   const result: string[] = [];
   const walk = (current: string): void => {
@@ -477,6 +510,22 @@ function listYamlFiles(dir: string): string[] {
         // Opengrep/Semgrep-syntax rules live under rules/opengrep and use a
         // different schema; they are loaded by the external adapter instead.
         if (entry.name === "opengrep") continue;
+        // Entry rules (rules/surface) describe where a project takes
+        // requests, not findings; `surface.ts` loads them.
+        // Only files that really are entry rules are left out: a finding
+        // rule someone keeps in a directory of that name still loads, and a
+        // file that does not parse still fails the load.
+        if (entry.name === "surface" && current === dir) {
+          const walkEntryRules = (folder: string): void => {
+            for (const item of fs.readdirSync(folder, { withFileTypes: true })) {
+              const file = path.join(folder, item.name);
+              if (item.isDirectory()) walkEntryRules(file);
+              else if (item.isFile() && /\.ya?ml$/.test(item.name) && !isEntryRuleFile(file)) result.push(file);
+            }
+          };
+          walkEntryRules(abs);
+          continue;
+        }
         walk(abs);
       } else if (
         entry.isFile() &&

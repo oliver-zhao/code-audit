@@ -39,7 +39,35 @@ import {
 
 export type ReportLang = "zh" | "en";
 
+/**
+ * What the report says about the entry inventory of a run (see `surface.ts`
+ * and `surfaceLedger.ts`). Display only: it feeds no count and no exit code.
+ */
+export interface EntryCoverageReport {
+  entries: number;
+  complete: number;
+  partial: number;
+  unexamined: number;
+  selfReported: number;
+  followUp: number;
+  addedByReviewer: number;
+  /** Entries nobody recorded anything about, those without an access hint first. */
+  unexaminedSample: Array<{ id: string; text: string; file: string; line: number }>;
+  /** Entries with a self-reported conclusion. */
+  selfReportedSample: Array<{ id: string; text: string; file: string; line: number }>;
+  /** Languages with source files and no recognised entry. */
+  unrecognised: string[];
+  /** Why the inventory is incomplete, when a bound was reached. */
+  truncated?: string;
+  /** Areas of the project-level entry without a conclusion. */
+  projectOpen: string[];
+  /** The inventory file of the run is there and cannot be used. */
+  unusable?: boolean;
+}
+
 export interface ReportContext {
+  /** The entry inventory and its review, when the run has one worth a line. */
+  entryCoverage?: EntryCoverageReport;
   /** `--fail-on-license` of the run. */
   failOnLicense?: boolean;
   /** run.json `dependencies` (dependencies and licenses), when the scan built it. */
@@ -182,6 +210,25 @@ const EN = {
   // Review ledger; see `triageCoverage`.
   reviewIncomplete:
     "Review incomplete: {findings} of {findingsTotal} finding(s) and {hotspots} of {hotspotsTotal} hotspot(s) have no verdict (see “Review coverage”). Do not describe this run as free of issues.",
+  entryHeading: "Entry coverage",
+  entryCounts:
+    "Entry points (routes, mounts, MCP tools): {entries} · fully examined {complete} · partly {partial} · not examined {unexamined}",
+  entrySelfReported: "self-reported (the code was not fetched through the tool): {n}",
+  entryFollowUp: "with an open follow-up: {n}",
+  entryAdded: "added by a reviewer: {n}",
+  entryUnexamined: "Not examined at all",
+  entrySelfReportedList: "Self-reported",
+  entryNone:
+    "No entry point was recognised in {languages}. Not recognised is not none: the frameworks in use may not be supported.",
+  entryUnusable:
+    "The entry inventory of this run (surface.json) cannot be read, so which entry points were examined is not known. Nothing here says they were.",
+  entryNoneListed: "No entry point is listed.",
+  entryUnrecognised: "not recognised (source files, no entry) in: {languages}",
+  entryTruncated: "the inventory is incomplete: {reason}",
+  entryProjectOpen: "project-level checks without a conclusion: {areas}",
+  entryRule:
+    "An entry or check area without a recorded conclusion is unexamined, not free of problems. This section changes no count and no exit code.",
+  entryMore: "… {n} more (`code-audit surface <run> --state {state}`)",
   triageHeading: "Review coverage",
   triageLine: "{kind}: {total} · with a verdict {reviewed} · not reviewed {unreviewed}",
   triageByRule: "not reviewed, by rule",
@@ -511,6 +558,21 @@ const ZH: Labels = {
   fixMore: "……另有 {n} 条；每次检查都记录在 verdicts.json（fixes）中。",
   reviewIncomplete:
     "复核未完成：{findingsTotal} 条发现中有 {findings} 条、{hotspotsTotal} 个热点中有 {hotspots} 个尚无裁定（见“复核覆盖”）。不要把本次结果描述为没有问题。",
+  entryHeading: "入口覆盖",
+  entryCounts: "入口（路由、挂载、MCP 工具）：{entries} · 全部查完 {complete} · 部分查 {partial} · 完全未查 {unexamined}",
+  entrySelfReported: "自述（相关代码未通过本工具读取）：{n}",
+  entryFollowUp: "有待跟进项：{n}",
+  entryAdded: "由复核者添加：{n}",
+  entryUnexamined: "完全未查",
+  entrySelfReportedList: "自述",
+  entryNone: "在 {languages} 中未识别出任何入口。未识别不等于没有：项目使用的框架可能不受支持。",
+  entryUnusable: "本次运行的入口清单（surface.json）无法读取，因此不知道哪些入口被查过。这里不表示它们已被检查。",
+  entryNoneListed: "没有列出任何入口。",
+  entryUnrecognised: "未识别（有源文件但没有入口）：{languages}",
+  entryTruncated: "入口清单不完整：{reason}",
+  entryProjectOpen: "项目级检查尚无结论：{areas}",
+  entryRule: "没有登记结论的入口或检查项是未查，不是没有问题。本节不影响任何计数和退出码。",
+  entryMore: "… 另有 {n} 个（`code-audit surface <run> --state {state}`）",
   triageHeading: "复核覆盖",
   triageLine: "{kind}：共 {total} · 已有裁定 {reviewed} · 未复核 {unreviewed}",
   triageByRule: "未复核（按规则）",
@@ -2205,6 +2267,7 @@ export interface ReportInputs {
   reviewStats?: ReportContext["reviewStats"];
   reviewers?: string[];
   agentReviewed?: boolean;
+  entryCoverage?: EntryCoverageReport;
 }
 
 /**
@@ -2275,6 +2338,7 @@ export function buildReportContext(
     ...(inputs.reviewStats ? { reviewStats: inputs.reviewStats } : {}),
     ...(inputs.reviewers ? { reviewers: inputs.reviewers } : {}),
     ...(inputs.agentReviewed !== undefined ? { agentReviewed: inputs.agentReviewed } : {}),
+    ...(inputs.entryCoverage ? { entryCoverage: inputs.entryCoverage } : {}),
   };
 }
 
@@ -3775,6 +3839,51 @@ export function renderMarkdown(input: ReportContext): string {
     }
     // Open proof gaps and disputed verdicts share one line.
     if (openParts.length > 0) lines.push(`- ${openParts.join(" · ")}`);
+    lines.push("");
+  }
+
+  // Entry coverage: which entry points have recorded conclusions. A few
+  // lines whatever the size of the project; the full list is `surface`.
+  const entryCoverage = context.entryCoverage;
+  if (entryCoverage) {
+    lines.push(`### ${l.entryHeading}`);
+    const entryText = (item: EntryCoverageReport["unexaminedSample"][number]): string =>
+      `**${escapeMarkdown(item.id, 12)}** ${escapeMarkdown(item.text, 100)} — ${escapeMarkdown(item.file, 120)}:${item.line}`;
+    if (entryCoverage.unusable) {
+      lines.push(`- ${l.entryUnusable}`);
+    } else if (entryCoverage.entries === 0 && entryCoverage.unrecognised.length === 0) {
+      lines.push(`- ${l.entryNoneListed}`);
+    } else if (entryCoverage.entries === 0) {
+      lines.push(`- ${fmt(l.entryNone, { languages: entryCoverage.unrecognised.map((name) => escapeMarkdown(name, 40)).join(", ") })}`);
+    } else {
+      const counts = [fmt(l.entryCounts, {
+          entries: entryCoverage.entries,
+          complete: entryCoverage.complete,
+          partial: entryCoverage.partial,
+          unexamined: entryCoverage.unexamined,
+        })];
+      if (entryCoverage.selfReported > 0) counts.push(fmt(l.entrySelfReported, { n: entryCoverage.selfReported }));
+      if (entryCoverage.followUp > 0) counts.push(fmt(l.entryFollowUp, { n: entryCoverage.followUp }));
+      if (entryCoverage.addedByReviewer > 0) counts.push(fmt(l.entryAdded, { n: entryCoverage.addedByReviewer }));
+      lines.push(`- ${counts.join(" · ")}`);
+      const lists: string[] = [];
+      for (const [label, sample, total, state] of [
+        [l.entryUnexamined, entryCoverage.unexaminedSample, entryCoverage.unexamined, "unexamined"],
+        [l.entrySelfReportedList, entryCoverage.selfReportedSample, entryCoverage.selfReported, "self_reported"],
+      ] as const) {
+        if (sample.length === 0) continue;
+        const more = total - sample.length;
+        lists.push(`**${label} (${total})**: ${sample.map(entryText).join("; ")}${more > 0 ? `; ${fmt(l.entryMore, { n: more, state })}` : ""}`);
+      }
+      for (const list of lists) lines.push(`- ${list}`);
+    }
+    const limits: string[] = [];
+    if (entryCoverage.entries > 0 && entryCoverage.unrecognised.length > 0) {
+      limits.push(fmt(l.entryUnrecognised, { languages: entryCoverage.unrecognised.map((name) => escapeMarkdown(name, 40)).join(", ") }));
+    }
+    if (entryCoverage.truncated) limits.push(fmt(l.entryTruncated, { reason: escapeMarkdown(entryCoverage.truncated, 200) }));
+    if (entryCoverage.projectOpen.length > 0) limits.push(fmt(l.entryProjectOpen, { areas: entryCoverage.projectOpen.join(", ") }));
+    if (!entryCoverage.unusable) lines.push(`- ${[...limits, l.entryRule].join(" · ")}`);
     lines.push("");
   }
 

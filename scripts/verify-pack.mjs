@@ -59,6 +59,7 @@ for (const name of ["core", "mcp", "cli"]) {
   check(manifest.private !== true, `${name}: not private`);
   if (name === "core") {
     check(files.some((file) => file.startsWith("package/assets/rules/sast/")), "core: ships rules");
+    check(files.some((file) => file.startsWith("package/assets/rules/surface/")), "core: ships the entry rules");
     check(files.includes("package/assets/skills/code-audit/SKILL.md"), "core: ships the skill");
   }
   check(!fs.existsSync(path.join(repoRoot, "packages", name, "assets")), `${name}: packing left no assets/ copy behind`);
@@ -115,6 +116,11 @@ fs.writeFileSync(
 const scan = cli(["scan", ".", "--offline", "--no-external"]);
 process.stdout.write(scan.out.split("\n").slice(0, 8).map((line) => `  | ${line}`).join("\n") + "\n");
 check(scan.code === 1 && /Findings: 1 /.test(scan.out), "code-audit scan finds the seeded command injection (exit 1)");
+// The entry inventory is built from the installed entry rules: Python source
+// was read (no route in it, which the document records as files without entries).
+const firstRun = fs.readdirSync(path.join(project, ".audit")).find((name) => fs.existsSync(path.join(project, ".audit", name, "surface.json")));
+const surface = firstRun ? JSON.parse(fs.readFileSync(path.join(project, ".audit", firstRun, "surface.json"), "utf8")) : {};
+check(surface.languages?.python?.files === 1 && Array.isArray(surface.entries), "code-audit scan writes surface.json with the installed entry rules");
 
 const install = cli(["install", "--host", "claude-code", "--absolute"]);
 check(install.code === 0 && fs.existsSync(path.join(project, ".claude/skills/code-audit/SKILL.md")), "code-audit install writes the skill from the installed package");
@@ -176,6 +182,8 @@ const EXPECTED_TOOLS = [
   "audit_report",
   "audit_skill",
   "audit_verify_fix",
+  "audit_surface",
+  "audit_cover",
 ];
 check(
   JSON.stringify(tools.map((tool) => tool.name).sort()) === JSON.stringify([...EXPECTED_TOOLS].sort()),
