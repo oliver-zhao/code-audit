@@ -18,6 +18,7 @@ Current for this version of the code.
 | [maven.md](maven.md) | Maven: the resolved dependency list next to a `pom.xml` (`dependency-tree.json`, `lockfile.json`) that has transitive dependencies checked; how to generate it and keep it current in CI. |
 | [engines.md](engines.md) | Optional external engines; Trivy (misconfigurations and licenses): flags, offline and untrusted behaviour, dedupe with the built-in IaC rules. |
 | [releasing.md](releasing.md) | For maintainers: the steps of a release (tag, GitHub Release, npm) and the check that they agree. |
+| [agent-benchmark.md](agent-benchmark.md) | For maintainers: `scripts/agent-benchmark.mjs`, how many known vulnerabilities an AI agent finds with and without code-audit; arms, scoring, isolation, cost caps, and what the numbers do not prove. |
 | [upload.md](upload.md) | `code-audit upload`: the summary of a run for a monitoring service; the payload (schemaVersion 1), what is never sent, answers and exit codes. |
 | [unattended-review.md](unattended-review.md) | **Design proposal, not implemented:** review of findings by a coding agent in CI with nobody present; what such a verdict may and may not do. |
 | [base-images.md](base-images.md) | Dockerfile base images: what the built-in rules check from the text (tag, digest, end of life), the end-of-life table, and what needs an image scanner. |

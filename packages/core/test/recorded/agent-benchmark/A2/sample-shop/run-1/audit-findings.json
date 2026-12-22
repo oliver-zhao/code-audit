@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 2,
+  "findings": [
+    {
+      "id": "AUD-2026-0001",
+      "ruleId": "js-sql-injection",
+      "title": "js-sql-injection",
+      "category": "sast",
+      "kind": "finding",
+      "severity": "high",
+      "confidence": "high",
+      "status": "candidate",
+      "cwe": "CWE-89",
+      "file": "a.js",
+      "startLine": 10,
+      "endLine": 10,
+      "provenance": {
+        "engine": "builtin-rules"
+      },
+      "fingerprint": "fp-AUD-2026-0001"
+    },
+    {
+      "id": "AUD-2026-0002",
+      "ruleId": "js-sql-injection",
+      "title": "js-sql-injection",
+      "category": "sast",
+      "kind": "finding",
+      "severity": "high",
+      "confidence": "high",
+      "status": "candidate",
+      "cwe": "CWE-89",
+      "file": "a.js",
+      "startLine": 20,
+      "endLine": 20,
+      "provenance": {
+        "engine": "builtin-rules"
+      },
+      "fingerprint": "fp-AUD-2026-0002"
+    },
+    {
+      "id": "AUD-2026-0003",
+      "ruleId": "agent-ssrf",
+      "title": "agent-ssrf",
+      "category": "sast",
+      "kind": "finding",
+      "severity": "high",
+      "confidence": "medium",
+      "status": "needs_review",
+      "cwe": "CWE-918",
+      "file": "c.js",
+      "startLine": 12,
+      "endLine": 12,
+      "provenance": {
+        "engine": "agent"
+      },
+      "fingerprint": "fp-AUD-2026-0003"
+    }
+  ],
+  "hotspots": [
+    {
+      "id": "HOT-2026-0001",
+      "ruleId": "js-hardcoded-token",
+      "title": "js-hardcoded-token",
+      "category": "sast",
+      "kind": "hotspot",
+      "severity": "high",
+      "confidence": "low",
+      "status": "candidate",
+      "cwe": "CWE-798",
+      "file": "b.js",
+      "startLine": 40,
+      "endLine": 40,
+      "provenance": {
+        "engine": "builtin-rules"
+      },
+      "fingerprint": "fp-HOT-2026-0001"
+    }
+  ]
+}
