@@ -38,10 +38,14 @@ argument, which can be a middleware), and **access hints**.
 
 In JavaScript and TypeScript `x.get('/path', ...)` is a route only when `x`
 is a router: its name says so (`app`, `router`, `routes`, `server`,
-`fastify`, `...Router`, `...App`), or the file shows it being made by a
-framework factory (`express()`, `Router()`, `new Router()`, `Fastify()`) or
-being a parameter of the enclosing function. Calls on an HTTP client, a
-cache or a map in the same file are not listed.
+`fastify`, `...Router`, `...App`), or the file shows it being assigned from
+a framework factory (`express()`, `Router()`, `new Router()`, `Fastify()`,
+`require('express')()`) or being a parameter of some function in the file.
+Calls on an HTTP client, a cache or a map in the same file are not listed.
+The price: a router that reaches the file another way (`const { api } =
+require('./api')`, `const api = createApi()`, hono `api.basePath('/v2')`)
+under a name that does not say so is missed, and a client that is a function
+parameter or is called `server` is listed.
 
 An access hint is text near the entry that looks like an access check: a
 decorator or attribute (`@login_required`, `[Authorize]`, `@PreAuthorize`), a
@@ -86,7 +90,13 @@ look at first.
   `PathPrefix(...).Subrouter()`; an actix `web::resource(...)` whose
   `.route(...)` is on a following line (listed with method `ANY`); Flask
   `add_url_rule` with a class-based view (listed as `GET`); FastAPI
-  dependencies given on the `APIRouter`.
+  dependencies given on the `APIRouter`. Access hints that are not found:
+  `Depends(...)` on its own line of a multi-line signature, Django
+  `path("x/", login_required(view))`, `.RequireAuthorization()` after a
+  multi-line lambda or on `MapGroup`, gin and echo
+  `Group("/admin", gin.BasicAuth(...))`.
+- A file whose name has control or invisible characters, or starts like a
+  drive (`C:`), is not listed; `truncated` counts it.
 - **A language with one recognised entry is not reported as "not
   recognised"**, even when most of its entry points use a framework the
   rules do not know. The inventory is a floor, not a census.
@@ -167,7 +177,10 @@ was returned. A `no_issue` whose cited line or whose entry line is not among
 them, and a `reported` or `not_applicable` for an entry whose own line is
 not among them, is stored and shown as **self-reported**: an entry cannot be
 made to look examined without the tool having handed out at least its
-declaration. It is not refused: a reviewer may have read the file with the
+declaration. (The entry `project` has no line of its own; its
+`not_applicable` rows carry no such mark.) Self-reported entries are still
+counted under "fully examined" when every area has a conclusion; the number
+of self-reported entries is printed next to it. It is not refused: a reviewer may have read the file with the
 host's own tools. A receipt shows
 that the code was fetched. It does not show that it was understood, and it
 is kept per run, not per reviewer.
@@ -200,9 +213,12 @@ The rules are YAML files in `rules/surface/`, loaded by
 `packages/core/src/surface.ts`. They are not finding rules: the finding-rule
 loader leaves out the entry rule files of the directory `surface` at the top
 of a rules directory, so the rule hash recorded in `run.json` does not
-change. A file there is an entry rule file when none of its rules has a
-`severity`; a finding rule kept in a directory of that name is loaded as
-before, and a file that does not parse fails the scan as before. A
+change. A file there (sub-directories included) is an entry rule file when
+most of its rules have a `kind` only entry rules have; a finding rule kept
+in a directory of that name is loaded as before, and a file that does not
+parse fails the scan as before. An entry rule file that is not valid does
+not fail the scan: the inventory is then empty and says it could not be
+built. A
 `--rules <dir>` with entry rules in its own `surface/` uses those; without
 them the bundled entry rules are used.
 
@@ -213,14 +229,14 @@ pattern can span lines. A match must start in code.
 | Field | Meaning |
 |---|---|
 | `id` | Lowercase letters, digits, dashes; unique. |
-| `kind` | `route`, `mount`, `mcp-tool`, `mcp-resource`, `mcp-prompt`; or `prefix-scope` (the brace block after the match gets the path as prefix), `prefix-receiver` (entries registered on the variable `name` get it), `hint` (an access hint). |
+| `kind` | `route`, `mount`, `mcp-tool`, `mcp-resource`, `mcp-prompt`; or `prefix-scope` (the brace block after the match gets the path as prefix), `prefix-receiver` (entries registered on the variable `name` get it), `hint` (an access hint), `exclude-scope` (the brace block after the match holds no entries). |
 | `framework`, `frameworks` | The framework name; `frameworks` is a list of `{ filePattern, framework }`, the first that matches the file wins. |
 | `languages` | `javascript`, `typescript`, `python`, `java`, `go`, `csharp`, `rust`. |
 | `pattern`, `flags` | The regular expression (flags `g` and `m` are always set; `i`, `s` may be added). Named groups: `path`, `method` or `verb`, `handler`, `recv`, `name`, `parent`. |
 | `filePattern`, `fileAbsentPattern` | The file must (not) match. |
 | `after`, `notAfter` | Must (not) match right after the match. |
 | `method`, `methodMap` | The method when none is found; a map of names to methods. |
-| `recvNames`, `recvDeclared` | The receiver (`recv` group) must be a router: its last name matches `recvNames`, or `recvDeclared` (a pattern in which `%RECV%` stands for the receiver) matches in the file. |
+| `recvNames`, `recvDeclared` | The receiver (`recv` group) must be a router: its last name matches `recvNames`, or one of the `recvDeclared` patterns names it somewhere in the file (group `name`: one variable; group `names`: a parameter list, every identifier of which counts). |
 | `pathConst`, `pathPattern`, `methodInPath`, `pathFromHandler`, `requires`, `reject` | A fixed path; a pattern the path must match; split `GET /x`; use the handler name as path; fields that must be present; groups that must not match. |
 | `fields` | For `path`, `method`, `handler`: a list of `{ from, pattern, all, sameLine }`. `from` is a named group or a window: `after` (text after the match), `call` (up to the bracket that closes the enclosing call), `rest` (after that bracket). Group 1 is the value; `all` collects every match. |
 | `chain` | `{ verbs, startDepth, only }`: method calls chained after the match are entries of their own. |

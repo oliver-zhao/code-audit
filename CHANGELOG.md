@@ -49,8 +49,8 @@ SARIF and the upload format (`schemaVersion` 1) do not change.
 
 - The MCP server has twelve tools (was ten).
 - Files in a directory named `surface` at the top of a `--rules` directory
-  whose rules have no `severity` are read as entry rules. Finding rules kept
-  in such a directory load as before.
+  whose rules have an entry kind (`route`, `mount`, `hint`, ...) are read as
+  entry rules. Finding rules kept in such a directory load as before.
 - Files named `surface.json`, `surface-ledger.json` and `read-receipts.json`
   in a run directory inside the audited tree (`--out` below the root) are
   skipped as the tool's own output, like `findings.json` already was.

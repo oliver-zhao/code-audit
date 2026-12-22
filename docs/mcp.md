@@ -986,11 +986,13 @@ agent.
   conclusion, so `complete` next to a `self_reported` of the same size means
   the ledger was filled in without reading.
 - With `entry`, each area has its note, location and reviewer label. Notes
-  and labels are text somebody wrote: wrapped as untrusted, notes cut at 160
+  and labels are text somebody wrote: wrapped as untrusted, notes cut at 120
   characters.
 - The first page also carries `project` (the entry for what belongs to no
   single entry), `areas`, `warnings` (for example a ledger that is not valid
-  and is therefore not used) and `limits`: what the inventory could not see.
+  and is therefore not used), `scan_warnings` (what the scan could not
+  match; the lines name files of the repository, so they are wrapped as
+  untrusted) and `limits`: what the inventory could not see.
   "No entry was recognised" and "not recognised in <language>" mean the
   framework is not supported or declares its routes in a way the rules do
   not read. They never mean the project has no entry points.
