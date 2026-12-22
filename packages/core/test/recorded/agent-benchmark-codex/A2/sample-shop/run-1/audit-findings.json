@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 2,
+  "findings": [
+    {
+      "id": "AUD-2026-0001",
+      "ruleId": "r",
+      "title": "t",
+      "category": "sast",
+      "kind": "finding",
+      "severity": "high",
+      "confidence": "high",
+      "status": "candidate",
+      "cwe": "CWE-89",
+      "file": "a.js",
+      "startLine": 10,
+      "endLine": 10,
+      "provenance": {
+        "engine": "builtin-rules"
+      },
+      "fingerprint": "fp-AUD-2026-0001"
+    },
+    {
+      "id": "AUD-2026-0002",
+      "ruleId": "r",
+      "title": "t",
+      "category": "sast",
+      "kind": "finding",
+      "severity": "high",
+      "confidence": "high",
+      "status": "candidate",
+      "cwe": "CWE-89",
+      "file": "a.js",
+      "startLine": 20,
+      "endLine": 20,
+      "provenance": {
+        "engine": "builtin-rules"
+      },
+      "fingerprint": "fp-AUD-2026-0002"
+    }
+  ],
+  "hotspots": []
+}

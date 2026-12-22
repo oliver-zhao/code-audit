@@ -15,14 +15,17 @@
 //         A3  A2 plus the method guide (audit_guide; not built yet)
 //         A4  A3 plus the entry inventory (audit_surface, audit_cover; not built yet)
 //
-//   options: --project <name>      one project of benchmarks/ (repeatable); default: all
+//   options: --host claude|codex   agent host: the Claude Code CLI (default) or the Codex CLI
+//            --project <name>      one project of benchmarks/ (repeatable); default: all
 //            --repeats <n>         runs per agent arm and project (default 3; fewer is no basis for a conclusion)
-//            --model <id>          model of the agent (default claude-sonnet-5-5)
-//            --max-budget-usd <n>  hard cost cap of ONE run (default 1.5)
+//            --model <id>          model of the agent (default claude-sonnet-5-5; gpt-6-luna on codex)
+//            --max-budget-usd <n>  hard cost cap of ONE run (default 1.5; claude only, codex has none)
 //            --total-budget-usd <n> stop starting runs when the next cap could exceed this (default: runs x cap)
 //            --timeout-min <n>     wall-clock limit of one run (default 20)
+//            --max-tool-calls <n>  stop a run after this many tool calls (default 200)
 //            --auth env|login      env (default): credential from ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN,
 //                                  the user's configuration directory is never read; login: the user's own login
+//                                  (a subscription; codex always uses its login)
 //            --out <dir>           output directory (default .audit/agent-benchmark/<time>, git-ignored)
 //            --tolerance <lines>   line tolerance of the matcher (default 5)
 //            --json                print the summary as JSON
@@ -48,6 +51,14 @@ import {
   summarizeArm,
 } from "./agent-benchmark-score.mjs";
 import * as claude from "./agent-benchmark-claude.mjs";
+import * as codex from "./agent-benchmark-codex.mjs";
+
+/** Agent hosts: the name stored in meta.json, the adapter, the default model. */
+const HOSTS = {
+  claude: { adapter: claude, name: "claude-code", model: "claude-sonnet-5-5" },
+  codex: { adapter: codex, name: "codex", model: "gpt-6-luna" },
+};
+const adapterOf = (name) => Object.values(HOSTS).find((host) => host.name === name)?.adapter ?? claude;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BENCH = path.join(ROOT, "benchmarks");
@@ -117,8 +128,10 @@ function parseArgs(argv) {
     arms: undefined,
     projects: [],
     repeats: 3,
-    model: "claude-sonnet-5-5",
+    host: "claude",
+    model: undefined,
     maxBudgetUsd: 1.5,
+    maxToolCalls: 200,
     totalBudgetUsd: undefined,
     timeoutMin: 20,
     auth: "env",
@@ -139,6 +152,8 @@ function parseArgs(argv) {
     else if (arg === "--project") options.projects.push(value(++i, arg));
     else if (arg === "--repeats") options.repeats = Number(value(++i, arg));
     else if (arg === "--model") options.model = value(++i, arg);
+    else if (arg === "--host") options.host = value(++i, arg);
+    else if (arg === "--max-tool-calls") options.maxToolCalls = Number(value(++i, arg));
     else if (arg === "--max-budget-usd") options.maxBudgetUsd = Number(value(++i, arg));
     else if (arg === "--total-budget-usd") options.totalBudgetUsd = Number(value(++i, arg));
     else if (arg === "--timeout-min") options.timeoutMin = Number(value(++i, arg));
@@ -150,7 +165,7 @@ function parseArgs(argv) {
     else if (arg === "--yes-spend") options.yesSpend = true;
     else if (arg === "--json") options.json = true;
     else if (arg === "--help" || arg === "-h") {
-      const header = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 33);
+      const header = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 36);
       console.log(header.map((line) => line.replace(/^\/\/ ?/, "")).join("\n"));
       process.exit(0);
     } else fail(`unknown argument ${arg}`);
@@ -174,6 +189,10 @@ function parseArgs(argv) {
   if (options.totalBudgetUsd !== undefined && (!Number.isFinite(options.totalBudgetUsd) || options.totalBudgetUsd <= 0)) fail("--total-budget-usd needs an amount above 0");
   if (!Number.isFinite(options.timeoutMin) || options.timeoutMin <= 0 || options.timeoutMin > 180) fail("--timeout-min needs minutes above 0 and at most 180");
   if (options.auth !== "env" && options.auth !== "login") fail("--auth is env or login");
+  if (!HOSTS[options.host]) fail(`--host is one of ${Object.keys(HOSTS).join(", ")}`);
+  if (options.host === "codex") options.auth = "login";
+  options.model ??= HOSTS[options.host].model;
+  if (!Number.isInteger(options.maxToolCalls) || options.maxToolCalls < 1 || options.maxToolCalls > 2000) fail("--max-tool-calls needs a whole number from 1 to 2000");
   if (!/^[A-Za-z0-9][A-Za-z0-9._:\/\[\]-]{0,99}$/.test(options.model)) fail("--model needs a model id or alias");
   if (/openrouter|muse/i.test(options.model)) fail("this benchmark does not run openrouter muse models");
   return options;
@@ -282,7 +301,9 @@ async function runAgent(run, options, outDir) {
   const runDir = path.join(outDir, run.arm, run.project, `run-${run.repeat}`);
   fs.mkdirSync(runDir, { recursive: true });
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "code-audit-agent-bench-"));
-  const meta = { schemaVersion: 1, adapter: "claude-code", arm: run.arm, project: run.project, repeat: run.repeat, model: options.model, maxBudgetUsd: options.maxBudgetUsd, startedAt: new Date().toISOString() };
+  const host = HOSTS[options.host];
+  const adapter = host.adapter;
+  const meta = { schemaVersion: 1, adapter: host.name, arm: run.arm, project: run.project, repeat: run.repeat, model: options.model, maxBudgetUsd: options.maxBudgetUsd, startedAt: new Date().toISOString() };
   try {
     // Only code/ is copied: expected.json never comes near the agent.
     const workdir = path.join(temp, "work");
@@ -293,10 +314,13 @@ async function runAgent(run, options, outDir) {
     fs.mkdirSync(configDir);
     fs.mkdirSync(homeDir);
     const mcpConfig = path.join(temp, "mcp.json");
-    fs.writeFileSync(mcpConfig, JSON.stringify(claude.mcpConfigOf({ mcp: arm.mcp, serverBin: MCP_BIN, noNetworkPreload: NO_NETWORK, workdir: real, nodePath: process.execPath })));
+    const mcpServer = adapter.mcpConfigOf({ mcp: arm.mcp, serverBin: MCP_BIN, noNetworkPreload: NO_NETWORK, workdir: real, nodePath: process.execPath });
+    // Claude Code takes the servers as a file, Codex on the command line.
+    if (options.host === "claude") fs.writeFileSync(mcpConfig, JSON.stringify(mcpServer));
     const skill = arm.skill ? skillText(arm.skill) : undefined;
     if (skill) meta.skill = skill.source;
-    const invocation = claude.buildInvocation({
+    const invocation = adapter.buildInvocation({
+      mcpServer,
       workdir: real,
       prompt: arm.mcp ? TASK + "\n" + TASK_MCP : TASK,
       systemAppend: skill ? skillBody(skill.text) : undefined,
@@ -310,8 +334,10 @@ async function runAgent(run, options, outDir) {
       auth: options.auth,
       env: process.env,
     });
-    meta.invocation = claude.describeInvocation(invocation);
-    const done = await claude.execute(invocation, {
+    meta.invocation = adapter.describeInvocation(invocation);
+    const done = await adapter.execute(invocation, {
+      maxToolCalls: options.maxToolCalls,
+      toolCallMarker: adapter.TOOL_CALL_MARKER,
       streamFile: path.join(runDir, "stream.jsonl"),
       stderrFile: path.join(runDir, "stderr.txt"),
       timeoutMs: options.timeoutMin * 60_000,
@@ -361,14 +387,15 @@ function scoreRecorded(dir, armName, project, repeat, options) {
   if (!fs.existsSync(streamFile)) return { ...base, status: "failed", reason: meta.error ?? "no stream.jsonl" };
   const expected = expectedOf(dir, project);
   if (!expected) return { ...base, status: "failed", reason: `no expected.json for ${project}` };
-  const parsed = claude.parseStream(fs.readFileSync(streamFile, "utf8"), { roots: meta.workdir ? [meta.workdir] : [] });
+  const adapter = adapterOf(meta.adapter);
+  const parsed = adapter.parseStream(fs.readFileSync(streamFile, "utf8"), { roots: meta.workdir ? [meta.workdir] : [] });
   if (!parsed.init) return { ...base, status: "failed", reason: meta.error ?? (meta.timedOut ? "timed out before the session started" : "the session never started (see stderr.txt)") };
   const mcp = ARMS[armName]?.mcp === true;
-  const extra = claude.unexpectedTools(parsed.init, { mcp });
-  if (extra.length > 0) return { ...base, status: "invalid", reason: `the session had tools the arm does not allow: ${extra.join(", ")}` };
-  if (mcp && !parsed.init.mcpServers.some((server) => server.name === claude.MCP_SERVER_NAME && server.status === "connected")) {
-    return { ...base, status: "invalid", reason: "the code-audit MCP server was not connected" };
-  }
+  // The repository (and the checkout a worktree belongs to) hold the answers.
+  const forbiddenPaths = [...new Set([ROOT, ROOT.split(`${path.sep}.claude${path.sep}worktrees${path.sep}`)[0]])];
+  const problems = adapter.isolationProblems(parsed, { mcp, forbiddenPaths });
+  if (problems.length > 0) return { ...base, status: "invalid", reason: problems.join("; ") };
+  const usageLimit = adapter.hitUsageLimit(parsed);
   const auditFile = path.join(runDir, "audit-findings.json");
   const answer = extractAnswer(parsed.answerText);
   const collected = collectReports({
@@ -380,6 +407,9 @@ function scoreRecorded(dir, armName, project, repeat, options) {
   const score = scoreAgentRun(expected, collected.reports, { tolerance: options.tolerance });
   const misses = classifyMisses(score, { ...parsed.trace, dismissed: collected.dismissed }, { tolerance: options.tolerance });
   const notes = [];
+  if (usageLimit) notes.push("stopped by the account's usage limit");
+  if (meta.toolCallLimit) notes.push("stopped at the tool-call cap");
+  if (parsed.unparsed > 0) notes.push(`${parsed.unparsed} shell command(s) the trace could not read`);
   if (!parsed.result) notes.push(meta.timedOut ? "cut off by the time limit" : "no result event: the run was cut off");
   else if (parsed.result.isError || parsed.result.subtype !== "success") notes.push(`ended with ${parsed.result.subtype ?? "an error"} (a cost cap ends a run this way)`);
   if (!answer.ok) notes.push("no final json block");
@@ -388,7 +418,10 @@ function scoreRecorded(dir, armName, project, repeat, options) {
   return {
     ...base,
     status: "ok",
-    model: parsed.init.model,
+    model: parsed.init.model ?? meta.model,
+    host: meta.adapter ?? "claude-code",
+    usageLimit,
+    durationMs: meta.startedAt && meta.finishedAt ? Date.parse(meta.finishedAt) - Date.parse(meta.startedAt) : null,
     costUsd: parsed.result?.costUsd ?? null,
     turns: parsed.result?.turns ?? null,
     toolCalls: parsed.calls.length,
@@ -448,7 +481,10 @@ function scoreDirectory(dir, options) {
       stages: armName === "A0" ? null : countStages(misses),
       misses,
       toCheck: [...toCheck.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.project.localeCompare(b.project) || a.file.localeCompare(b.file) || a.line - b.line),
-      runs: runs.map((run) => ({ project: run.project, repeat: run.repeat, tp: run.score.tp, expected: run.score.expected, reports: run.score.reports, costUsd: run.costUsd, turns: run.turns ?? null, notes: run.notes })),
+      hosts: [...new Set(runs.map((run) => run.host).filter(Boolean))].sort(),
+      models: [...new Set(runs.map((run) => run.model).filter(Boolean))].sort(),
+      durationMs: runs.reduce((total, run) => total + (run.durationMs ?? 0), 0),
+      runs: runs.map((run) => ({ project: run.project, repeat: run.repeat, tp: run.score.tp, expected: run.score.expected, reports: run.score.reports, costUsd: run.costUsd, turns: run.turns ?? null, toolCalls: run.toolCalls ?? null, durationMs: run.durationMs ?? null, notes: run.notes })),
       dropped,
     });
   }
@@ -463,6 +499,7 @@ const fmt = (value) => (value === null || value === undefined ? "n/a" : `${pct(v
 const range = (item) => (item.mean === null ? "n/a" : `${fmt(item.mean)} (${fmt(item.min)} to ${fmt(item.max)})`);
 const interval = (item) => (item.wilson ? `${fmt(item.wilson.low)} to ${fmt(item.wilson.high)}` : "n/a");
 const money = (value) => (value === null || value === undefined ? "n/a" : `$${value.toFixed(2)}`);
+const minutes = (ms) => (ms === null || ms === undefined || ms === 0 ? "n/a" : `${(ms / 60000).toFixed(1)} min`);
 
 function renderMarkdown(result) {
   const lines = [];
@@ -512,12 +549,12 @@ function renderMarkdown(result) {
   for (const arm of result.arms) {
     lines.push(`## ${arm.arm}: ${arm.title}`);
     lines.push("");
-    lines.push(`Projects: ${arm.projects.join(", ") || "none"}.`);
+    lines.push(`Projects: ${arm.projects.join(", ") || "none"}.${arm.hosts.length > 0 ? ` Host: ${arm.hosts.join(", ")}; model: ${arm.models.join(", ") || "n/a"}; time in all: ${minutes(arm.durationMs)}.` : ""}`);
     lines.push("");
     if (arm.arm !== "A0") {
-      lines.push("| Project | Run | Found | Reports | Turns | Cost | Notes |");
-      lines.push("|---|---:|---:|---:|---:|---:|---|");
-      for (const run of arm.runs) lines.push(`| ${run.project} | ${run.repeat} | ${run.tp}/${run.expected} | ${run.reports} | ${run.turns ?? "n/a"} | ${money(run.costUsd)} | ${run.notes.join("; ")} |`);
+      lines.push("| Project | Run | Found | Reports | Tool calls | Time | Cost | Notes |");
+      lines.push("|---|---:|---:|---:|---:|---:|---:|---|");
+      for (const run of arm.runs) lines.push(`| ${run.project} | ${run.repeat} | ${run.tp}/${run.expected} | ${run.reports} | ${run.toolCalls ?? "n/a"} | ${minutes(run.durationMs)} | ${money(run.costUsd)} | ${run.notes.join("; ")} |`);
       lines.push("");
     }
     const never = arm.summary.entries.filter((entry) => entry.found === 0);
@@ -583,14 +620,21 @@ async function main() {
   for (const item of skipped) console.error(`agent-benchmark: ${item.arm} is skipped: ${item.reason}`);
   const ceiling = runs.length * options.maxBudgetUsd;
   const total = options.totalBudgetUsd ?? ceiling;
+  // A dollar cap means something only when the run is billed by the token.
+  const metered = options.host === "claude" && options.auth === "env";
   if (options.dryRun) {
     console.log(`agent-benchmark: dry run; nothing is started and no model is called`);
     if (options.arms.includes("A0")) console.log(`  A0: scripts/benchmark.mjs on ${options.projects.length} project(s), no model`);
-    for (const run of runs) console.log(`  ${run.arm} ${run.project} run ${run.repeat}: model ${options.model}, cap $${options.maxBudgetUsd.toFixed(2)}, limit ${options.timeoutMin} min`);
-    console.log(`  ${runs.length} agent run(s); cost ceiling $${Math.min(ceiling, total).toFixed(2)} (caps: $${options.maxBudgetUsd.toFixed(2)} a run, $${total.toFixed(2)} in all)`);
+    for (const run of runs) console.log(`  ${run.arm} ${run.project} run ${run.repeat}: host ${options.host}, model ${options.model}, ${metered ? `cap $${options.maxBudgetUsd.toFixed(2)}, ` : ""}limit ${options.timeoutMin} min and ${options.maxToolCalls} tool calls`);
+    console.log(
+      metered
+        ? `  ${runs.length} agent run(s); cost ceiling $${Math.min(ceiling, total).toFixed(2)} (caps: $${options.maxBudgetUsd.toFixed(2)} a run, $${total.toFixed(2)} in all)`
+        : `  ${runs.length} agent run(s) on the account's subscription: no dollar cap applies; the limits are the number of runs, ${options.timeoutMin} min and ${options.maxToolCalls} tool calls a run, and a stop at the first usage limit`,
+    );
     if (runs.length > 0) {
-      const sample = claude.buildInvocation({ workdir: "<copy of code/>", prompt: TASK, mcpConfig: "<mcp.json>", mcp: ARMS[runs[0].arm].mcp, hideTools: ARMS[runs[0].arm].hide ?? [], model: options.model, maxBudgetUsd: options.maxBudgetUsd, configDir: "<empty dir>", homeDir: "<empty dir>", auth: options.auth, env: process.env });
-      const shown = claude.describeInvocation(sample);
+      const adapter = HOSTS[options.host].adapter;
+      const sample = adapter.buildInvocation({ mcpServer: adapter.mcpConfigOf({ mcp: ARMS[runs[0].arm].mcp, serverBin: MCP_BIN, noNetworkPreload: NO_NETWORK, workdir: "<copy of code/>", nodePath: process.execPath }), workdir: "<copy of code/>", prompt: TASK, mcpConfig: "<mcp.json>", mcp: ARMS[runs[0].arm].mcp, hideTools: ARMS[runs[0].arm].hide ?? [], model: options.model, maxBudgetUsd: options.maxBudgetUsd, configDir: "<empty dir>", homeDir: "<empty dir>", auth: options.auth, env: process.env });
+      const shown = adapter.describeInvocation(sample);
       console.log(`  command of ${runs[0].arm}: ${shown.command} ${shown.args.map((arg) => (/[\s"*]/.test(arg) ? JSON.stringify(arg) : arg)).join(" ")}`);
       console.log(`  environment (names only): ${shown.envNames.join(", ")}; credential: ${shown.credential ?? "NONE FOUND"}`);
     }
@@ -598,9 +642,9 @@ async function main() {
   }
   if (runs.length > 0) {
     if (!options.yesSpend) {
-      fail(`${runs.length} agent run(s) would call model ${options.model} and cost up to $${Math.min(ceiling, total).toFixed(2)}. Nothing was started. Look at the plan with --dry-run; run it with --yes-spend.`);
+      fail(`${runs.length} agent run(s) would call model ${options.model} ${metered ? `and cost up to $${Math.min(ceiling, total).toFixed(2)}` : "on the account's subscription"}. Nothing was started. Look at the plan with --dry-run; run it with --yes-spend.`);
     }
-    if (options.auth === "env" && !claude.AUTH_VARIABLES.some((name) => process.env[name])) {
+    if (metered && !claude.AUTH_VARIABLES.some((name) => process.env[name])) {
       fail(`no credential: set ${claude.AUTH_VARIABLES.join(" or ")} (the run does not read your Claude configuration), or pass --auth login to use your own login`);
     }
     if (!fs.existsSync(MCP_BIN) && runs.some((run) => ARMS[run.arm].mcp)) fail("packages/mcp/dist/bin.js is missing; run `pnpm build` first");
@@ -611,7 +655,7 @@ async function main() {
   if (options.arms.includes("A0")) runRules(options, outDir);
   let spent = 0;
   for (const run of runs) {
-    if (spent + options.maxBudgetUsd > total + 1e-9) {
+    if (metered && spent + options.maxBudgetUsd > total + 1e-9) {
       console.error(`agent-benchmark: stopping before ${run.arm} ${run.project} run ${run.repeat}: $${spent.toFixed(2)} spent, the next run could pass the total cap of $${total.toFixed(2)}`);
       break;
     }
@@ -625,6 +669,10 @@ async function main() {
         ? `agent-benchmark:   found ${scored.score.tp}/${scored.score.expected}, ${scored.score.reports} report(s), cost ${money(scored.costUsd)}${scored.notes.length > 0 ? `; ${scored.notes.join("; ")}` : ""}`
         : `agent-benchmark:   ${scored.status}: ${scored.reason}`,
     );
+    if (scored.usageLimit) {
+      console.error("agent-benchmark: the account's usage limit was reached; stopping here. Nothing is retried.");
+      break;
+    }
   }
   finish(scoreDirectory(outDir, options), options, outDir);
 }

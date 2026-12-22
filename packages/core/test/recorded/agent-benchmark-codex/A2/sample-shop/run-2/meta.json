@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "adapter": "codex",
+  "arm": "A2",
+  "project": "sample-shop",
+  "repeat": 2,
+  "model": "fixture-model",
+  "workdir": "/tmp/agent-bench/work",
+  "exitCode": 0,
+  "timedOut": false,
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "finishedAt": "2026-01-01T00:03:00.000Z"
+}

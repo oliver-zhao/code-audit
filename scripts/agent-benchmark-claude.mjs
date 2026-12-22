@@ -109,24 +109,45 @@ export function describeInvocation(invocation) {
 
 /**
  * Run one invocation. stdout (the event stream) goes to `streamFile`, stderr
- * to `stderrFile`. Resolves `{ exitCode, signal, timedOut }`; never rejects on
- * a non-zero exit.
+ * to `stderrFile`. The run is stopped at the time limit, and when the stream
+ * has shown more than `maxToolCalls` tool calls (`toolCallMarker` is the text
+ * that starts one in the stream): a subscription has no dollar cap to set.
+ * Resolves `{ exitCode, signal, timedOut, toolCallLimit }`; never rejects on a
+ * non-zero exit.
  */
-export function execute(invocation, { streamFile, stderrFile, timeoutMs }) {
+export function execute(invocation, { streamFile, stderrFile, timeoutMs, maxToolCalls, toolCallMarker }) {
   return new Promise((resolve, reject) => {
     const out = fs.openSync(streamFile, "w");
     const err = fs.openSync(stderrFile, "w");
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
       env: invocation.env,
-      stdio: ["ignore", out, err],
+      stdio: ["ignore", "pipe", err],
       shell: false,
     });
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
+    let toolCallLimit = false;
+    let toolCalls = 0;
+    let tail = "";
+    const stop = () => {
       child.kill("SIGTERM");
       setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+    };
+    child.stdout.on("data", (chunk) => {
+      fs.writeSync(out, chunk);
+      if (!maxToolCalls || !toolCallMarker || toolCallLimit) return;
+      // The marker may be cut by a chunk boundary: keep the end of the last chunk.
+      const text = tail + chunk.toString("utf8");
+      toolCalls += text.split(toolCallMarker).length - 1;
+      tail = text.slice(-(toolCallMarker.length - 1));
+      if (toolCalls > maxToolCalls) {
+        toolCallLimit = true;
+        stop();
+      }
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
     }, timeoutMs);
     const done = () => {
       clearTimeout(timer);
@@ -139,7 +160,7 @@ export function execute(invocation, { streamFile, stderrFile, timeoutMs }) {
     });
     child.on("close", (exitCode, signal) => {
       done();
-      resolve({ exitCode, signal, timedOut });
+      resolve({ exitCode, signal, timedOut, toolCallLimit });
     });
   });
 }
@@ -163,6 +184,42 @@ function jsonOf(text) {
 function auditTool(name) {
   const match = /^mcp__.+__(audit_[a-z_]+)$/.exec(name);
   return match ? match[1] : undefined;
+}
+
+/**
+ * One accepted call of a code-audit MCP tool, added to the trace. Shared by
+ * the adapters: the tool results are the server's and the same on every host.
+ * `tool` is the bare name, `body` the text of the result, `rel` makes a path
+ * relative to the audited directory.
+ */
+export function recordAuditCall(trace, tool, input, body, rel) {
+  const data = jsonOf(body);
+  const list = (file, line) => {
+    const normal = rel(file);
+    if (normal) trace.listed.push(line === undefined ? { file: normal } : { file: normal, line });
+  };
+  const read = (file, from, to) => {
+    const normal = rel(file);
+    if (normal && Number.isFinite(from) && Number.isFinite(to)) trace.reads.push({ file: normal, from, to });
+  };
+  if (tool === "audit_start") trace.starts.push({ offline: input.offline === true });
+  else if (tool === "audit_findings") {
+    for (const item of data?.items ?? []) list(item.file, item.start_line ?? item.startLine);
+  } else if (tool === "audit_search") {
+    for (const hit of data?.matches ?? []) {
+      list(hit.file, hit.line);
+      read(hit.file, hit.line, hit.line);
+    }
+  } else if (tool === "audit_read") {
+    const from = data?.start_line ?? input.startLine ?? input.start_line ?? 1;
+    const to = data?.end_line ?? input.endLine ?? input.end_line ?? END_OF_FILE;
+    read(data?.file ?? input.file, from, to);
+  } else if (tool === "audit_verdict") {
+    if (typeof input.finding === "string" && typeof input.status === "string") trace.verdicts.push({ finding: input.finding, status: input.status });
+  } else if (tool === "audit_add_finding") {
+    const finding = data?.finding;
+    if (finding?.file) trace.added.push({ file: finding.file, line: finding.startLine, cwe: finding.cwe, id: finding.id });
+  }
 }
 
 /**
@@ -249,25 +306,7 @@ export function parseStream(text, options = {}) {
       }
     } else {
       const tool = auditTool(call.name);
-      const data = jsonOf(body);
-      if (tool === "audit_start") trace.starts.push({ offline: input.offline === true });
-      else if (tool === "audit_findings") {
-        for (const item of data?.items ?? []) list(item.file, item.start_line ?? item.startLine);
-      } else if (tool === "audit_search") {
-        for (const hit of data?.matches ?? []) {
-          list(hit.file, hit.line);
-          read(hit.file, hit.line, hit.line);
-        }
-      } else if (tool === "audit_read") {
-        const from = data?.start_line ?? input.startLine ?? input.start_line ?? 1;
-        const to = data?.end_line ?? input.endLine ?? input.end_line ?? END_OF_FILE;
-        read(data?.file ?? input.file, from, to);
-      } else if (tool === "audit_verdict") {
-        if (typeof input.finding === "string" && typeof input.status === "string") trace.verdicts.push({ finding: input.finding, status: input.status });
-      } else if (tool === "audit_add_finding") {
-        const finding = data?.finding;
-        if (finding?.file) trace.added.push({ file: finding.file, line: finding.startLine, cwe: finding.cwe, id: finding.id });
-      }
+      if (tool) recordAuditCall(trace, tool, input, body, rel);
     }
   };
 
@@ -308,6 +347,8 @@ export function parseStream(text, options = {}) {
         turns: event.num_turns,
         durationMs: event.duration_ms,
         denials: Array.isArray(event.permission_denials) ? event.permission_denials.length : 0,
+        errorText: event.is_error === true && typeof event.result === "string" ? event.result.slice(0, 300) : undefined,
+        apiStatus: event.api_error_status ?? undefined,
       };
       if (typeof event.result === "string" && event.result.trim().length > 0) lastText = event.result;
     }
@@ -337,4 +378,34 @@ export function mcpConfigOf({ mcp, serverBin, noNetworkPreload, workdir, nodePat
       },
     },
   };
+}
+
+/** Text in the stream that starts one tool call (for the tool-call cap of execute). */
+export const TOOL_CALL_MARKER = '"type":"tool_use"';
+
+/**
+ * Why the isolation of a recorded run did not hold, as a list of reasons
+ * (empty when it held). A run with a reason is not scored.
+ */
+export function isolationProblems(parsed, { mcp }) {
+  const problems = [];
+  const extra = unexpectedTools(parsed.init, { mcp });
+  if (extra.length > 0) problems.push(`the session had tools the arm does not allow: ${extra.join(", ")}`);
+  const servers = parsed.init?.mcpServers ?? [];
+  const others = servers.filter((server) => server.name !== MCP_SERVER_NAME || !mcp).map((server) => server.name);
+  if (others.length > 0) problems.push(`the session had other MCP servers: ${others.join(", ")}`);
+  if (mcp && !servers.some((server) => server.name === MCP_SERVER_NAME && server.status === "connected")) {
+    problems.push("the code-audit MCP server was not connected");
+  }
+  return problems;
+}
+
+/**
+ * True when the run ended because the account's usage limit was reached. The
+ * benchmark then stops: it does not retry against a limit.
+ */
+export function hitUsageLimit(parsed) {
+  const result = parsed.result;
+  if (!result?.isError) return false;
+  return result.apiStatus === 429 || /usage limit|rate limit|limit reached|quota|too many requests/i.test(result.errorText ?? "");
 }

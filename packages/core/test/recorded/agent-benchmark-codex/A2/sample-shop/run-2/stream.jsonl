@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"fixture"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_16","type":"mcp_tool_call","server":"other","tool":"search","arguments":{},"result":{"content":[{"type":"text","text":"{}"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_17","type":"agent_message","text":"Review finished.\n\n```json\n{\n \"findings\": [],\n \"dismissed\": []\n}\n```"}}
+{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":10}}

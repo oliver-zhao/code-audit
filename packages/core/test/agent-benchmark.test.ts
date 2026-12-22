@@ -28,7 +28,11 @@ import {
   unexpectedTools,
 } from "../../../scripts/agent-benchmark-claude.mjs";
 
+import * as codex from "../../../scripts/agent-benchmark-codex.mjs";
+import { hitUsageLimit, isolationProblems } from "../../../scripts/agent-benchmark-claude.mjs";
+
 const SCRIPT = path.join(REPO_ROOT, "scripts", "agent-benchmark.mjs");
+const CODEX_FIXTURE = path.join(REPO_ROOT, "packages", "core", "test", "recorded", "agent-benchmark-codex");
 const NO_NETWORK = path.join(REPO_ROOT, "scripts", "agent-benchmark-nonet.mjs");
 const FIXTURE = path.join(REPO_ROOT, "packages", "core", "test", "recorded", "agent-benchmark");
 
@@ -441,6 +445,164 @@ describe("agent benchmark: Claude Code adapter", () => {
       ].map((event) => JSON.stringify(event)).join("\n"),
     );
     expect(read.trace.reads).toEqual([{ file: "a.js", from: 5, to: 14 }, { file: "b.js", from: 7, to: 7 }, { file: "b.js", from: 8, to: 8 }]);
+  });
+});
+
+describe("agent benchmark: limits that replace a cost cap", () => {
+  it("names the isolation problems of a Claude Code session", () => {
+    const init = (tools: string[], servers: { name: string; status: string }[]) => ({ init: { tools, mcpServers: servers } });
+    expect(isolationProblems(init(["Read", "Grep", "Glob"], []), { mcp: false })).toEqual([]);
+    expect(isolationProblems(init(["Read"], [{ name: "code-audit", status: "connected" }]), { mcp: true })).toEqual([]);
+    expect(isolationProblems(init(["Read", "Bash"], []), { mcp: false })[0]).toContain("Bash");
+    expect(isolationProblems(init(["Read"], [{ name: "gmail", status: "connected" }]), { mcp: false })[0]).toContain("other MCP servers: gmail");
+    expect(isolationProblems(init(["Read"], [{ name: "code-audit", status: "failed" }]), { mcp: true })[0]).toContain("not connected");
+  });
+
+  it("recognizes a run that the usage limit ended", () => {
+    expect(hitUsageLimit({ result: { isError: true, errorText: "Claude usage limit reached. Your limit will reset at 3pm." } })).toBe(true);
+    expect(hitUsageLimit({ result: { isError: true, apiStatus: 429 } })).toBe(true);
+    expect(hitUsageLimit({ result: { isError: true, errorText: "the model is overloaded" } })).toBe(false);
+    expect(hitUsageLimit({ result: { isError: false, errorText: "usage limit" } })).toBe(false);
+    expect(hitUsageLimit({})).toBe(false);
+    expect(codex.hitUsageLimit({ errors: ["You've hit your usage limit. Try again later."] })).toBe(true);
+    expect(codex.hitUsageLimit({ errors: ["Model metadata for `x` not found."] })).toBe(false);
+  });
+
+  it("stops a run at the tool-call cap and at the time limit", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), ".tmp-test-agent-bench-"));
+    try {
+      const files = { streamFile: path.join(dir, "out"), stderrFile: path.join(dir, "err") };
+      const chatty = { command: process.execPath, args: ["-e", 'setInterval(() => console.log(JSON.stringify({ type: "tool_use" })), 20)'], env: {}, cwd: dir };
+      const capped = await codex.execute(chatty, { ...files, timeoutMs: 20_000, maxToolCalls: 3, toolCallMarker: '"type":"tool_use"' });
+      expect(capped.toolCallLimit).toBe(true);
+      expect(capped.timedOut).toBe(false);
+      expect(fs.readFileSync(files.streamFile, "utf8").split("\n").length).toBeGreaterThan(3);
+      const silent = { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], env: {}, cwd: dir };
+      const late = await codex.execute(silent, { ...files, timeoutMs: 300, maxToolCalls: 3, toolCallMarker: "x" });
+      expect(late.timedOut).toBe(true);
+      expect(late.toolCallLimit).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("agent benchmark: Codex adapter", () => {
+  const run = {
+    workdir: "/tmp/w",
+    prompt: "Audit this.",
+    mcp: false,
+    model: "some-model",
+    homeDir: "/tmp/home",
+    env: { PATH: "/usr/bin", HOME: "/Users/someone", OPENAI_API_KEY: "secret-value", GITHUB_TOKEN: "other-secret" },
+  };
+  const values = (args: string[], name: string) => args.flatMap((arg, index) => (arg === name ? [args[index + 1]] : []));
+
+  it("starts codex exec sandboxed to reading the working directory, without the user's configuration", () => {
+    const invocation = codex.buildInvocation(run);
+    const { args } = invocation;
+    expect(invocation.command).toBe(codex.DEFAULT_COMMAND);
+    expect(args[0]).toBe("exec");
+    for (const name of ["--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--json", "--no-subagents", "--no-read-memories"]) {
+      expect(args).toContain(name);
+    }
+    expect(values(args, "-C")).toEqual(["/tmp/w"]);
+    expect(values(args, "-m")).toEqual(["some-model"]);
+    expect(values(args, "--web-search")).toEqual(["disabled"]);
+    expect(values(args, "--effort")).toEqual(["high"]);
+    const config = values(args, "-c");
+    expect(config).toContain('approval_policy="never"');
+    expect(config).toContain('default_permissions="bench"');
+    expect(config).toContain('permissions.bench.filesystem={":minimal"="read","/tmp/w"="read"}');
+    expect(config.some((value) => value.startsWith("mcp_servers."))).toBe(false);
+    expect(values(args, "--disable")).toEqual(["apps", "plugins", "browser_use", "computer_use", "image_generation", "hooks", "goals"]);
+    for (const never of ["--dangerously-bypass-approvals-and-sandbox", "--trust", "danger-full-access", "workspace-write"]) expect(args).not.toContain(never);
+    expect(args.at(-1)).toBe("Audit this.");
+    // The login lives in the Codex directory; nothing else of the caller's environment is passed.
+    expect(invocation.env).toEqual({ PATH: "/usr/bin", HOME: "/tmp/home", NO_COLOR: "1", CODEX_HOME: "/Users/someone/.codex" });
+  });
+
+  it("adds the code-audit server on the command line and puts the skill in front of the task", () => {
+    const mcpServer = codex.mcpConfigOf({ mcp: true, serverBin: "/r/bin.js", noNetworkPreload: "/r/nonet.mjs", workdir: "/tmp/w", nodePath: "/usr/bin/node" });
+    const { args } = codex.buildInvocation({ ...run, mcp: true, mcpServer, hideTools: ["audit_guide"], systemAppend: "skill text" });
+    const config = values(args, "-c");
+    expect(config).toContain('mcp_servers.code-audit.command="/usr/bin/node"');
+    expect(config).toContain('mcp_servers.code-audit.args=["--import","/r/nonet.mjs","/r/bin.js","--base","/tmp/w"]');
+    expect(config).toContain('mcp_servers.code-audit.default_tools_approval_mode="approve"');
+    expect(config).toContain('mcp_servers.code-audit.disabled_tools=["audit_guide"]');
+    expect(args.at(-1)).toBe("skill text\n\n---\n\nAudit this.");
+    expect(codex.mcpConfigOf({ mcp: false })).toBeUndefined();
+  });
+
+  it("reads which lines a shell command printed", () => {
+    expect(codex.innerScript("/bin/zsh -lc 'sed -n \"15,26p\" src/lib/db.js'")).toBe('sed -n "15,26p" src/lib/db.js');
+    expect(codex.innerScript('/bin/zsh -lc "rg -n \\"a b\\" src"')).toBe('rg -n "a b" src');
+    expect(codex.shellWords("a 'b c' \"d\\\"e\" f\\ g ''")).toEqual(["a", "b c", 'd"e', "f g", ""]);
+    const reads = (script: string) => codex.readsOfScript(script).map((read: { file: string; from: number; to: number }) => `${read.file}:${read.from}-${read.to > 1e8 ? "end" : read.to}`);
+    expect(reads("cat a.js b.js")).toEqual(["a.js:1-end", "b.js:1-end"]);
+    expect(reads("nl -ba src/a.js")).toEqual(["src/a.js:1-end"]);
+    expect(reads("sed -n '10,40p' a.js")).toEqual(["a.js:10-40"]);
+    expect(reads("sed -n '7p;20,30p' a.js")).toEqual(["a.js:7-7", "a.js:20-30"]);
+    expect(reads("nl -ba a.js | sed -n '5,9p'")).toEqual(["a.js:5-9"]);
+    expect(reads("head -n 50 a.js")).toEqual(["a.js:1-50"]);
+    expect(reads("cat a.js | head -20")).toEqual(["a.js:1-20"]);
+    expect(reads("cat a.js && sed -n '1,3p' b.js; echo done")).toEqual(["a.js:1-end", "b.js:1-3"]);
+    // What was shown is not known: nothing is claimed.
+    expect(reads("cat a.js | grep query")).toEqual([]);
+    expect(reads("awk 'NR<30' a.js")).toEqual([]);
+    expect(reads("sed 's/a/b/' a.js")).toEqual([]);
+    expect(reads("echo 'cat a.js; rm -rf /'")).toEqual([]);
+  });
+
+  it("reads the recorded stream of a shell run as a trace", () => {
+    const text = fs.readFileSync(path.join(CODEX_FIXTURE, "A1", "sample-shop", "run-1", "stream.jsonl"), "utf8");
+    const parsed = codex.parseStream(text, { roots: ["/tmp/agent-bench/work"] });
+    expect(parsed.init).toBeDefined();
+    expect(parsed.result).toMatchObject({ isError: false, costUsd: null });
+    expect(parsed.used).toEqual(["shell"]);
+    expect(parsed.calls.map((call: { ok: boolean }) => call.ok)).toEqual([true, true, true, true, true, false]);
+    expect(parsed.trace.listed).toEqual([
+      { file: "a.js" }, { file: "b.js" }, { file: "c.js" }, { file: "d.js" },
+      { file: "a.js", line: 10 }, { file: "a.js", line: 20 },
+    ]);
+    expect(parsed.trace.reads).toEqual([
+      { file: "a.js", from: 10, to: 10 },
+      { file: "a.js", from: 20, to: 20 },
+      { file: "a.js", from: 1, to: 1_000_000_000 },
+      { file: "b.js", from: 1, to: 20 },
+    ]);
+    expect(parsed.unparsed).toBe(2); // awk and the refused touch
+    expect(codex.isolationProblems(parsed, { mcp: false, forbiddenPaths: ["/repo"] })).toEqual([]);
+    expect(codex.isolationProblems({ used: ["shell"], commands: ["ls /repo/benchmarks"] }, { mcp: false, forbiddenPaths: ["/repo"] })[0]).toContain("a path outside the run");
+    expect(codex.isolationProblems({ used: ["shell", "web_search", "mcp:code-audit"], commands: [] }, { mcp: false })[0]).toContain("web_search, mcp:code-audit");
+    expect(codex.parseStream("garbage\n{\"type\":\"item.completed\"").init).toBeUndefined();
+  });
+
+  it("scores recorded Codex runs and drops those whose isolation did not hold", () => {
+    const out = spawnSync(process.execPath, [SCRIPT, "--replay", CODEX_FIXTURE, "--json"], { encoding: "utf8" });
+    expect(out.status, out.stderr).toBe(0);
+    const [a1, a2] = JSON.parse(out.stdout).arms;
+    expect(a1.hosts).toEqual(["codex"]);
+    expect(a1.summary.recall.tp).toBe(3);
+    expect(a1.summary.costUsd).toBeNull();
+    expect(a1.durationMs).toBe(180_000);
+    expect(a1.stages.map((stage: { count: number }) => stage.count)).toEqual([1, 3, 0, 0, 0]);
+    expect(a1.dropped[0].reason).toContain("the answer file");
+    // The refused verdict is ignored, the accepted one removes the safe line from the reports.
+    expect(a2.summary.recall.tp).toBe(2);
+    expect(a2.summary.falsePositives).toBe(0);
+    expect(a2.dropped[0].reason).toContain("mcp:other");
+  });
+
+  it("plans subscription runs without a dollar figure", () => {
+    const dry = spawnSync(process.execPath, [SCRIPT, "--host", "codex", "--arms", "A1,A2", "--project", "node-express-shop", "--dry-run"], { encoding: "utf8" });
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain("host codex, model gpt-6-luna");
+    expect(dry.stdout).toContain("no dollar cap applies");
+    expect(dry.stdout).not.toContain("$");
+    const refused = spawnSync(process.execPath, [SCRIPT, "--host", "codex", "--arms", "A1", "--project", "node-express-shop"], { encoding: "utf8" });
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain("Nothing was started");
   });
 });
 

@@ -19,6 +19,12 @@ The scan engine itself still calls no model.
 An arm below a step does not get that step's tools even when the server has
 them, so that A2 stays the same baseline after later releases.
 
+The agent runs on one of two hosts, chosen with `--host`: the Claude Code
+CLI (`claude`, the default) or the Codex CLI (`codex`). Each host has its own
+adapter file (`scripts/agent-benchmark-claude.mjs`,
+`scripts/agent-benchmark-codex.mjs`); results of two hosts are two
+experiments and go to two output directories.
+
 Each agent arm runs every project at least 3 times (`--repeats`, default 3).
 The report gives recall as mean, minimum and maximum over the repetitions and
 a Wilson 95% interval. **A difference seen in one run is not a result.**
@@ -57,8 +63,13 @@ node scripts/agent-benchmark.mjs --arms A1,A2 --project node-express-shop --yes-
   the agent CLI. `--total-budget-usd` stops the script from starting a run
   whose cap could take the sum past it; a run that reports no cost is charged
   its whole cap. The ceiling of a plan is runs x cap, printed by `--dry-run`.
-- `--timeout-min` (default 20) is the wall-clock limit of one run.
-- `--model` (default `claude-sonnet-5-5`) is the model of the agent. Results
+- `--timeout-min` (default 20) is the wall-clock limit of one run, and
+  `--max-tool-calls` (default 200) stops a run that keeps calling tools.
+- **On a subscription there is no dollar cap.** With `--auth login`, and
+  always on Codex, the run is paid from the account's subscription: the
+  limits are the number of runs, the time limit and the tool-call cap. When a
+  run ends on the account's usage limit the script stops and retries nothing.
+- `--model` (default `claude-sonnet-5-5`, on Codex `gpt-6-luna`) is the model of the agent. Results
   of different models are different experiments; do not mix them in one
   output directory.
 - The credential comes from `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`
@@ -156,7 +167,44 @@ this script at code that must not leave the machine.
 With `--auth login` the CLI reads your own configuration directory to find
 the login. `--restricted` still ignores the settings files and
 `--strict-mcp-config` your MCP servers, but this mode was not exercised (see
-below); prefer a token in the environment.
+below); prefer a token in the environment. Whatever the mode, a session that
+had another MCP server or another tool is not counted.
+
+### Codex
+
+Codex has no read and search tools: the agent reads files with shell
+commands, so "no command execution" cannot hold on this host. What holds
+instead:
+
+| Rule | How |
+|---|---|
+| The shell can read the working directory and nothing of yours | A permission profile given on the command line (`default_permissions`, `permissions.bench.filesystem`): read access to the copy of `code/` and to the minimal system paths a shell needs; no home directory, no repository |
+| No write, no network | The same profile: Codex runs every command in its sandbox |
+| Nothing is asked | `approval_policy="never"`: what the sandbox refuses stays refused |
+| The user's configuration is not loaded | `--ignore-user-config` (no `config.toml`, so none of your MCP servers), `--ignore-rules`, `--no-read-memories`, `project_doc_max_bytes=0` (no `AGENTS.md`), `--ephemeral` |
+| No other tools | `--web-search disabled`, `--no-subagents`, and the features `apps`, `plugins`, `browser_use`, `computer_use`, `image_generation`, `hooks`, `goals` disabled |
+| The code-audit server | Given with `-c mcp_servers.code-audit...` for A2 and later only, started with the same no-network preload |
+
+Differences from the Claude Code runs that a reader of the numbers must know:
+
+- **The login stays where it is.** Codex keeps it in `~/.codex`, and a copy
+  could log you out when the token is renewed, so the run uses your Codex
+  directory. With it comes the list of *names* of the skills installed there
+  (the sandbox does not let the agent read the skill files). If a code-audit
+  skill is installed for Codex, an A1 run sees that name.
+- **The skill text is in the task**, not in the system prompt: Codex has no
+  flag for the latter.
+- **Codex prints no list of the tools it offered.** The check after a run
+  judges what the run *did*: anything other than shell commands and calls of
+  the code-audit server, or a command that names `expected.json` or the
+  repository, and the run is not counted.
+- **The read trace is a heuristic.** Which lines the agent saw is worked out
+  from the commands (`cat`, `nl`, `sed -n 'a,bp'`, `head`, search hits). A
+  file printed another way (awk, a script) is not seen as read, which moves a
+  miss from stage 3 to stage 2. Each run reports how many commands the trace
+  could not read.
+- `--effort high` is passed: at the default effort a run ends after the scan,
+  before any review.
 
 ### What the isolation was checked against
 
@@ -169,6 +217,18 @@ one in the working directory did not reach the request; the code-audit
 server connected and its tools ran; the script's A1 and A2 paths ran end to
 end. `--safe-mode` was tried and rejected: it also drops the server given
 with `--mcp-config`.
+
+For Codex the flags were taken from `codex exec --help` of codex-cli
+0.180.0-alpha.5. `codex sandbox` with the profile above refused a write, a
+network request, a listing of the home directory and a read of the
+repository, and allowed reading the working directory. The script's A1 and
+A2 paths then ran end to end against a local stand-in for the model API with
+an empty Codex directory: the request offered the shell tools only (A1) or
+those plus the ten code-audit tools (A2), the scan ran with the network taken
+away, and a scripted command that named `expected.json` got the run thrown
+out. Not checked: the same with a real login and a real Codex directory
+(apps or connectors of the account, a managed configuration), and
+`disabled_tools` for the tools of later steps, which do not exist yet.
 
 A new version of the agent CLI can change any of this. Run `--dry-run`, and
 read `meta.json` and the first line of `stream.jsonl` of a run, before you
@@ -213,7 +273,7 @@ exports of `scripts/agent-benchmark-claude.mjs`.
 ## Tests
 
 `packages/core/test/agent-benchmark.test.ts` covers the matcher, the
-intervals, the miss classification, the stream parser, the command line of
-the adapter and the replay of the recorded fixture
-(`packages/core/test/recorded/agent-benchmark/`, made-up runs that cover
-every case). No test starts an agent or calls a model.
+intervals, the miss classification, the stream parsers, the command lines of
+both adapters, the limits and the replay of the recorded fixtures
+(`packages/core/test/recorded/agent-benchmark/` and `agent-benchmark-codex/`,
+made-up runs that cover every case). No test starts an agent or calls a model.

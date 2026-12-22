@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"fixture"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc \"rg --files\"","aggregated_output":"a.js\nb.js\nc.js\nd.js\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc \"rg -n \\\"query\\\\(\\\" .\"","aggregated_output":"./a.js:10:  db.query(sql)\n./a.js:20:  db.query(text, [id])\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"/bin/zsh -lc \"nl -ba a.js\"","aggregated_output":"     1\tline\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"/bin/zsh -lc \"sed -n '1,20p' b.js\"","aggregated_output":"line\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_5","type":"command_execution","command":"/bin/zsh -lc \"awk 'NR<30' c.js\"","aggregated_output":"line\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_6","type":"command_execution","command":"/bin/zsh -lc \"touch x.txt\"","aggregated_output":"touch: x.txt: Operation not permitted\n","exit_code":1,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_7","type":"agent_message","text":"Review finished.\n\n```json\n{\n \"findings\": [\n  {\n   \"file\": \"a.js\",\n   \"line\": 10,\n   \"cwe\": \"CWE-89\",\n   \"title\": \"SQL injection\"\n  },\n  {\n   \"file\": \"/tmp/agent-bench/work/a.js\",\n   \"line\": 31,\n   \"cwe\": \"CWE-78\",\n   \"title\": \"Command injection\"\n  },\n  {\n   \"file\": \"b.js\",\n   \"line\": 5,\n   \"cwe\": \"CWE-22\",\n   \"title\": \"Path traversal\"\n  }\n ],\n \"dismissed\": []\n}\n```"}}
+{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":10}}
