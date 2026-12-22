@@ -630,7 +630,7 @@ function runSurfaceCommand(args: string[]): number {
           ...(parsed.flags.has("without-hint") ? { withoutHint: true } : {}),
         });
   if (wanted !== undefined && items.length === 0) throw new QueryError(`surface: unknown entry ${wanted}`);
-  printNotices(coverage.notices);
+  printNotices([...coverage.notices, ...(coverage.scanWarnings ?? [])]);
   if (parsed.json) {
     printJson({
       run_id: parsed.ref,

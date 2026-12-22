@@ -117,8 +117,8 @@ function entryDetail(item: EntryCoverage, helpers: SurfaceToolHelpers): Record<s
       ...(area.selfReported ? { self_reported: true } : {}),
       ...(area.finding ? { finding: area.finding } : {}),
       ...(area.location ? { location: `${area.location.file}:${area.location.line}` } : {}),
-      ...(area.reviewer ? { reviewer: helpers.wrapContent(clip(area.reviewer, 60)) } : {}),
-      ...(area.note ? { note: helpers.wrapContent(clip(area.note, 160)) } : {}),
+      ...(area.reviewer ? { reviewer: helpers.wrapContent(clip(area.reviewer, 24)) } : {}),
+      ...(area.note ? { note: helpers.wrapContent(clip(area.note, 120)) } : {}),
     })),
   };
 }
@@ -157,11 +157,12 @@ function limits(coverage: SurfaceCoverage): string[] {
   }
   if (coverage.unrecognised.length > 0) {
     out.push(
-      `Source files in ${coverage.unrecognised.join(", ")} gave no entry: not recognised, which is different from none (an unsupported framework, routes built at run time, or a library without entries).`,
+      `Source files in ${coverage.unrecognised.slice(0, 12).join(", ")} gave no entry: not recognised, which is different from none (an unsupported framework, routes built at run time, or a library without entries).`,
     );
   }
   if (coverage.unsupportedLanguages.length > 0) {
-    out.push(`No entry rules exist for: ${coverage.unsupportedLanguages.join(", ")}. Entries in those files are not listed.`);
+    const names = coverage.unsupportedLanguages;
+    out.push(`No entry rules exist for: ${names.slice(0, 12).join(", ")}${names.length > 12 ? ` and ${names.length - 12} more` : ""}. Entries in those files are not listed.`);
   }
   if (coverage.truncated) {
     out.push(
@@ -260,8 +261,10 @@ function surfaceTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>)
               }),
           areas: `${CHECK_AREAS.join(", ")} for every entry; ${PROJECT_AREAS.join(", ")} for the entry "${PROJECT_ENTRY}"`,
           ...(notes.length > 0 ? { limits: notes } : {}),
-          // Notices can quote a file name or a damaged run file: capped.
-          ...(coverage.notices.length > 0 ? { warnings: coverage.notices.slice(0, 6).map((notice) => clip(notice, 300)) } : {}),
+          ...(coverage.notices.length > 0 ? { warnings: coverage.notices.slice(0, 5).map((notice) => clip(notice, 200)) } : {}),
+          // What the scan could not match. The lines name files of the
+          // repository, so they are data like the entries.
+          ...(coverage.scanWarnings ? { scan_warnings: helpers.wrapContent(clip(coverage.scanWarnings.join("\n"), 500)) } : {}),
         }
       : {}),
   };
@@ -281,6 +284,8 @@ function surfaceTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>)
     if (byteLength(head(placeholder)) > helpers.maxBytes - 200) {
       items.pop();
       if (taken > 0) break;
+      // The head alone is bounded well below the cap (see the clips above),
+      // so the short form of one entry always fits.
       // A single entry that does not fit (only a hand-edited inventory has
       // one): its text is left out rather than the entry skipped.
       compact = { id: item.entry.id, kind: item.entry.kind, file: item.entry.file, line: item.entry.line, shortened: true, ...entryState(item, blind) };

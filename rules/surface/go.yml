@@ -90,4 +90,4 @@ rules:
     scope: entry
     languages: [go]
     flags: i
-    pattern: ',\s*(?<hint>[\w.]*(?:auth|jwt|login|session|admin|guard|permission|require)[\w.]*\()'
+    pattern: ',\s*(?<hint>[\w.]*(?:auth|jwt|login|session|admin|guard|permission|require)[\w.]*\((?=\s*[A-Za-z_]))'

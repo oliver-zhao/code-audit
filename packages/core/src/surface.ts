@@ -70,7 +70,12 @@ export type SurfaceLanguage = (typeof SURFACE_LANGUAGES)[number];
 export const SURFACE_KINDS = ["route", "mount", "mcp-tool", "mcp-resource", "mcp-prompt"] as const;
 export type SurfaceKind = (typeof SURFACE_KINDS)[number];
 
-const WINDOWS = ["after", "call", "rest"] as const;
+/**
+ * Kinds of an entry rule: the entry kinds, plus `prefix-scope`,
+ * `prefix-receiver`, `hint`, and `exclude-scope` (the brace block after the
+ * match holds no entries: a declarative HTTP client, not a controller).
+ */
+export const SURFACE_RULE_KINDS = [...SURFACE_KINDS, "prefix-scope", "prefix-receiver", "hint", "exclude-scope"] as const;
 
 const FieldSourceSchema = z
   .object({
@@ -85,7 +90,7 @@ const FieldSourceSchema = z
   })
   .strict();
 
-const ID = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "id must be lowercase letters, digits, or dashes");
+const ID = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/, "id must be at most 80 lowercase letters, digits, or dashes");
 const FRAMEWORK = z.string().regex(/^[a-z0-9][a-z0-9./-]{0,39}$/, "framework must be a short lowercase name");
 
 const SurfaceRuleSchema = z
@@ -96,7 +101,7 @@ const SurfaceRuleSchema = z
      * brace block after the match a path prefix; `prefix-receiver` gives the
      * entries registered on a variable a prefix; `hint` adds an access hint.
      */
-    kind: z.enum([...SURFACE_KINDS, "prefix-scope", "prefix-receiver", "hint"]),
+    kind: z.enum(SURFACE_RULE_KINDS),
     framework: FRAMEWORK.optional(),
     /** First entry whose filePattern matches the file names the framework. */
     frameworks: z.array(z.object({ filePattern: z.string().min(1), framework: FRAMEWORK }).strict()).optional(),
@@ -124,11 +129,12 @@ const SurfaceRuleSchema = z
     requires: z.array(z.enum(["path", "handler", "method"])).optional(),
     /**
      * The receiver (`recv` group) must be acceptable: its last name matches
-     * `recvNames`, or `recvDeclared` (a pattern in which `%RECV%` stands for
-     * the receiver) matches somewhere in the file.
+     * `recvNames`, or one of the `recvDeclared` patterns names it somewhere
+     * in the file (group `name`: one variable; group `names`: a parameter
+     * list, every identifier of which counts).
      */
     recvNames: z.string().min(1).optional(),
-    recvDeclared: z.string().min(1).optional(),
+    recvDeclared: z.array(z.string().min(1)).min(1).max(8).optional(),
     /** A named group that must not match these patterns. */
     reject: z.record(z.string(), z.string().min(1)).optional(),
     fields: z
@@ -171,7 +177,8 @@ interface CompiledField {
   sameLine: boolean;
 }
 
-export interface SurfaceRule extends Omit<SurfaceRuleDefinition, "frameworks" | "fields" | "reject"> {
+export interface SurfaceRule extends Omit<SurfaceRuleDefinition, "frameworks" | "fields" | "reject" | "recvDeclared"> {
+  recvDeclaredRegexes: RegExp[];
   sourceFile: string;
   regex: RegExp;
   fileRegex?: RegExp;
@@ -235,7 +242,7 @@ function expandDefinitions(value: unknown, definitions: Map<string, string>, fil
 function compileSurfaceRule(definition: SurfaceRuleDefinition, file: string): SurfaceRule {
   const flags = definition.flags ?? "";
   const what = (name: string): string => `${name} of rule ${definition.id}`;
-  const { frameworks, fields, reject, ...rest } = definition;
+  const { frameworks, fields, reject, recvDeclared, ...rest } = definition;
   const field = (list: z.infer<typeof FieldSourceSchema>[] | undefined, name: string): CompiledField[] =>
     (list ?? []).map((item) => ({
       from: item.from,
@@ -277,9 +284,7 @@ function compileSurfaceRule(definition: SurfaceRuleDefinition, file: string): Su
       regex: compileRegex(source, "", file, what(`reject.${group}`)),
     })),
     ...(definition.recvNames ? { recvNamesRegex: compileRegex(`^(?:${definition.recvNames})$`, "", file, what("recvNames")) } : {}),
-    ...(definition.recvDeclared
-      ? { recvDeclared: (compileRegex(definition.recvDeclared.split("%RECV%").join("x"), "m", file, what("recvDeclared")), definition.recvDeclared) }
-      : {}),
+    recvDeclaredRegexes: (recvDeclared ?? []).map((source) => compileRegex(source, `gm${flags}`, file, what("recvDeclared"))),
     ...(definition.chain ? { chainVerbs: compileRegex(`^(?:${definition.chain.verbs})$`, "", file, what("chain.verbs")) } : {}),
   };
 }
@@ -291,17 +296,23 @@ function compileSurfaceRule(definition: SurfaceRuleDefinition, file: string): Su
  */
 export function loadSurfaceRules(rulesDir: string): SurfaceRuleSet {
   const dir = path.join(path.resolve(rulesDir), SURFACE_RULES_DIR);
-  let names: string[];
+  // Entry rule files of the directory and its sub-directories. A finding
+  // rule kept in a directory of this name is not an entry rule (the
+  // finding-rule loader takes it, by the same test).
+  const names: string[] = [];
+  const walk = (current: string, prefix: string, depth: number): void => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory() && depth < 4) walk(path.join(current, entry.name), relative, depth + 1);
+      else if (entry.isFile() && /\.ya?ml$/.test(entry.name) && isEntryRuleFile(path.join(current, entry.name))) names.push(relative);
+    }
+  };
   try {
-    names = fs
-      .readdirSync(dir, { withFileTypes: true })
-      // A finding rule kept in a directory of this name is not an entry rule.
-      .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name) && isEntryRuleFile(path.join(dir, entry.name)))
-      .map((entry) => entry.name)
-      .sort();
+    walk(dir, "", 0);
   } catch {
     return { rules: [], files: [] };
   }
+  names.sort();
   const rules: SurfaceRule[] = [];
   const seen = new Map<string, string>();
   for (const name of names) {
@@ -509,6 +520,8 @@ interface Scope {
   from: number;
   to: number;
   text: string;
+  /** Entries inside are not entries. */
+  exclude?: boolean;
 }
 
 interface ReceiverPrefix {
@@ -554,25 +567,30 @@ function escapeRegex(value: string): string {
 function matchFile(text: FileText, rules: SurfaceRule[], out: MatchResult): void {
   const { code, skeleton } = text;
   const { entries, scopes, receivers, hints } = out;
-  // Whether a receiver variable is one a rule accepts, per rule and name.
-  const receiverChecks = new Map<string, boolean>();
-  const receiverAccepted = (rule: SurfaceRule, recv: string | undefined): boolean => {
-    if (!rule.recvNamesRegex && rule.recvDeclared === undefined) return true;
-    if (recv === undefined) return false;
-    const key = `${rule.id}\u0000${recv}`;
-    let accepted = receiverChecks.get(key);
-    if (accepted === undefined) {
-      accepted = rule.recvNamesRegex?.test(lastSegment(recv)) === true;
-      if (!accepted && rule.recvDeclared !== undefined && recv.length <= 80) {
-        try {
-          accepted = new RegExp(rule.recvDeclared.split("%RECV%").join(escapeRegex(recv)), "m").test(code);
-        } catch {
-          accepted = false;
-        }
+  // The receiver variables a rule accepts in this file: collected once per
+  // rule with one pass of each `recvDeclared` pattern, then looked up.
+  const declared = new Map<string, Set<string>>();
+  const declaredNames = (rule: SurfaceRule): Set<string> => {
+    let names = declared.get(rule.id);
+    if (names) return names;
+    names = new Set<string>();
+    for (const regex of rule.recvDeclaredRegexes) {
+      regex.lastIndex = 0;
+      for (let match = regex.exec(code); match && names.size < 5000; match = regex.exec(code)) {
+        if (match[0] === "") regex.lastIndex += 1;
+        if (match.groups?.name !== undefined) names.add(match.groups.name);
+        // A parameter list: every identifier in it.
+        for (const item of (match.groups?.names ?? "").match(/[A-Za-z_$][\w$]*/g) ?? []) names.add(item);
       }
-      receiverChecks.set(key, accepted);
     }
-    return accepted;
+    declared.set(rule.id, names);
+    return names;
+  };
+  const receiverAccepted = (rule: SurfaceRule, recv: string | undefined): boolean => {
+    if (!rule.recvNamesRegex && rule.recvDeclaredRegexes.length === 0) return true;
+    if (recv === undefined) return false;
+    const name = lastSegment(recv);
+    return rule.recvNamesRegex?.test(name) === true || declaredNames(rule).has(name);
   };
   const frameworkOf = (rule: SurfaceRule): string => {
     for (const test of rule.frameworkTests) if (test.regex.test(code)) return test.framework;
@@ -657,6 +675,13 @@ function matchFile(text: FileText, rules: SurfaceRule[], out: MatchResult): void
           hint.blockTo = close < 0 ? code.length : close;
         }
         if (hints.length < 2000) hints.push(hint);
+        continue;
+      }
+      if (rule.kind === "exclude-scope") {
+        const open = skeleton.indexOf("{", end);
+        if (open < 0 || open - end > MAX_BLOCK_SEARCH) continue;
+        const close = closerFrom(skeleton, open + 1, MAX_BLOCK_LENGTH);
+        if (scopes.length < 2000) scopes.push({ from: open, to: close < 0 ? code.length : close, text: "", exclude: true });
         continue;
       }
       if (rule.kind === "prefix-scope") {
@@ -785,7 +810,7 @@ function decoratorBlock(text: FileText, line: number, direction: -1 | 1): [numbe
 function resolvePrefix(entry: RawEntry, scopes: Scope[], receivers: ReceiverPrefix[]): string {
   let prefix = "";
   // Enclosing blocks, outermost first.
-  for (const scope of scopes.filter((item) => item.from < entry.offset && entry.offset <= item.to).sort((a, b) => a.from - b.from)) {
+  for (const scope of scopes.filter((item) => !item.exclude && item.from < entry.offset && entry.offset <= item.to).sort((a, b) => a.from - b.from)) {
     prefix = joinSurfacePath(prefix, scope.text);
   }
   // The variable the entry is registered on, and the variables it was made from.
@@ -857,10 +882,18 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
     if (!file.scannable || file.toolOutput || file.kind !== "source") continue;
     const rules = byLanguage.get(file.language);
     if (!rules) {
-      if (file.language !== "unknown") unsupported.add(file.language);
+      if (/^[a-z0-9][a-z0-9+#./-]{0,39}$/.test(file.language) && file.language !== "unknown") unsupported.add(file.language);
       continue;
     }
     const tally = (languages[file.language] ??= { files: 0, entries: 0 });
+    // A file name the reader of surface.json would refuse (invisible or
+    // control characters, a drive-like first segment): its entries are not
+    // listed, and the document says that files were left out.
+    if (!isPlainRelativePath(file.relPath)) {
+      unreadFiles += 1;
+      because("files with unusual names are not listed");
+      continue;
+    }
     if (performance.now() > deadline) {
       unreadFiles += 1;
       because(`the time budget of ${Math.round((options.budgetMs ?? SURFACE_BUDGET_MS) / 1000)} s was used up`);
@@ -913,7 +946,9 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
       const key = String(entry.offset);
       if (!taken.has(key)) taken.set(key, entry);
     }
+    const excluded = matched.scopes.filter((scope) => scope.exclude);
     for (const entry of [...taken.values()].sort((a, b) => a.offset - b.offset)) {
+      if (excluded.some((scope) => scope.from < entry.offset && entry.offset <= scope.to)) continue;
       const line = lineOf(text, entry.offset);
       const prefix = resolvePrefix(entry, matched.scopes, matched.receivers);
       const hintTexts: string[] = [];
@@ -966,7 +1001,7 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
   }
   if (unreadFiles > 0 && reasons.length === 0) because("some files could not be read");
   const reason = reasons.length > 0 ? reasons.join(" and ") : undefined;
-  return {
+  const document: SurfaceDocument = {
     schemaVersion: SURFACE_SCHEMA_VERSION,
     tool: { name: TOOL_NAME, version: TOOL_VERSION },
     runId: options.runId,
@@ -978,6 +1013,20 @@ export function extractSurface(files: readonly InventoryFile[], ruleSet: Surface
       : {}),
     warnings,
   };
+  // Never write a document the reader of surface.json refuses.
+  if (!SurfaceDocumentSchema.safeParse(document).success) {
+    return {
+      schemaVersion: SURFACE_SCHEMA_VERSION,
+      tool: { name: TOOL_NAME, version: TOOL_VERSION },
+      runId: options.runId,
+      entries: [],
+      languages: {},
+      unsupportedLanguages: [],
+      truncated: { reason: "the entry inventory could not be built", droppedEntries: entries.length, unreadFiles },
+      warnings: [],
+    };
+  }
+  return document;
 }
 
 const SHORT = z.string().max(MAX_SURFACE_TEXT + 8);

@@ -468,19 +468,32 @@ function compileRule(definition: RuleDefinition, sourceFile: string): LoadedRule
 
 /**
  * True for a YAML file of entry rules (`rules/surface`, see `surface.ts`):
- * it has a rules array and none of its rules has a `severity`, which every
- * finding rule must have. Anything else, a file that does not parse
- * included, is treated as a finding rule file.
+ * most of its rules have a `kind` only entry rules have (a finding rule has
+ * `finding`, `hotspot` or none). Anything else, a file that does not parse
+ * included, is treated as a finding rule file and fails the load when it
+ * is not a valid one.
  */
+const ENTRY_RULE_KINDS: ReadonlySet<string> = new Set([
+  "route",
+  "mount",
+  "mcp-tool",
+  "mcp-resource",
+  "mcp-prompt",
+  "prefix-scope",
+  "prefix-receiver",
+  "hint",
+  "exclude-scope",
+]);
+
 export function isEntryRuleFile(file: string): boolean {
   try {
     const document = parseYaml(fs.readFileSync(file, "utf8")) as { rules?: unknown } | null;
     const rules = document?.rules;
-    return (
-      Array.isArray(rules) &&
-      rules.length > 0 &&
-      rules.every((rule) => typeof rule === "object" && rule !== null && !("severity" in rule) && "kind" in rule)
-    );
+    if (!Array.isArray(rules) || rules.length === 0) return false;
+    const entryRules = rules.filter(
+      (rule) => typeof rule === "object" && rule !== null && ENTRY_RULE_KINDS.has(String((rule as { kind?: unknown }).kind)),
+    ).length;
+    return entryRules * 2 > rules.length;
   } catch {
     return false;
   }
@@ -503,11 +516,14 @@ function listYamlFiles(dir: string): string[] {
         // rule someone keeps in a directory of that name still loads, and a
         // file that does not parse still fails the load.
         if (entry.name === "surface" && current === dir) {
-          for (const item of fs.readdirSync(abs, { withFileTypes: true })) {
-            const file = path.join(abs, item.name);
-            if (item.isDirectory()) walk(file);
-            else if (item.isFile() && /\.ya?ml$/.test(item.name) && !isEntryRuleFile(file)) result.push(file);
-          }
+          const walkEntryRules = (folder: string): void => {
+            for (const item of fs.readdirSync(folder, { withFileTypes: true })) {
+              const file = path.join(folder, item.name);
+              if (item.isDirectory()) walkEntryRules(file);
+              else if (item.isFile() && /\.ya?ml$/.test(item.name) && !isEntryRuleFile(file)) result.push(file);
+            }
+          };
+          walkEntryRules(abs);
           continue;
         }
         walk(abs);

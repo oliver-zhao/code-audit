@@ -17,14 +17,20 @@ rules:
         - { from: args, pattern: '^\(\s*\{?\s*({{STR}})' }
         - { from: args, pattern: '\b(?:value|path)\s*=\s*\{?\s*({{STR}})' }
 
+  # The same mapping annotations inside a declarative HTTP client are
+  # outbound calls, not routes.
+  - id: java-http-client
+    kind: exclude-scope
+    languages: [java]
+    pattern: '@(?:FeignClient|HttpExchange)\b'
+    after: '(?:\s*{{ARGS}})?\s*{{CLASS_NEXT}}'
+
   - id: java-spring-mapping
     kind: route
     framework: spring
     languages: [java]
     pattern: '@(?<verb>Get|Post|Put|Delete|Patch|Request)Mapping\b[ \t]*(?<args>{{ARGS}})?'
     notAfter: "{{CLASS_NEXT}}"
-    # The same annotations on a declarative HTTP client are outbound calls.
-    fileAbsentPattern: '@(?:FeignClient|HttpExchange)\b'
     methodMap: { REQUEST: ANY }
     fields:
       path:

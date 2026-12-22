@@ -379,6 +379,8 @@ export interface SurfaceCoverageSummary {
 export interface SurfaceCoverage {
   /** False for a run without surface.json (made by a version before the inventory). */
   available: boolean;
+  /** Warnings of the scan about the inventory. They quote file names: repository text. */
+  scanWarnings?: string[];
   /** surface.json is there and cannot be used: coverage is unknown, not absent. */
   unusable?: boolean;
   summary: SurfaceCoverageSummary;
@@ -433,9 +435,10 @@ function coverageOf(entry: LedgerEntry, latest: Map<string, LedgerRecord>): Entr
     return {
       area,
       state: record.conclusion,
-      // A no_issue without a recorded basis (a hand-written record) is not
-      // taken as read.
-      ...((record.conclusion === "no_issue" && record.basis !== "read") || (record.conclusion !== "follow_up" && record.basis === "self_reported")
+      // Only a recorded "read" counts as read: a record without a basis (a
+      // hand-written one) is self-reported, except for the project entry,
+      // which has no line of its own.
+      ...(record.conclusion !== "follow_up" && record.basis !== "read" && (record.conclusion === "no_issue" || entry.file !== undefined || record.basis === "self_reported")
         ? { selfReported: true }
         : {}),
       ...(record.note ? { note: record.note } : {}),
@@ -462,11 +465,15 @@ function buildCoverage(runDir: string): SurfaceCoverage {
   if (ledger.problem) {
     notices.push(`the coverage ledger of this run cannot be used, every entry is shown as unexamined: ${ledger.problem}`);
   }
-  // What the scan could not do (a file that took too long, over-long lines).
-  for (const warning of surface.value?.warnings ?? []) notices.push(surfaceText(warning, 300));
   if (ledger.value?.dropped) notices.push(`${ledger.value.dropped} older record(s) of the coverage ledger were dropped (history limit)`);
+  if (tolerant(() => readReceipts(runDir)).value?.incomplete) {
+    notices.push("the record of what was read is incomplete (a limit was reached): some conclusions may be marked self-reported although the code was fetched");
+  }
   const coverage = assembleCoverage(surface.value, ledger, notices);
-  return surface.problem ? { ...coverage, unusable: true } : coverage;
+  // What the scan could not do (a file that took too long, over-long lines).
+  // These lines name files of the repository: data, kept apart from notices.
+  const scanWarnings = (surface.value?.warnings ?? []).slice(0, 10).map((warning) => surfaceText(warning, 200));
+  return { ...coverage, ...(scanWarnings.length > 0 ? { scanWarnings } : {}), ...(surface.problem ? { unusable: true } : {}) };
 }
 
 /** The coverage of an inventory nobody has recorded anything about (scan time). */

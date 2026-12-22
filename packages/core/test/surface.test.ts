@@ -15,6 +15,7 @@ import {
   loadRules,
   loadSurfaceRules,
   ruleSetHash,
+  SurfaceDocumentSchema,
   surfaceEntryPath,
   surfaceText,
   type SurfaceDocument,
@@ -691,6 +692,85 @@ describe("findings of the review", () => {
     expect(performance.now() - started).toBeLessThan(3000);
     expect(document.entries.map((entry) => entry.path)).toEqual(["/first", "/last", "/first", "/last"]);
     expect(document.truncated).toBeUndefined();
+  });
+});
+
+describe("findings of the second review pass", () => {
+  it("recognises routers however they are made or passed in", () => {
+    const head = "const express = require('express');\n";
+    const samples: Record<string, string> = {
+      "a.js": `${head}const api = require('express').Router();\napi.get('/a', h);\n`,
+      "b.js": `${head}const api = module.exports = express.Router();\napi.get('/a', h);\n`,
+      "c.js": `${head}module.exports = api => { api.get('/a', h); };\n`,
+      "d.js": `${head}module.exports = ({ api, db }) => { api.get('/a', h); };\n`,
+      "e.ts": `import { Router } from 'express';\nexport function register(\n  deps: Deps,\n  api: Router,\n) {\n  api.get('/a', h);\n}\n`,
+      "f.ts": `import { Router } from 'express';\nclass C {\n  private readonly api: Router = Router();\n  init() { this.api.get('/a', h); }\n}\n`,
+      "g.js": `const web = require('express')();\nweb.get('/a', h);\n`,
+      "h.ts": `import { Router as ExpressRouter } from 'express';\nconst users = ExpressRouter();\nusers.get('/a', h);\n`,
+      "i.ts": `import Router from '@koa/router';\nconst r = new Router<State, Ctx>({ prefix: '/p' });\nr.get('/a', h);\n`,
+    };
+    const document = surfaceOf(samples);
+    expect(document.entries.map((entry) => `${entry.file} ${surfaceEntryPath(entry)}`)).toEqual([
+      "a.js /a", "b.js /a", "c.js /a", "d.js /a", "e.ts /a", "f.ts /a", "g.js /a", "h.ts /a", "i.ts /p/a",
+    ]);
+  });
+
+  it("stays linear with thousands of different receivers in one file", () => {
+    const lines = ["const express = require('express');", "const app = express();"];
+    for (let index = 0; index < 8000; index += 1) lines.push(`q${index}.get('/f${index}', h);`);
+    for (let index = 0; index < 20; index += 1) lines.push(`app.get('/real${index}', h);`);
+    const started = performance.now();
+    const document = surfaceOf({ "many.js": `${lines.join("\n")}\n` });
+    expect(performance.now() - started).toBeLessThan(1200);
+    expect(document.entries).toHaveLength(20);
+    expect(document.truncated).toBeUndefined();
+  });
+
+  it("leaves out a declarative HTTP client, not the controller next to it", () => {
+    const document = surfaceOf({
+      "Both.java": [
+        "@RestController",
+        "class Orders {",
+        "    String s = \"@FeignClient\";",
+        "    @GetMapping(\"/orders\")",                                         // 4
+        "    String all() { return s; }",
+        "}",
+        "@FeignClient(name = \"billing\", url = \"x\")",
+        "interface Billing {",
+        "    @GetMapping(\"/invoices\")",
+        "    String invoices();",
+        "}",
+        "",
+      ].join("\n"),
+    });
+    expect(rows(document)).toEqual(["route GET /orders @4"]);
+  });
+
+  it("never writes a document its own reader refuses: files with unusual names are left out and counted", () => {
+    const document = surfaceOf({
+      "ok.js": "const express = require('express');\nconst app = express();\napp.get('/ok', h);\n",
+      "team\u200d.js": "const express = require('express');\nconst app = express();\napp.get('/zwj', h);\n",
+    });
+    expect(SurfaceDocumentSchema.safeParse(document).success).toBe(true);
+    expect(document.entries.map((entry) => entry.path)).toEqual(["/ok"]);
+    expect(document.truncated?.reason).toContain("files with unusual names are not listed");
+    expect(document.truncated?.unreadFiles).toBe(1);
+  });
+
+  it("tells entry rule files from finding rule files by the kind of their rules, in sub-directories too", () => {
+    const dir = makeTempDir("surface-kinds");
+    temps.push(dir);
+    const entryRule = (id: string, extra = "") => `  - id: ${id}\n    kind: route\n    framework: mine\n    languages: [javascript]\n    pattern: 'handle\\((?<path>\"[^\"]*\")'\n${extra}`;
+    writeFile(dir, "surface/js/nested.yml", `rules:\n${entryRule("nested-route")}`);
+    // A stray field in an entry rule file is an entry rule problem, not a finding rule.
+    writeFile(dir, "surface/stray.yml", `rules:\n${entryRule("stray-a")}${entryRule("stray-b", "    severity: high\n")}`);
+    expect(loadRules(dir).rules).toEqual([]);
+    expect(() => loadSurfaceRules(dir)).toThrow(/surface\/stray\.yml/);
+    fs.rmSync(path.join(dir, "surface/stray.yml"));
+    expect(loadSurfaceRules(dir).rules.map((rule) => rule.id)).toEqual(["nested-route"]);
+    // A finding rule file that is not valid still fails the load.
+    writeFile(dir, "surface/hot.yml", "rules:\n  - id: hot\n    title: t\n    kind: hotspot\n    languages: [javascript]\n    pattern: 'x'\n");
+    expect(() => loadRules(dir)).toThrow(/hot\.yml/);
   });
 });
 

@@ -8,7 +8,12 @@ definitions:
   # A receiver is a router when its name says so, or when the file shows it:
   # made by a framework factory, or a parameter of the enclosing function.
   ROUTER_NAMES: app|router|routes|server|fastify|[A-Za-z_$][\w$]*(?:Router|App|Routes)
-  ROUTER_DECLARED: (?:\b%RECV%\s*(?::[^=\n]{1,80})?=\s*(?:await\s+)?(?:express\s*\(|(?:express\.)?Router\s*\(|new\s+[\w$.]*Router\b|[Ff]astify\s*\(|require\(\s*['"]fastify['"]\s*\)\s*\(|new\s+(?:Koa|Hono)\b|restify\.createServer|polka\s*\()|\bfunction\b[^(\n]*\([^)\n]*\b%RECV%\b|\(\s*%RECV%\s*[,):]|,\s*%RECV%\s*[,):][^\n]*=>|^\s*%RECV%\s*=>)
+  # A variable (or class field) assigned from a framework factory, anywhere
+  # on the right-hand side: express(), Router(), require('express')(), ...
+  ROUTER_ASSIGNED: (?<![\w$.])(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,80})?=\s*[^;\n]{0,80}?(?:\bexpress\s*\(|\b[\w$]*Router\s*(?:<[^>\n]{0,80}>)?\s*\(|\b[Ff]astify\s*\(|\bnew\s+(?:Koa|Hono)\b|\bcreateServer\s*\(|\bpolka\s*\(|\brequire\(\s*['"](?:express|fastify|koa-router|@koa/router)['"]\s*\)\s*[.(])
+  # Parameters of a function or arrow function: (a, { b, c }: T) => / ) {
+  ROUTER_PARAMETERS: \((?<names>[^()]{1,400})\)\s*(?::[^=>{\n]{1,80})?(?:=>|\{)
+  ROUTER_ARROW_PARAMETER: (?<![\w$.])(?<name>[A-Za-z_$][\w$]*)\s*=>
   GENERIC: (?:<[^>\n()]{0,200}>)?
   VERBS: get|post|put|delete|del|patch|options|head|all
   MCP: (?:@modelcontextprotocol/sdk|\bMcpServer\b|\bFastMCP\b|['"]fastmcp['"])
@@ -26,7 +31,7 @@ rules:
     filePattern: "{{WEB}}"
     pattern: '{{RECV}}\s*\.\s*(?<method>{{VERBS}})\s*{{GENERIC}}\(\s*(?<path>{{STR}})\s*,(?:\s*(?<handler>{{FN}})\s*(?=[,)]))?'
     recvNames: "{{ROUTER_NAMES}}"
-    recvDeclared: "{{ROUTER_DECLARED}}"
+    recvDeclared: ["{{ROUTER_ASSIGNED}}", "{{ROUTER_PARAMETERS}}", "{{ROUTER_ARROW_PARAMETER}}"]
     pathPattern: '^[/*]'
     methodMap: { DEL: DELETE, ALL: ANY }
 
@@ -71,7 +76,7 @@ rules:
   - id: js-router-prefix
     kind: prefix-receiver
     languages: [javascript, typescript]
-    pattern: '(?<![\w$.])(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,80})?=\s*new\s+[\w$.]*Router\s*\(\s*\{'
+    pattern: '(?<![\w$.])(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,80})?=\s*new\s+[\w$.]*Router\s*(?:<[^>\n]{0,80}>)?\s*\(\s*\{'
     fields:
       path:
         - { from: call, pattern: '\bprefix\s*:\s*({{STR}})' }
@@ -86,7 +91,7 @@ rules:
     filePattern: "{{WEB}}"
     pattern: '{{RECV}}\s*\.\s*use\s*\(\s*(?<path>{{STR}})\s*,\s*(?<handler>[A-Za-z_$][\w$.]*)?'
     recvNames: "{{ROUTER_NAMES}}"
-    recvDeclared: "{{ROUTER_DECLARED}}"
+    recvDeclared: ["{{ROUTER_ASSIGNED}}", "{{ROUTER_PARAMETERS}}", "{{ROUTER_ARROW_PARAMETER}}"]
     pathPattern: '^/'
     method: USE
     note: Everything registered on the mounted router or middleware answers below this path.

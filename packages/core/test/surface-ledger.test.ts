@@ -444,6 +444,16 @@ describe("forged and damaged ledger files", () => {
     expect(view.notices.join(" ")).toContain("4 record(s)");
     expect(view.summary).toMatchObject({ entries: 3, partial: 1, unexamined: 2 });
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    // A hand-written settled record without a basis is not taken as read.
+    fs.writeFileSync(
+      ledgerPath,
+      JSON.stringify({ schemaVersion: 1, runId: scan.runId, added: [], records: CHECK_AREAS.map((area) => ({ entry: "E2", area, conclusion: "not_applicable", note: "hand-written", at: "t" })) }),
+    );
+    expect(coverage().summary).toMatchObject({ complete: 1, selfReported: 1 });
+    fs.writeFileSync(
+      ledgerPath,
+      JSON.stringify({ schemaVersion: 1, runId: scan.runId, added: [], records: [{ entry: "E77", area: "access", conclusion: "no_issue", note: "x", at: "t" }, { entry: "E2", area: "access", conclusion: "no_issue", note: "forged", basis: "read", at: "t" }] }),
+    );
     // A valid forged record is indistinguishable from a real one: the files
     // of a run directory are a working record, not proof (documented). A
     // real call still works on top of it.
