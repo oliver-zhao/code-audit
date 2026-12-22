@@ -10,6 +10,7 @@ Current for this version of the code.
 | [reports.md](reports.md) | Files of a run, the counting model, report layout, confidence adjustments. |
 | [rules.md](rules.md) | How built-in rules work, the rule file schema, adding a rule, the finding / hotspot policy. |
 | [mcp.md](mcp.md) | The MCP server: tools, arguments, result shapes. |
+| [surface.md](surface.md) | The entry inventory (routes, mounts, MCP tools) and the coverage ledger: what is listed, limits, measured accuracy, check areas, read receipts, the entry rule format. |
 | [sbom-licenses.md](sbom-licenses.md) | `code-audit sbom` / `scan --sbom`: CycloneDX 1.6 and SPDX 2.3 SBOMs; the dependency license policy and its findings. |
 | [vex.md](vex.md) | VEX (OpenVEX v0.2.0, CycloneDX VEX): sources, matching, effect on dependency findings, limits. |
 | [typosquat.md](typosquat.md) | The typosquatting check (`dep-typosquat`): what is compared, matching, the popular-packages list and its sources, limits. |

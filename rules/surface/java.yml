@@ -1,0 +1,59 @@
+# Entry rules: Spring MVC annotations, servlets.
+definitions:
+  STR: '"[^"\n]*"'
+  ARGS: \((?:[^()"]|"(?:[^"\\\n]|\\.)*"|\((?:[^()"]|"[^"\n]*")*\))*\)
+  ANNOTATIONS: (?:@[\w.]+(?:\s*{{ARGS}})?\s*)*
+  CLASS_NEXT: '{{ANNOTATIONS}}(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*(?:class|interface|record)\b'
+  METHOD_NAME: '^\s*{{ANNOTATIONS}}[^;{}=(@]*?\b(\w+)\s*\('
+
+rules:
+  - id: java-spring-class-mapping
+    kind: prefix-scope
+    languages: [java]
+    pattern: '@RequestMapping\s*(?<args>{{ARGS}})'
+    after: "{{CLASS_NEXT}}"
+    fields:
+      path:
+        - { from: args, pattern: '^\(\s*\{?\s*({{STR}})' }
+        - { from: args, pattern: '\b(?:value|path)\s*=\s*\{?\s*({{STR}})' }
+
+  - id: java-spring-mapping
+    kind: route
+    framework: spring
+    languages: [java]
+    pattern: '@(?<verb>Get|Post|Put|Delete|Patch|Request)Mapping\b[ \t]*(?<args>{{ARGS}})?'
+    notAfter: "{{CLASS_NEXT}}"
+    methodMap: { REQUEST: ANY }
+    fields:
+      path:
+        - { from: args, pattern: '^\(\s*\{?\s*({{STR}})' }
+        - { from: args, pattern: '\b(?:value|path)\s*=\s*\{?\s*({{STR}})' }
+      method:
+        - { from: args, pattern: '\bRequestMethod\.([A-Z]+)', all: true }
+      handler:
+        - { from: after, pattern: "{{METHOD_NAME}}" }
+
+  - id: java-webservlet
+    kind: route
+    framework: servlet
+    languages: [java]
+    pattern: '@WebServlet\s*(?<args>{{ARGS}})'
+    method: ANY
+    fields:
+      path:
+        - { from: args, pattern: '^\(\s*\{?\s*({{STR}})' }
+        - { from: args, pattern: '\b(?:value|urlPatterns)\s*=\s*\{?\s*({{STR}})' }
+      handler:
+        - { from: after, pattern: '^\s*{{ANNOTATIONS}}[^;{}=(]*?\bclass\s+(\w+)' }
+
+  - id: java-hint-annotation
+    kind: hint
+    scope: entry
+    languages: [java]
+    pattern: '@(?:PreAuthorize|PostAuthorize|Secured|RolesAllowed|PermitAll|DenyAll)\b(?:\s*\([^\n]{0,60})?'
+
+  - id: java-hint-class-annotation
+    kind: hint
+    scope: block
+    languages: [java]
+    pattern: '@(?:PreAuthorize|Secured|RolesAllowed|PermitAll|DenyAll)\b(?:\s*\([^\n]{0,60})?'

@@ -1,0 +1,93 @@
+# Entry rules: net/http, gorilla/mux, gin, echo, chi, fiber.
+definitions:
+  STR: (?:"[^"\n]*"|`[^`\n]*`)
+  RECV: (?<![\w.)\]])(?<recv>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)
+  HANDLER: (?<handler>[A-Za-z_][\w.]*)
+  QUOTED_VERB: '"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"'
+
+rules:
+  - id: go-handle
+    kind: route
+    framework: net/http
+    frameworks:
+      - { filePattern: 'gorilla/mux', framework: gorilla }
+      - { filePattern: 'go-chi/chi', framework: chi }
+    languages: [go]
+    pattern: '{{RECV}}\.(?:HandleFunc|Handle)\(\s*(?<path>{{STR}})\s*,\s*{{HANDLER}}?'
+    pathPattern: '^(?:[A-Z]{3,7} )?(?:[/{]|[A-Za-z0-9.-]+/)'
+    methodInPath: true
+    method: ANY
+    fields:
+      method:
+        - { from: rest, pattern: "{{QUOTED_VERB}}", all: true, sameLine: true }
+
+  - id: go-upper-verb
+    kind: route
+    framework: gin-style
+    frameworks:
+      - { filePattern: 'gin-gonic/gin', framework: gin }
+      - { filePattern: 'labstack/echo', framework: echo }
+    languages: [go]
+    pattern: '{{RECV}}\.(?<verb>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE|Any)\(\s*(?<path>{{STR}})\s*,\s*{{HANDLER}}?'
+    pathPattern: '^(?:/|$|:|\*)'
+
+  - id: go-title-verb
+    kind: route
+    framework: chi
+    frameworks:
+      - { filePattern: 'gofiber/fiber', framework: fiber }
+    languages: [go]
+    filePattern: 'go-chi/chi|gofiber/fiber|\bchi\.(?:Router|NewRouter|Mux)\b|\bfiber\.New\b'
+    pattern: '{{RECV}}\.(?<verb>Get|Post|Put|Delete|Patch|Head|Options|Connect|Trace|All)\(\s*(?<path>{{STR}})\s*,\s*{{HANDLER}}?'
+    pathPattern: '^(?:/|\*)'
+    methodMap: { ALL: ANY }
+
+  - id: go-method-argument
+    kind: route
+    framework: go-router
+    frameworks:
+      - { filePattern: 'gin-gonic/gin', framework: gin }
+      - { filePattern: 'go-chi/chi', framework: chi }
+      - { filePattern: 'labstack/echo', framework: echo }
+    languages: [go]
+    pattern: '{{RECV}}\.(?:Method|MethodFunc|Handle|Add)\(\s*"(?<verb>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*,\s*(?<path>{{STR}})\s*,\s*{{HANDLER}}?'
+
+  - id: go-group
+    kind: prefix-receiver
+    languages: [go]
+    pattern: '(?<![\w.])(?<name>[A-Za-z_]\w*)\s*:?=\s*(?<parent>[A-Za-z_][\w.]*)\.Group\(\s*(?<path>{{STR}})'
+
+  - id: go-route-block
+    kind: prefix-scope
+    languages: [go]
+    pattern: '\.Route\(\s*(?<path>{{STR}})\s*,\s*func\b'
+
+  - id: go-mount
+    kind: mount
+    framework: chi
+    languages: [go]
+    pattern: '{{RECV}}\.Mount\(\s*(?<path>{{STR}})\s*,\s*{{HANDLER}}?'
+    method: USE
+
+  - id: go-pprof-import
+    kind: route
+    framework: net/http
+    languages: [go]
+    pattern: '^[ \t]*(?:import\s+)?_\s+"net/http/pprof"'
+    pathConst: /debug/pprof/
+    method: ANY
+    note: Importing net/http/pprof registers the profiling handlers on the default mux.
+
+  - id: go-hint-middleware
+    kind: hint
+    scope: following
+    languages: [go]
+    flags: i
+    pattern: '\b[A-Za-z_][\w.]*\.Use\(\s*[\w.]*(?:auth|jwt|login|session|token|admin|guard|permission|require)[\w.]*(?:\([^()\n]{0,60}\))?'
+
+  - id: go-hint-wrapped-handler
+    kind: hint
+    scope: entry
+    languages: [go]
+    flags: i
+    pattern: '(?<=,\s*)[\w.]*(?:auth|jwt|login|session|admin|guard|permission|require)[\w.]*\('

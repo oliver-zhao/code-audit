@@ -1,0 +1,26 @@
+{
+  "project": "csharp-aspnet-tickets",
+  "entries": [
+    ["Program.cs", 31, "mount", "USE", ""],
+    ["Program.cs", 32, "mount", "USE", ""],
+    ["Program.cs", 34, "route", "GET", "/healthz"],
+    ["Program.cs", 35, "route", "GET", "/admin/run"],
+    ["Controllers/TicketsController.cs", 31, "route", "GET", "api/tickets/search"],
+    ["Controllers/TicketsController.cs", 39, "route", "GET", "api/tickets/by-status"],
+    ["Controllers/TicketsController.cs", 48, "route", "GET", "api/tickets/by-queue"],
+    ["Controllers/TicketsController.cs", 55, "route", "GET", "api/tickets/by-owner"],
+    ["Controllers/TicketsController.cs", 62, "route", "GET", "api/tickets/{id:int}/attachment"],
+    ["Controllers/TicketsController.cs", 69, "route", "GET", "api/tickets/{id:int}/attachment-file"],
+    ["Controllers/TicketsController.cs", 81, "route", "POST", "api/tickets/{id:int}/export"],
+    ["Controllers/TicketsController.cs", 89, "route", "POST", "api/tickets/{id:int}/export-archive"],
+    ["Controllers/TicketsController.cs", 98, "route", "POST", "api/tickets/import"],
+    ["Controllers/TicketsController.cs", 106, "route", "POST", "api/tickets/import-batch"],
+    ["Controllers/TicketsController.cs", 116, "route", "GET", "api/tickets/{id:int}/print"],
+    ["Controllers/TicketsController.cs", 122, "route", "GET", "api/tickets/{id:int}/print-label"],
+    ["Controllers/TicketsController.cs", 129, "route", "GET", "api/tickets/go"],
+    ["Controllers/TicketsController.cs", 136, "route", "GET", "api/tickets/go-local"],
+    ["Controllers/TicketsController.cs", 142, "route", "POST", "api/tickets/{id:int}/token"],
+    ["Controllers/TicketsController.cs", 150, "route", "POST", "api/tickets/{id:int}/share-token"],
+    ["Controllers/TicketsController.cs", 157, "route", "GET", "api/tickets/{id:int}/checksum"]
+  ]
+}

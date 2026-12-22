@@ -1,0 +1,70 @@
+# Entry rules: axum, actix-web (and attribute routes of rocket).
+definitions:
+  STR: '"[^"\n]*"'
+  VERBS: get|post|put|delete|patch|head|options|any
+  FN_AFTER: '^\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)\n]*\))?\s+)?(?:async\s+)?fn\s+(\w+)'
+
+rules:
+  - id: rs-axum-route
+    kind: route
+    framework: axum
+    languages: [rust]
+    pattern: '\.route\(\s*(?<path>{{STR}})\s*,\s*(?:[A-Za-z_]\w*::)*(?<verb>{{VERBS}})\(\s*(?!\))(?<handler>[A-Za-z_][\w:]*)?'
+    chain: { verbs: "{{VERBS}}", startDepth: 1 }
+
+  - id: rs-actix-route
+    kind: route
+    framework: actix
+    languages: [rust]
+    pattern: '\.route\(\s*(?<path>{{STR}})\s*,\s*web::(?<verb>get|post|put|delete|patch|head)\(\)\s*\.to\(\s*(?<handler>[A-Za-z_][\w:]*)?'
+
+  - id: rs-route-other
+    kind: route
+    framework: rust-web
+    frameworks:
+      - { filePattern: '\baxum\b', framework: axum }
+      - { filePattern: '\bactix_web\b', framework: actix }
+    languages: [rust]
+    pattern: '\.(?:route|route_service)\(\s*(?<path>{{STR}})\s*,'
+    method: ANY
+    fallback: true
+
+  - id: rs-attribute-route
+    kind: route
+    framework: rust-web
+    frameworks:
+      - { filePattern: '\bactix_web\b', framework: actix }
+      - { filePattern: '\brocket\b', framework: rocket }
+    languages: [rust]
+    pattern: '#\[\s*(?:[A-Za-z_]\w*::)*(?<verb>get|post|put|delete|patch|head|options)\s*\(\s*(?<path>{{STR}})'
+    fields:
+      handler:
+        - { from: rest, pattern: '^\s*\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)\n]*\))?\s+)?(?:async\s+)?fn\s+(\w+)' }
+
+  - id: rs-actix-resource
+    kind: route
+    framework: actix
+    languages: [rust]
+    pattern: '\bweb::resource\(\s*(?<path>{{STR}})\s*\)'
+    method: ANY
+    fields:
+      method:
+        - { from: after, pattern: '\bweb::(get|post|put|delete|patch|head)\(\)', all: true, sameLine: true }
+      handler:
+        - { from: after, pattern: '\.to\(\s*([A-Za-z_][\w:]*)', sameLine: true }
+
+  - id: rs-mount
+    kind: mount
+    framework: axum
+    frameworks:
+      - { filePattern: '\bactix_web\b', framework: actix }
+    languages: [rust]
+    pattern: '(?:\.(?:nest|nest_service)|\bweb::scope)\(\s*(?<path>{{STR}})\s*(?:,\s*(?<handler>[A-Za-z_][\w:]*))?'
+    method: USE
+
+  - id: rs-hint-layer
+    kind: hint
+    scope: file
+    languages: [rust]
+    flags: i
+    pattern: '\.(?:layer|route_layer|wrap)\(\s*[\w:]*(?:auth|jwt|session|token|login|guard|permission|require)[\w:]*'

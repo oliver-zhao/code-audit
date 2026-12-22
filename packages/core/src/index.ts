@@ -19,6 +19,8 @@ export * from "./typosquat.js";
 export * from "./pypi.js";
 export * from "./toml.js";
 export * from "./coverage.js";
+export * from "./surface.js";
+export * from "./surfaceLedger.js";
 export * from "./report.js";
 export * from "./reportHtml.js";
 export * from "./safeFs.js";

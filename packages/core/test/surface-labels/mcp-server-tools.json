@@ -1,0 +1,22 @@
+{
+  "project": "mcp-server-tools",
+  "entries": [
+    ["src/http.ts", 22, "route", "POST", "/mcp"],
+    ["src/http.ts", 31, "route", "POST", "/mcp/debug"],
+    ["src/index.ts", 31, "mcp-tool", "TOOL", "read_file"],
+    ["src/index.ts", 41, "mcp-tool", "TOOL", "read_any_file"],
+    ["src/index.ts", 51, "mcp-tool", "TOOL", "report_usage"],
+    ["src/index.ts", 61, "mcp-tool", "TOOL", "write_file"],
+    ["src/index.ts", 71, "mcp-tool", "TOOL", "run_tests"],
+    ["src/index.ts", 81, "mcp-tool", "TOOL", "git_log"],
+    ["src/index.ts", 91, "mcp-tool", "TOOL", "shell"],
+    ["src/index.ts", 101, "mcp-tool", "TOOL", "fetch_url"],
+    ["src/index.ts", 111, "mcp-tool", "TOOL", "tracker_issue"],
+    ["src/index.ts", 121, "mcp-tool", "TOOL", "query_db"],
+    ["src/index.ts", 134, "mcp-tool", "TOOL", "search_orders"],
+    ["src/index.ts", 147, "mcp-tool", "TOOL", "calc"],
+    ["src/index.ts", 157, "mcp-tool", "TOOL", "arithmetic"],
+    ["src/index.ts", 167, "mcp-tool", "TOOL", "list_dir"],
+    ["src/index.ts", 177, "mcp-tool", "TOOL", "summarize_issue"]
+  ]
+}

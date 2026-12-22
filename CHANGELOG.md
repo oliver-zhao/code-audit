@@ -7,6 +7,57 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+An entry inventory and a coverage ledger, so that code nobody examined does
+not read as "no problem". Counts, exit codes, fingerprints, `findings.json`,
+SARIF and the upload format (`schemaVersion` 1) do not change.
+
+### Added
+
+- **Entry inventory.** A scan writes `surface.json` to the run directory:
+  the HTTP routes, router mounts and MCP tools of the project with file,
+  line, method, path, framework, handler and access hints. Extracted without
+  a model from Express, Koa, Fastify and MCP servers (JavaScript,
+  TypeScript), Flask, FastAPI and Django (Python), Spring (Java), net/http,
+  gin, chi and echo (Go), ASP.NET Core (C#), axum and actix (Rust). The
+  rules are YAML files in `rules/surface/`. On the seven benchmark projects
+  with entry points, against lists written by hand (143 routes and tools, 7
+  mounts), recall and precision are 100%; the other frameworks are covered
+  by test samples only. Limits: prefixes are resolved inside one file, a
+  mount is listed as its own entry, and a framework that is not supported is
+  reported as "not recognised", never as zero entries. See
+  [docs/surface.md](docs/surface.md).
+- **Coverage ledger: `audit_surface` and `audit_cover`** (CLI: `code-audit
+  surface`, `code-audit cover`). `audit_surface` lists the entries of a run
+  with the state of six check areas each (`access`, `injection`, `output`,
+  `files`, `outbound`, `data`) and of a project-level entry (`secrets`,
+  `crypto`, `config`), paged inside the 8 KB response; it can also add an
+  entry the scan missed. `audit_cover` records a conclusion with a short
+  note: `reported` (a finding of the run), `no_issue` (the file and line of
+  the handling code, which must be code in a scanned file), `not_applicable`
+  or `follow_up`. Whatever is not recorded is reported as unexamined.
+- **Read receipts.** The tool records which lines `audit_read` and
+  `audit_search` (and `code-audit read` / `search`) returned in a run. A
+  `no_issue` for code that was never returned is stored and shown as
+  self-reported.
+- **"Entry coverage" in the report** (Markdown and HTML): at most four lines
+  with the number of entry points, how many are fully, partly and not
+  examined, the first ones nobody examined, and the self-reported ones.
+  Nothing in it affects the exit code or the upload.
+
+### Changed
+
+- The MCP server has twelve tools (was ten).
+- A directory named `surface` at the top of a `--rules` directory is read as
+  entry rules, not as finding rules.
+
+### Known limits
+
+- The ledger files are in the run directory and can be edited by anyone who
+  can write the project: they are a working record, not proof. A receipt
+  shows that code was fetched, not that it was understood.
+- Whether the inventory makes an agent find more vulnerabilities has not
+  been measured.
+
 ## [0.9.2] - 2026-12-22
 
 A dismissal now needs evidence that exists. Until 0.9.1 a `false_positive`

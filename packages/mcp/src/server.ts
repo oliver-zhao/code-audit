@@ -59,6 +59,7 @@ import {
   type VerdictStatus,
   redactText,
 } from "@s2stech/code-audit-core";
+import { noteReads, registerSurfaceTools } from "./surfaceTools.js";
 
 export const MCP_SERVER_NAME = "code-audit";
 /** The server reports the version of the tool it belongs to. */
@@ -321,6 +322,16 @@ function capPayload(value: unknown, maxBytes = MAX_RESPONSE_BYTES): string {
 
   const limit = Math.max(0, maxBytes - 64);
   return `${text.slice(0, limit)}\n... [truncated at ${maxBytes} bytes]`;
+}
+
+/** A payload as the client receives it, after the response cap. */
+function deliveredPayload(value: Record<string, unknown>): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(capPayload(neutralizePayload(value)));
+    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
 }
 
 function trackedRoot(runId: string): string | undefined {
@@ -984,14 +995,9 @@ function readTool(base: ServerBase, args: Record<string, unknown>): unknown {
   const start = typeof args.startLine === "number" ? args.startLine : typeof args.start_line === "number" ? args.start_line : 1;
   const end =
     typeof args.endLine === "number" ? args.endLine : typeof args.end_line === "number" ? args.end_line : undefined;
-  const snippet = readSnippet(
-    runId,
-    file,
-    start,
-    end,
-    lookupOptions(base, runId, args),
-  );
-  return {
+  const options = lookupOptions(base, runId, args);
+  const snippet = readSnippet(runId, file, start, end, options);
+  const payload = (notices: string[]): Record<string, unknown> => ({
     run_id: runId,
     file: snippet.file,
     start_line: snippet.startLine,
@@ -999,18 +1005,25 @@ function readTool(base: ServerBase, args: Record<string, unknown>): unknown {
     total_lines: snippet.totalLines,
     truncated: snippet.truncated,
     root: snippet.root,
-    ...(snippet.notices.length > 0 ? { notices: snippet.notices } : {}),
+    ...(notices.length > 0 ? { notices } : {}),
     // File content carries no verdict; the flag is accepted for symmetry.
     ...(args.blind === true ? { blind: true } : {}),
     untrusted_content: true,
     note: TRUSTED_NOTE,
     content: wrapContent(snippet.content),
-  };
+  });
+  // Read receipt (see audit_cover): only for lines that fit the response.
+  // A range too large for the cap comes back without content.
+  const result = payload(snippet.notices);
+  if (typeof deliveredPayload(result).content !== "string") return result;
+  const receiptNotice = noteReads(runId, [{ file: snippet.file, startLine: snippet.startLine, endLine: snippet.endLine }], options);
+  return receiptNotice ? payload([...snippet.notices, receiptNotice]) : result;
 }
 
 function searchTool(base: ServerBase, args: Record<string, unknown>): unknown {
   const runId = String(args.run_id ?? "");
   const pattern = String(args.pattern ?? "");
+  const options = lookupOptions(base, runId, args);
   const result = searchCode(
     runId,
     {
@@ -1022,9 +1035,9 @@ function searchTool(base: ServerBase, args: Record<string, unknown>): unknown {
           ? Math.trunc(args.maxResults)
           : undefined,
     },
-    lookupOptions(base, runId, args),
+    options,
   );
-  return {
+  const response: Record<string, unknown> = {
     run_id: runId,
     pattern: result.pattern,
     total: result.total,
@@ -1041,6 +1054,17 @@ function searchTool(base: ServerBase, args: Record<string, unknown>): unknown {
       text: wrapContent(match.text),
     })),
   };
+  // Read receipt (see audit_cover): a match shows one line, and only the
+  // matches that fit the response were shown.
+  const shown = deliveredPayload(response).matches;
+  const shownCount = Array.isArray(shown) ? shown.length : 0;
+  const receiptNotice = noteReads(
+    runId,
+    result.matches.slice(0, shownCount).map((match) => ({ file: match.file, startLine: match.line, endLine: match.line })),
+    options,
+  );
+  if (receiptNotice) response.notices = [...result.notices, receiptNotice];
+  return response;
 }
 
 function verdictTool(base: ServerBase, args: Record<string, unknown>): unknown {
@@ -1669,6 +1693,17 @@ export function createAuditServer(options: AuditServerOptions = {}): McpServer {
     },
     safeTool((args) => verdictTool(base, args)),
   );
+
+  registerSurfaceTools(server, {
+    safeTool,
+    wrapContent,
+    lookupOptions: (runId, args) => lookupOptions(base, runId, args),
+    encodeCursor,
+    decodeCursor,
+    runIdShape,
+    runIdRule: RUN_ID_RULE,
+    trustedNote: TRUSTED_NOTE,
+  });
 
   server.registerTool(
     "audit_add_finding",

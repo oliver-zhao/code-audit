@@ -1,0 +1,170 @@
+# Entry rules: Flask, FastAPI (and other decorator routers), Django, MCP.
+definitions:
+  STR: (?:[rRbBuUfF]{0,2}"[^"\n]*"|[rRbBuUfF]{0,2}'[^'\n]*')
+  HTTP_VERB: '[''"](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)[''"]'
+  DEF_AFTER: '^\s*(?:@[^\n]*\n\s*)*(?:async\s+)?def\s+(\w+)'
+
+rules:
+  - id: py-decorator-route
+    kind: route
+    framework: python-web
+    frameworks:
+      - { filePattern: '\bfastapi\b', framework: fastapi }
+      - { filePattern: '\b(?:flask|quart)\b', framework: flask }
+      - { filePattern: '\bstarlette\b', framework: starlette }
+      - { filePattern: '\bsanic\b', framework: sanic }
+      - { filePattern: '\baiohttp\b', framework: aiohttp }
+      - { filePattern: '\bbottle\b', framework: bottle }
+    languages: [python]
+    pattern: '^[ \t]*@\s*(?<recv>[A-Za-z_][\w.]*)\.(?<verb>route|get|post|put|delete|patch|head|options|api_route|websocket|websocket_route)\(\s*(?<path>{{STR}})'
+    pathPattern: '^(?:/|$|<|\{)'
+    methodMap: { ROUTE: GET, API_ROUTE: GET, WEBSOCKET: WS, WEBSOCKET_ROUTE: WS }
+    fields:
+      method:
+        - { from: call, pattern: "{{HTTP_VERB}}", all: true }
+      handler:
+        - { from: rest, pattern: "{{DEF_AFTER}}" }
+
+  - id: py-add-route
+    kind: route
+    framework: python-web
+    frameworks:
+      - { filePattern: '\bfastapi\b', framework: fastapi }
+      - { filePattern: '\b(?:flask|quart)\b', framework: flask }
+      - { filePattern: '\bstarlette\b', framework: starlette }
+      - { filePattern: '\baiohttp\b', framework: aiohttp }
+    languages: [python]
+    pattern: '(?<recv>[A-Za-z_][\w.]*)\.add_(?<verb>url_rule|api_route|route|websocket_route|get|post|put|delete|patch)\(\s*(?<path>{{STR}})'
+    pathPattern: '^(?:/|$|<|\{)'
+    methodMap: { URL_RULE: GET, API_ROUTE: GET, ROUTE: ANY, WEBSOCKET_ROUTE: WS }
+    fields:
+      method:
+        - { from: call, pattern: "{{HTTP_VERB}}", all: true }
+      handler:
+        - { from: call, pattern: '\b(?:view_func|endpoint|handler)\s*=\s*([A-Za-z_][\w.]*)' }
+        - { from: call, pattern: '^\s*,\s*([A-Za-z_][\w.]*)\s*[,)]?' }
+
+  - id: py-router-prefix
+    kind: prefix-receiver
+    languages: [python]
+    pattern: '^[ \t]*(?<name>[A-Za-z_]\w*)\s*(?::[^=\n]*)?=\s*(?:[\w.]*\.)?(?:Blueprint|APIRouter)\('
+    fields:
+      path:
+        - { from: call, pattern: '\b(?:url_prefix|prefix)\s*=\s*({{STR}})' }
+
+  - id: py-mount
+    kind: mount
+    framework: python-web
+    frameworks:
+      - { filePattern: '\bfastapi\b', framework: fastapi }
+      - { filePattern: '\b(?:flask|quart)\b', framework: flask }
+      - { filePattern: '\bstarlette\b', framework: starlette }
+    languages: [python]
+    pattern: '\.(?:register_blueprint|include_router)\(\s*(?<handler>[A-Za-z_][\w.]*)'
+    method: USE
+    fields:
+      path:
+        - { from: call, pattern: '\b(?:url_prefix|prefix)\s*=\s*({{STR}})' }
+    note: The routes of the mounted router are listed in the file that declares them, without this prefix.
+
+  - id: py-mount-app
+    kind: mount
+    framework: python-web
+    frameworks:
+      - { filePattern: '\bfastapi\b', framework: fastapi }
+      - { filePattern: '\bstarlette\b', framework: starlette }
+    languages: [python]
+    filePattern: '\b(?:fastapi|starlette)\b'
+    pattern: '\.mount\(\s*(?<path>{{STR}})\s*,\s*(?<handler>[A-Za-z_][\w.]*)?'
+    pathPattern: '^/'
+    method: USE
+
+  - id: py-django-include
+    kind: mount
+    framework: django
+    languages: [python]
+    filePattern: '\burlpatterns\b'
+    pattern: '(?<![\w.])(?:path|re_path|url)\(\s*(?<path>{{STR}})\s*,\s*include\(\s*(?<handler>[^()\n]{1,120})\)'
+    method: USE
+    note: The included URL configuration is listed in its own file, without this prefix.
+
+  - id: py-django-url
+    kind: route
+    framework: django
+    languages: [python]
+    filePattern: '\burlpatterns\b'
+    pattern: '(?<![\w.])(?:path|re_path|url)\(\s*(?<path>{{STR}})\s*,\s*(?!include\b)(?<handler>[A-Za-z_][\w.]*)'
+    method: ANY
+
+  - id: py-mcp-tool
+    kind: mcp-tool
+    framework: mcp
+    languages: [python]
+    filePattern: '\b(?:FastMCP|mcp)\b'
+    pattern: '^[ \t]*@\s*(?<recv>[A-Za-z_][\w.]*)\.tool\(\s*(?:name\s*=\s*)?(?<path>{{STR}})?'
+    method: TOOL
+    pathFromHandler: true
+    requires: [path]
+    fields:
+      path:
+        - { from: call, pattern: '\bname\s*=\s*({{STR}})' }
+      handler:
+        - { from: rest, pattern: "{{DEF_AFTER}}" }
+
+  - id: py-mcp-tool-bare
+    kind: mcp-tool
+    framework: mcp
+    languages: [python]
+    filePattern: '\b(?:FastMCP|mcp)\b'
+    pattern: '^[ \t]*@\s*(?<recv>[A-Za-z_][\w.]*)\.tool[ \t]*$'
+    method: TOOL
+    pathFromHandler: true
+    requires: [path]
+    fields:
+      handler:
+        - { from: after, pattern: "{{DEF_AFTER}}" }
+
+  - id: py-mcp-resource
+    kind: mcp-resource
+    framework: mcp
+    languages: [python]
+    filePattern: '\b(?:FastMCP|mcp)\b'
+    pattern: '^[ \t]*@\s*(?<recv>[A-Za-z_][\w.]*)\.resource\(\s*(?<path>{{STR}})'
+    method: RESOURCE
+    fields:
+      handler:
+        - { from: rest, pattern: "{{DEF_AFTER}}" }
+
+  - id: py-mcp-prompt
+    kind: mcp-prompt
+    framework: mcp
+    languages: [python]
+    filePattern: '\b(?:FastMCP|mcp)\b'
+    pattern: '^[ \t]*@\s*(?<recv>[A-Za-z_][\w.]*)\.prompt\(\s*(?:name\s*=\s*)?(?<path>{{STR}})?'
+    method: PROMPT
+    pathFromHandler: true
+    requires: [path]
+    fields:
+      handler:
+        - { from: rest, pattern: "{{DEF_AFTER}}" }
+
+  - id: py-hint-decorator
+    kind: hint
+    scope: entry
+    languages: [python]
+    flags: i
+    pattern: '^[ \t]*@\s*[\w.]*(?:login_required|auth|permission|roles?_|require|jwt|token|protected|admin|staff|csrf)[\w.]*(?:\([^()\n]{0,60}\))?'
+
+  - id: py-hint-depends
+    kind: hint
+    scope: entry
+    languages: [python]
+    flags: i
+    pattern: '\b(?:Depends|Security)\(\s*[\w.]*(?:auth|user|token|current|verify|permission|admin|api_key|oauth)[\w.]*'
+
+  - id: py-hint-before-request
+    kind: hint
+    scope: file
+    languages: [python]
+    flags: i
+    pattern: '^[ \t]*@\s*[\w.]+\.before_request\b'

@@ -24,6 +24,7 @@ import {
   type InventoryFile,
 } from "./inventory.js";
 import { defaultRulesDir, LATEST_OUTPUT_FILES, TOOL_VERSION } from "./meta.js";
+import { entryCoverageReport, surfaceCoverageOfRunDir } from "./surfaceLedger.js";
 import { applyPathContext, countPathContexts } from "./pathContext.js";
 import {
   PathJailError,
@@ -3853,6 +3854,7 @@ function reportContextOf(run: LoadedRun): ReportContext {
         warnings: [...(Array.isArray(run.run.warnings) ? run.run.warnings : []), ...run.verdictWarnings],
       }
     : run.run;
+  const entryCoverage = entryCoverageReport(surfaceCoverageOfRunDir(run.runDir));
   return buildReportContext(runRecord, {
     findings: effectiveFindings(run),
     hotspots: effectiveHotspots(run),
@@ -3861,6 +3863,7 @@ function reportContextOf(run: LoadedRun): ReportContext {
     reviewStats: reviewStats(run),
     reviewers,
     agentReviewed,
+    ...(entryCoverage ? { entryCoverage } : {}),
   });
 }
 

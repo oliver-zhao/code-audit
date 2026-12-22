@@ -477,6 +477,9 @@ function listYamlFiles(dir: string): string[] {
         // Opengrep/Semgrep-syntax rules live under rules/opengrep and use a
         // different schema; they are loaded by the external adapter instead.
         if (entry.name === "opengrep") continue;
+        // Entry rules (rules/surface) describe where a project takes
+        // requests, not findings; `surface.ts` loads them.
+        if (entry.name === "surface" && current === dir) continue;
         walk(abs);
       } else if (
         entry.isFile() &&

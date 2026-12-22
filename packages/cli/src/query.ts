@@ -7,8 +7,17 @@ import {
   VERDICT_STATUSES,
   VERDICT_ROLES,
   INDEPENDENCE_KINDS,
+  CHECK_AREAS,
+  COVER_CONCLUSIONS,
+  PROJECT_AREAS,
+  PROJECT_ENTRY,
   addFinding,
+  addSurfaceEntry,
+  filterSurfaceCoverage,
   queryRunFindings,
+  recordCoverage,
+  recordReadReceipts,
+  surfaceCoverage,
   readSnippet,
   recordVerdict,
   renderRunReport,
@@ -289,6 +298,8 @@ function runReadCommand(args: string[]): number {
     endValue ? parseInteger(endValue, "--end") || undefined : undefined,
     runOptions(parsed),
   );
+  // Read receipt (see `cover`): what the tool handed out in this run.
+  recordReadReceipts(parsed.ref, [{ file: snippet.file, startLine: snippet.startLine, endLine: snippet.endLine }], runOptions(parsed));
   printNotices(snippet.notices);
   if (parsed.json) {
     printJson(snippet);
@@ -323,6 +334,11 @@ function runSearchCommand(args: string[]): number {
       maxResults: maxValue ? parseInteger(maxValue, "--max-results") || 1 : 50,
       ...(timeoutValue ? { timeoutMs: parseInteger(timeoutValue, "--timeout-ms") || 1 } : {}),
     },
+    runOptions(parsed),
+  );
+  recordReadReceipts(
+    parsed.ref,
+    result.matches.map((match) => ({ file: match.file, startLine: match.line, endLine: match.line })),
     runOptions(parsed),
   );
   printNotices(result.notices);
@@ -567,6 +583,159 @@ export async function runVerifyFixCommand(args: string[]): Promise<number> {
   return result.passed ? 0 : 1;
 }
 
+/** `surface`: the entries of a run and what was concluded about them. */
+function runSurfaceCommand(args: string[]): number {
+  const parsed = parseRunCommand(
+    args,
+    ["state", "kind", "file", "without-hint", "entry", "add-file", "add-line", "add-path", "add-method", "add-kind", "add-handler", "note", "reviewer"],
+    1,
+    "surface",
+    ["without-hint"],
+  );
+  const options = runOptions(parsed);
+  const addFile = single(parsed.flags, "add-file");
+  let addedId: string | undefined;
+  if (addFile !== undefined) {
+    const addPath = single(parsed.flags, "add-path");
+    const addLine = single(parsed.flags, "add-line");
+    if (addPath === undefined || addLine === undefined) throw new QueryError("surface --add-file needs --add-line and --add-path");
+    const added = addSurfaceEntry(
+      parsed.ref,
+      {
+        file: addFile,
+        line: parseInteger(addLine, "--add-line"),
+        path: addPath,
+        kind: single(parsed.flags, "add-kind"),
+        method: single(parsed.flags, "add-method"),
+        handler: single(parsed.flags, "add-handler"),
+        note: single(parsed.flags, "note"),
+        reviewer: single(parsed.flags, "reviewer"),
+      },
+      options,
+    );
+    addedId = added.entry.id;
+  }
+  const coverage = surfaceCoverage(parsed.ref, options);
+  const stateValue = single(parsed.flags, "state");
+  const wanted = single(parsed.flags, "entry");
+  const items =
+    wanted !== undefined
+      ? wanted === PROJECT_ENTRY
+        ? [coverage.project]
+        : coverage.entries.filter((item) => item.entry.id === wanted)
+      : filterSurfaceCoverage(coverage, {
+          state: stateValue ? assertChoice(stateValue, ["all", "open", "unexamined", "self_reported"] as const, "--state") : "all",
+          ...(single(parsed.flags, "kind") ? { kind: single(parsed.flags, "kind") } : {}),
+          ...(single(parsed.flags, "file") ? { file: single(parsed.flags, "file") } : {}),
+          ...(parsed.flags.has("without-hint") ? { withoutHint: true } : {}),
+        });
+  if (wanted !== undefined && items.length === 0) throw new QueryError(`surface: unknown entry ${wanted}`);
+  printNotices(coverage.notices);
+  if (parsed.json) {
+    printJson({
+      run_id: parsed.ref,
+      ...(addedId ? { added: addedId } : {}),
+      available: coverage.available,
+      summary: coverage.summary,
+      project: coverage.project,
+      languages: coverage.languages,
+      unrecognised: coverage.unrecognised,
+      unsupportedLanguages: coverage.unsupportedLanguages,
+      ...(coverage.truncated ? { truncated: coverage.truncated } : {}),
+      total: items.length,
+      entries: items,
+    });
+    return 0;
+  }
+  const out = (text: string): void => void process.stdout.write(`${text}\n`);
+  if (addedId) out(`Added entry ${addedId}`);
+  if (!coverage.available) {
+    out("This run has no entry inventory (made by a version without one, or the file is not usable).");
+  }
+  const summary = coverage.summary;
+  out(
+    `Entries: ${summary.entries} (fully examined ${summary.complete}, partly ${summary.partial}, unexamined ${summary.unexamined}; ` +
+      `self-reported ${summary.selfReported}, follow-up ${summary.followUp}, added by a reviewer ${summary.addedByReviewer})`,
+  );
+  if (coverage.available && summary.entries === 0) {
+    out("No entry was recognised. That does not mean the project has none: its frameworks may not be supported.");
+  }
+  if (coverage.unrecognised.length > 0) out(`Not recognised (source files, no entry): ${coverage.unrecognised.join(", ")}`);
+  if (coverage.unsupportedLanguages.length > 0) out(`No entry rules for: ${coverage.unsupportedLanguages.join(", ")}`);
+  if (coverage.truncated) {
+    out(`Incomplete (${coverage.truncated.reason}): ${coverage.truncated.droppedEntries} entr(ies) left out, ${coverage.truncated.unreadFiles} file(s) not read`);
+  }
+  const stateText = (item: (typeof items)[number]): string =>
+    item.areas
+      .map((area) => `${area.area}=${area.state === "no_issue" && area.selfReported ? "no_issue(self-reported)" : area.state}${area.finding ? `:${area.finding}` : ""}`)
+      .join(" ");
+  if (wanted === undefined) out(`${PROJECT_ENTRY}: ${stateText(coverage.project)}`);
+  for (const item of items) {
+    const entry = item.entry;
+    if (entry.id === PROJECT_ENTRY) {
+      out(`${PROJECT_ENTRY}: ${stateText(item)}`);
+    } else {
+      out(
+        `${entry.id} ${entry.kind} ${entry.method ?? ""} ${entry.path ?? ""}  ${entry.file}:${entry.line}` +
+          `${entry.handler ? ` -> ${entry.handler}` : ""}${entry.origin === "reviewer" ? " [added by a reviewer]" : ""}`,
+      );
+      if (entry.authHints && entry.authHints.length > 0) out(`    access hints (not proof of protection): ${entry.authHints.join("; ")}`);
+      out(`    ${item.status}: ${stateText(item)}`);
+    }
+    if (wanted !== undefined) {
+      for (const area of item.areas) {
+        if (area.note) out(`    ${area.area}: ${area.note}${area.location ? ` (${area.location.file}:${area.location.line})` : ""}${area.reviewer ? ` [${area.reviewer}]` : ""}`);
+      }
+    }
+  }
+  out("An entry or area without a recorded conclusion is unexamined, not free of problems.");
+  return 0;
+}
+
+/** `cover`: record a conclusion for an entry and check areas. */
+function runCoverCommand(args: string[]): number {
+  const parsed = parseRunCommand(args, ["area", "conclusion", "note", "finding", "file", "line", "reviewer"], 2, "cover");
+  const areas = (parsed.flags.get("area") ?? []).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
+  if (areas.length === 0) {
+    throw new QueryError(`cover requires --area: ${CHECK_AREAS.join(", ")} (for ${PROJECT_ENTRY}: ${PROJECT_AREAS.join(", ")}), or all`);
+  }
+  const conclusion = single(parsed.flags, "conclusion");
+  if (!conclusion) throw new QueryError(`cover requires --conclusion ${COVER_CONCLUSIONS.join("|")}`);
+  const lineValue = single(parsed.flags, "line");
+  const result = recordCoverage(
+    parsed.ref,
+    [
+      {
+        entry: parsed.positionals[1] ?? "",
+        areas,
+        conclusion: assertChoice(conclusion, COVER_CONCLUSIONS, "--conclusion"),
+        ...(single(parsed.flags, "note") !== undefined ? { note: single(parsed.flags, "note") } : {}),
+        ...(single(parsed.flags, "finding") !== undefined ? { finding: single(parsed.flags, "finding") } : {}),
+        ...(single(parsed.flags, "file") !== undefined ? { file: single(parsed.flags, "file") } : {}),
+        ...(lineValue !== undefined ? { line: parseInteger(lineValue, "--line") } : {}),
+      },
+    ],
+    { ...(single(parsed.flags, "reviewer") !== undefined ? { reviewer: single(parsed.flags, "reviewer") } : {}) },
+    runOptions(parsed),
+  );
+  printNotices(result.notices);
+  if (parsed.json) {
+    printJson(result);
+    return 0;
+  }
+  for (const row of result.recorded) {
+    process.stdout.write(
+      `Recorded ${row.entry} ${row.areas.join(",")}: ${row.conclusion}${row.basis === "self_reported" ? " (self-reported)" : ""}${row.finding ? ` ${row.finding}` : ""}\n`,
+    );
+  }
+  for (const line of result.selfReported) process.stderr.write(`note: ${line}\n`);
+  const summary = result.summary;
+  process.stdout.write(
+    `Entries: ${summary.entries} (fully examined ${summary.complete}, partly ${summary.partial}, unexamined ${summary.unexamined})\n`,
+  );
+  return 0;
+}
+
 export function isQueryCommand(command: string): boolean {
   return [
     "status",
@@ -576,6 +745,8 @@ export function isQueryCommand(command: string): boolean {
     "verdict",
     "add-finding",
     "report",
+    "surface",
+    "cover",
   ].includes(command);
 }
 
@@ -595,6 +766,10 @@ export function runQueryCommand(command: string, args: string[]): number {
       return runAddFindingCommand(args);
     case "report":
       return runReportCommand(args);
+    case "surface":
+      return runSurfaceCommand(args);
+    case "cover":
+      return runCoverCommand(args);
     default:
       throw new QueryError(`unknown command: ${command}`);
   }

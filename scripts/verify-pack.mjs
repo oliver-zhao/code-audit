@@ -176,6 +176,8 @@ const EXPECTED_TOOLS = [
   "audit_report",
   "audit_skill",
   "audit_verify_fix",
+  "audit_surface",
+  "audit_cover",
 ];
 check(
   JSON.stringify(tools.map((tool) => tool.name).sort()) === JSON.stringify([...EXPECTED_TOOLS].sort()),

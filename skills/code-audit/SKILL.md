@@ -196,6 +196,30 @@ your tool list whose name ends with the bare name.
    `format: "html"` returns the `path` of `report.html`, the same report as
    one page for a browser, with your verdicts in it.
 
+## Entry coverage
+
+The findings are what the rules matched; they say nothing about the routes
+and tools no rule fired on. After triage, when the user wants a review and
+not only a triage, work through the entry points:
+
+- `audit_surface` lists them (HTTP routes, router mounts, MCP tools) with
+  the check areas still unexamined: `access`, `injection`, `output`, `files`,
+  `outbound`, `data`, plus the entry `project` (`secrets`, `crypto`,
+  `config`). With little budget, start with `without_hint: true` (no access
+  hint; a hint is a place to look, never proof of protection). "Not
+  recognised" means the framework is not supported, not that there are no
+  entries: find them yourself and add them with `add`.
+- Read the handler with `audit_read`, follow it to what it calls, then record
+  with `audit_cover` only what you examined: `reported` (with the finding id;
+  add it first with `audit_add_finding`), `no_issue` (with the file and line
+  of the code that handles or protects it), `not_applicable` (why) or
+  `follow_up` (the missing fact). A `no_issue` for code you did not fetch
+  through `audit_read` / `audit_search` is stored as self-reported.
+- Leave the rest unrecorded. Unrecorded is reported as unexamined; never
+  fill the ledger to make it look complete, and never tell the user that
+  unexamined entries are free of problems. Relay the report's "Entry
+  coverage" numbers as they are.
+
 ## Vetting a skill or plugin before install
 
 When the user asks you to install a skill, a plugin or a collection of them,
@@ -318,6 +342,8 @@ with `--out <dir>`), pass the run directory and `--root <project>`, which
 | `audit_add_finding` | `code-audit add-finding <run> --file <f> --start N --title "..." --severity high --cwe CWE-89 --rationale "..."` |
 | `audit_add_finding` (promote) | `code-audit add-finding <run> --promote <hotspot-id> --rationale "..."` |
 | `audit_report` | `code-audit report <run> --format md` |
+| `audit_surface` | `code-audit surface <run> [--state open] [--without-hint] [--entry <id>] --json` |
+| `audit_cover` | `code-audit cover <run> <entry-id> --area access,injection --conclusion no_issue --file <f> --line N --note "..."` |
 | `audit_verify_fix` | `code-audit verify-fix <run> <finding-id> [--json]` (or `--all`; exit 0 only when every check is `not_detected` without residue) |
 | `audit_skill` | `code-audit skill <target> [--recursive] [--json]` (also accepts an https or ssh git URL) |
 

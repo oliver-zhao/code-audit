@@ -134,6 +134,19 @@ Usage:
                         [--promote <hotspot-id|fingerprint>] [--json]
   code-audit report <run-id|run-dir> [--format md|json|sarif|html|summary]
                         [--output <file>] [--json]
+  code-audit surface <run-id|run-dir> [--state all|open|unexamined|self_reported]
+                        [--kind <k>] [--file <glob>] [--without-hint]
+                        [--entry <id>] [--json]
+                        [--add-file <f> --add-line N --add-path <p>
+                         [--add-method <m>] [--add-kind <k>] [--note <t>]]
+                        list the entry points of a run (routes, mounts, MCP
+                        tools) and what was concluded about each; an entry
+                        without a recorded conclusion is unexamined
+  code-audit cover <run-id|run-dir> <entry-id|project>
+                        --area <a>[,<a>...] --conclusion reported|no_issue|not_applicable|follow_up
+                        [--note <text>] [--finding <id>] [--file <f> --line N]
+                        [--reviewer <name>] [--json]
+                        record a conclusion for an entry and check areas
   code-audit verify-fix <run-id|run-dir> <finding-id|fingerprint> | --all
                         [--offline] [--allow-rules-change] [--json]
                         re-run the engine of a finding on the working tree:

@@ -1,0 +1,136 @@
+# Entry rules: where a JavaScript / TypeScript project takes requests.
+# Format and limits: docs/surface.md. These are not finding rules.
+definitions:
+  STR: (?:'[^'\n]*'|"[^"\n]*"|`[^`\n]*`)
+  FN: '[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*'
+  RECV: (?<![\w$.)\]])(?<recv>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)
+  WEB: (?:\b(?:require\s*\(\s*|from\s+|import\s+)['"](?:express|express-promise-router|koa|@koa/router|koa-router|fastify|restify|hono|polka|router)['"]|\bexpress\s*\(\s*\)|\b(?:express\.)?Router\s*\(|\bfastify\s*\(|\bnew\s+(?:Koa|Hono|Router|KoaRouter)\b)
+  CLIENTS: ^(?:axios|http|https|request|superagent|got|fetch|ky|\$|jQuery|nock|chai|agent|cache|redis|map|store|session|headers|params|cookies|config|searchParams|formData|localStorage|sessionStorage|[\w$.]*[Cc]lient|[\w$.]*Service|[\w$.]*Api|this\.http|instance)$
+  VERBS: get|post|put|delete|del|patch|options|head|all
+  MCP: (?:@modelcontextprotocol/sdk|\bMcpServer\b|\bFastMCP\b|['"]fastmcp['"])
+
+rules:
+  - id: js-route
+    kind: route
+    framework: express
+    frameworks:
+      - { filePattern: "['\"]fastify['\"]|\\bfastify\\s*\\(", framework: fastify }
+      - { filePattern: "['\"](?:koa|@koa/router|koa-router)['\"]", framework: koa }
+      - { filePattern: "['\"]hono['\"]", framework: hono }
+      - { filePattern: "['\"]restify['\"]", framework: restify }
+    languages: [javascript, typescript]
+    filePattern: "{{WEB}}"
+    pattern: '{{RECV}}\s*\.\s*(?<method>{{VERBS}})\s*\(\s*(?<path>{{STR}})\s*,(?:\s*(?<handler>{{FN}})\s*(?=[,)]))?'
+    reject: { recv: "{{CLIENTS}}" }
+    pathPattern: '^[/*]'
+    methodMap: { DEL: DELETE, ALL: ANY }
+
+  # A route file that gets its router as a parameter names no framework.
+  - id: js-route-by-name
+    kind: route
+    framework: express-style
+    languages: [javascript, typescript]
+    fileAbsentPattern: "{{WEB}}"
+    pattern: '(?<![\w$.)\]])(?<recv>(?:this\.)?(?:app|router|routes|server|fastify|[A-Za-z_$][\w$]*Router))\s*\.\s*(?<method>{{VERBS}})\s*\(\s*(?<path>{{STR}})\s*,(?:\s*(?<handler>{{FN}})\s*(?=[,)]))?'
+    pathPattern: '^/'
+    methodMap: { DEL: DELETE, ALL: ANY }
+
+  - id: js-route-chain
+    kind: route
+    framework: express
+    frameworks:
+      - { filePattern: "['\"](?:koa|@koa/router|koa-router)['\"]", framework: koa }
+    languages: [javascript, typescript]
+    filePattern: "{{WEB}}"
+    pattern: '\.\s*route\s*\(\s*(?<path>{{STR}})\s*\)'
+    pathPattern: '^[/*]'
+    methodMap: { DEL: DELETE, ALL: ANY }
+    chain: { verbs: "{{VERBS}}", only: true }
+
+  - id: js-fastify-route-object
+    kind: route
+    framework: fastify
+    languages: [javascript, typescript]
+    filePattern: "['\"]fastify['\"]|\\bfastify\\s*\\("
+    pattern: '\.\s*route\s*\(\s*\{'
+    requires: [path]
+    fields:
+      path:
+        - { from: call, pattern: '\burl\s*:\s*({{STR}})' }
+      method:
+        - { from: call, pattern: '\bmethod\s*:[^\n]{0,80}?[''"](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)[''"]', all: true }
+      handler:
+        - { from: call, pattern: '\bhandler\s*:\s*([A-Za-z_$][\w$.]*)' }
+
+  - id: js-mount
+    kind: mount
+    framework: express
+    frameworks:
+      - { filePattern: "['\"]fastify['\"]|\\bfastify\\s*\\(", framework: fastify }
+      - { filePattern: "['\"](?:koa|@koa/router|koa-router)['\"]", framework: koa }
+    languages: [javascript, typescript]
+    filePattern: "{{WEB}}"
+    pattern: '{{RECV}}\s*\.\s*use\s*\(\s*(?<path>{{STR}})\s*,\s*(?<handler>[A-Za-z_$][\w$.]*)?'
+    pathPattern: '^/'
+    method: USE
+    note: Everything registered on the mounted router or middleware answers below this path.
+
+  - id: js-mcp-tool
+    kind: mcp-tool
+    framework: mcp
+    languages: [javascript, typescript]
+    filePattern: "{{MCP}}"
+    pattern: '{{RECV}}\s*\.\s*(?:tool|registerTool)\s*\(\s*(?<path>{{STR}})'
+    method: TOOL
+
+  - id: js-mcp-add-tool
+    kind: mcp-tool
+    framework: mcp
+    languages: [javascript, typescript]
+    filePattern: "{{MCP}}"
+    pattern: '\.\s*addTool\s*\(\s*\{'
+    method: TOOL
+    requires: [path]
+    fields:
+      path:
+        - { from: call, pattern: '\bname\s*:\s*({{STR}})' }
+
+  # Tools listed by hand in a ListTools handler of the low-level server.
+  - id: js-mcp-tool-list
+    kind: mcp-tool
+    framework: mcp
+    languages: [javascript, typescript]
+    filePattern: '\b(?:ListToolsRequestSchema|CallToolRequestSchema)\b'
+    pattern: '\{\s*name\s*:\s*(?<path>{{STR}})\s*,\s*(?:title\s*:\s*{{STR}}\s*,\s*)?description\s*:'
+    method: TOOL
+
+  - id: js-mcp-resource
+    kind: mcp-resource
+    framework: mcp
+    languages: [javascript, typescript]
+    filePattern: "{{MCP}}"
+    pattern: '{{RECV}}\s*\.\s*(?:resource|registerResource)\s*\(\s*(?<path>{{STR}})'
+    method: RESOURCE
+
+  - id: js-mcp-prompt
+    kind: mcp-prompt
+    framework: mcp
+    languages: [javascript, typescript]
+    filePattern: "{{MCP}}"
+    pattern: '{{RECV}}\s*\.\s*(?:prompt|registerPrompt)\s*\(\s*(?<path>{{STR}})'
+    method: PROMPT
+
+  # Access hints. A hint says "look here", never "this is protected".
+  - id: js-hint-middleware-argument
+    kind: hint
+    scope: entry
+    languages: [javascript, typescript]
+    flags: i
+    pattern: '(?<=,\s*)[A-Za-z_$][\w$.]*(?:auth|login|logged|admin|permission|role|jwt|session|protect|guard|verifytoken|requireuser|csrf|passport)[\w$.]*(?:\([^()\n]{0,60}\))?(?=\s*,)'
+
+  - id: js-hint-router-use
+    kind: hint
+    scope: following
+    languages: [javascript, typescript]
+    flags: i
+    pattern: '\b[A-Za-z_$][\w$]*\s*\.\s*use\s*\(\s*[A-Za-z_$][\w$.]*(?:auth|login|logged|admin|permission|role|jwt|session|protect|guard|token|require|csrf|passport)[\w$.]*(?:\([^()\n]{0,60}\))?\s*\)'

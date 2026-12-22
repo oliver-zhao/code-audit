@@ -1,0 +1,19 @@
+{
+  "project": "go-nethttp-files",
+  "entries": [
+    ["cmd/filesd/main.go", 8, "route", "ANY", "/debug/pprof/"],
+    ["cmd/filesd/main.go", 38, "route", "ANY", "/"],
+    ["internal/web/handlers.go", 43, "route", "ANY", "/files"],
+    ["internal/web/handlers.go", 44, "route", "ANY", "/files/download"],
+    ["internal/web/handlers.go", 45, "route", "ANY", "/files/raw"],
+    ["internal/web/handlers.go", 46, "route", "ANY", "/files/upload-zip"],
+    ["internal/web/handlers.go", 47, "route", "ANY", "/files/convert"],
+    ["internal/web/handlers.go", 48, "route", "ANY", "/files/checksum"],
+    ["internal/web/handlers.go", 49, "route", "ANY", "/files/share"],
+    ["internal/web/handlers.go", 50, "route", "ANY", "/files/fetch"],
+    ["internal/web/handlers.go", 51, "route", "ANY", "/files/page"],
+    ["internal/web/handlers.go", 52, "route", "ANY", "/files/title"],
+    ["internal/web/handlers.go", 53, "route", "ANY", "/login"],
+    ["internal/web/handlers.go", 54, "route", "ANY", "/static/"]
+  ]
+}
