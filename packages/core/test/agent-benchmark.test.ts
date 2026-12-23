@@ -578,6 +578,26 @@ describe("agent benchmark: Codex adapter", () => {
     expect(codex.parseStream("garbage\n{\"type\":\"item.completed\"").init).toBeUndefined();
   });
 
+  it("takes the script wrapper of Codex for what it is, and judges the calls inside it", () => {
+    const line = (item: Record<string, unknown>) => JSON.stringify({ type: "item.completed", item });
+    const stream = [
+      JSON.stringify({ type: "thread.started", thread_id: "t" }),
+      JSON.stringify({ type: "item.started", item: { id: "i1", type: "tool_call", tool: "exec" } }),
+      JSON.stringify({ type: "item.started", item: { id: "i2", type: "command_execution", command: "/bin/zsh -lc 'cat a.js'", status: "in_progress" } }),
+      line({ id: "i2", type: "command_execution", command: "/bin/zsh -lc 'cat a.js'", aggregated_output: "x", exit_code: 0, status: "completed" }),
+      line({ id: "i1", type: "tool_call", tool: "exec" }),
+      line({ id: "i3", type: "tool_call", tool: "wait" }),
+    ];
+    const parsed = codex.parseStream(stream.join("\n"), { roots: ["/work"] });
+    expect(parsed.used).toEqual(["shell"]);
+    expect(parsed.wrappers).toBe(2);
+    expect(codex.isolationProblems(parsed, { mcp: false })).toEqual([]);
+    // Only the command counts towards the limit of tool calls, not its wrapper.
+    expect(stream.join("\n").split(codex.TOOL_CALL_MARKER).length - 1).toBe(1);
+    const other = codex.parseStream([stream[0], line({ id: "i9", type: "tool_call", tool: "browser" })].join("\n"), { roots: [] });
+    expect(codex.isolationProblems(other, { mcp: true })[0]).toContain("tool:browser");
+  });
+
   it("scores recorded Codex runs and drops those whose isolation did not hold", () => {
     const out = spawnSync(process.execPath, [SCRIPT, "--replay", CODEX_FIXTURE, "--json"], { encoding: "utf8" });
     expect(out.status, out.stderr).toBe(0);

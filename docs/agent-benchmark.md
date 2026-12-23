@@ -226,9 +226,22 @@ A2 paths then ran end to end against a local stand-in for the model API with
 an empty Codex directory: the request offered the shell tools only (A1) or
 those plus the ten code-audit tools (A2), the scan ran with the network taken
 away, and a scripted command that named `expected.json` got the run thrown
-out. Not checked: the same with a real login and a real Codex directory
-(apps or connectors of the account, a managed configuration), and
-`disabled_tools` for the tools of later steps, which do not exist yet.
+out. `disabled_tools` for the tools of later steps is not checked: those
+tools do not exist yet.
+
+With a real login (a small run on each host that asked the session what it
+could reach): Claude Code with `--auth login` had `Read`, `Grep`, `Glob` and
+the ten code-audit tools, one MCP server, no skill and no memory or
+`CLAUDE.md` of the user; reads outside the working directory were refused.
+The account's email address is in the session's context. Codex with
+`gpt-6-luna` could not read the answers, reach the network or write a file,
+and had no app or connector of the account. It does not call its tools
+directly: it writes a script for a wrapper tool (`tool_call` items named
+`exec` and `wait` in the stream), and the commands and MCP calls made inside
+are items of their own, which the adapter judges. Switching the wrapper off
+leaves the model without tools. The script itself is not in the stream; the
+model reported no file or network access from inside it, which is its word
+and not a proof.
 
 A new version of the agent CLI can change any of this. Run `--dry-run`, and
 read `meta.json` and the first line of `stream.jsonl` of a run, before you

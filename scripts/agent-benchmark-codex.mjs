@@ -19,10 +19,20 @@ import { MCP_SERVER_NAME, describeInvocation, execute, recordAuditCall } from ".
 export { describeInvocation, execute };
 
 /** Where the desktop app keeps the CLI; `CODEX_BIN` overrides it. */
+/**
+ * The tools of "code mode": with some models Codex offers one tool that runs
+ * a script (no file or network access of its own), and the script calls the
+ * real tools. The stream shows the wrapper as a `tool_call` item and every
+ * command or MCP call made inside it as an item of its own.
+ */
+const SCRIPT_WRAPPERS = new Set(["exec", "wait"]);
+
 export const DEFAULT_COMMAND = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
 
 /** Text in the stream that starts one tool call (for the tool-call cap of execute). */
-export const TOOL_CALL_MARKER = '"type":"item.started"';
+// A command or MCP call as it starts. The script wrapper of the newer models
+// (`tool_call` items) carries no status, so a wrapped call counts once.
+export const TOOL_CALL_MARKER = '"status":"in_progress"';
 
 /** Features that would give the agent a tool or text from outside the run. */
 const DISABLED_FEATURES = ["apps", "plugins", "browser_use", "computer_use", "image_generation", "hooks", "goals"];
@@ -248,6 +258,7 @@ export function parseStream(text, options = {}) {
   let result;
   let lastText = "";
   let unparsed = 0;
+  let wrappers = 0;
   const calls = [];
   const used = new Set();
   const commands = [];
@@ -315,6 +326,12 @@ export function parseStream(text, options = {}) {
         if (ok && !refused && item.server === MCP_SERVER_NAME) recordAuditCall(trace, item.tool, item.arguments ?? {}, body, rel);
       } else if (item.type === "error") {
         errors.push(String(item.message ?? "").slice(0, 300));
+      } else if (item.type === "tool_call" && SCRIPT_WRAPPERS.has(item.tool)) {
+        // The script the model writes to call its tools: the commands and MCP
+        // calls made inside it are items of their own, judged above.
+        wrappers += 1;
+      } else if (item.type === "tool_call") {
+        used.add(`tool:${String(item.tool)}`);
       } else if (item.type !== "reasoning" && item.type !== "todo_list") {
         used.add(item.type);
       }
@@ -327,7 +344,7 @@ export function parseStream(text, options = {}) {
     }
   }
   const init = started ? { tools: [], mcpServers: [], model: undefined, cwd: undefined, version: undefined } : undefined;
-  return { init, result, answerText: lastText, calls, trace, used: [...used].sort(), commands, errors, unparsed };
+  return { init, result, answerText: lastText, calls, trace, used: [...used].sort(), commands, errors, unparsed, wrappers };
 }
 
 /**
