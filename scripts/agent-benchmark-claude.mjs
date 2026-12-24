@@ -404,6 +404,17 @@ export function isolationProblems(parsed, { mcp }) {
  * True when the run ended because the account's usage limit was reached. The
  * benchmark then stops: it does not retry against a limit.
  */
+/**
+ * True when the run never reached the model because the login was refused
+ * (an expired or missing login). Such a run is no measurement, and the
+ * benchmark stops: every later run would end the same way.
+ */
+export function authFailed(parsed) {
+  const result = parsed.result;
+  if (!result?.isError) return false;
+  return result.apiStatus === 401 || result.apiStatus === 403 || /failed to authenticate|re-authenticate|not logged in|invalid api key|oauth.*expired/i.test(result.errorText ?? "");
+}
+
 export function hitUsageLimit(parsed) {
   const result = parsed.result;
   if (!result?.isError) return false;

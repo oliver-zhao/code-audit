@@ -369,6 +369,12 @@ export function isolationProblems(parsed, { mcp, forbiddenPaths = [] }) {
 }
 
 /** True when the run ended because the account's usage limit was reached. */
+/** True when the login was refused: the run is no measurement, and the benchmark stops. */
+export function authFailed(parsed) {
+  const text = [parsed.result?.errorText ?? "", ...(parsed.errors ?? [])].join("\n");
+  return /\b401\b|unauthorized|failed to authenticate|re-authenticate|not logged in|token (has )?expired|please log in/i.test(text);
+}
+
 export function hitUsageLimit(parsed) {
   const text = [parsed.result?.errorText ?? "", ...(parsed.errors ?? [])].join("\n");
   return /usage limit|rate limit|limit reached|quota|too many requests|\b429\b/i.test(text);

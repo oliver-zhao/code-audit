@@ -395,6 +395,8 @@ function scoreRecorded(dir, armName, project, repeat, options) {
   const forbiddenPaths = [...new Set([ROOT, ROOT.split(`${path.sep}.claude${path.sep}worktrees${path.sep}`)[0]])];
   const problems = adapter.isolationProblems(parsed, { mcp, forbiddenPaths });
   if (problems.length > 0) return { ...base, status: "invalid", reason: problems.join("; ") };
+  // A refused login is no measurement: counting it would read as "found nothing".
+  if (adapter.authFailed(parsed)) return { ...base, status: "failed", authFailed: true, reason: "the login was refused (expired or missing): the run never reached the model" };
   const usageLimit = adapter.hitUsageLimit(parsed);
   const auditFile = path.join(runDir, "audit-findings.json");
   const answer = extractAnswer(parsed.answerText);
@@ -669,6 +671,10 @@ async function main() {
         ? `agent-benchmark:   found ${scored.score.tp}/${scored.score.expected}, ${scored.score.reports} report(s), cost ${money(scored.costUsd)}${scored.notes.length > 0 ? `; ${scored.notes.join("; ")}` : ""}`
         : `agent-benchmark:   ${scored.status}: ${scored.reason}`,
     );
+    if (scored.authFailed) {
+      console.error("agent-benchmark: the login was refused; stopping here. Log in to the host's CLI and start again.");
+      break;
+    }
     if (scored.usageLimit) {
       console.error("agent-benchmark: the account's usage limit was reached; stopping here. Nothing is retried.");
       break;

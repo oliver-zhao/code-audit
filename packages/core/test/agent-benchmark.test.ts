@@ -29,7 +29,7 @@ import {
 } from "../../../scripts/agent-benchmark-claude.mjs";
 
 import * as codex from "../../../scripts/agent-benchmark-codex.mjs";
-import { hitUsageLimit, isolationProblems } from "../../../scripts/agent-benchmark-claude.mjs";
+import { authFailed, hitUsageLimit, isolationProblems } from "../../../scripts/agent-benchmark-claude.mjs";
 
 const SCRIPT = path.join(REPO_ROOT, "scripts", "agent-benchmark.mjs");
 const CODEX_FIXTURE = path.join(REPO_ROOT, "packages", "core", "test", "recorded", "agent-benchmark-codex");
@@ -466,6 +466,14 @@ describe("agent benchmark: limits that replace a cost cap", () => {
     expect(hitUsageLimit({})).toBe(false);
     expect(codex.hitUsageLimit({ errors: ["You've hit your usage limit. Try again later."] })).toBe(true);
     expect(codex.hitUsageLimit({ errors: ["Model metadata for `x` not found."] })).toBe(false);
+  });
+
+  it("takes a refused login for no measurement", () => {
+    expect(authFailed({ result: { isError: true, apiStatus: 401, errorText: "Failed to authenticate. API Error: 401 OAuth access token has expired." } })).toBe(true);
+    expect(authFailed({ result: { isError: true, errorText: "the model is overloaded" } })).toBe(false);
+    expect(authFailed({ result: { isError: false } })).toBe(false);
+    expect(codex.authFailed({ errors: ["unexpected status 401 Unauthorized"] })).toBe(true);
+    expect(codex.authFailed({ errors: ["You've hit your usage limit."] })).toBe(false);
   });
 
   it("stops a run at the tool-call cap and at the time limit", async () => {
