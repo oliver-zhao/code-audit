@@ -319,12 +319,16 @@ function coverTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>): 
     { ...(typeof args.reviewer === "string" && args.reviewer ? { reviewer: args.reviewer } : {}) },
     helpers.lookupOptions(runId, args),
   );
-  return {
+  const build = (recordedShown: number, selfShown: number): Record<string, unknown> => ({
     run_id: runId,
-    recorded: result.recorded,
+    recorded_count: result.recorded.length,
+    recorded: result.recorded.slice(0, recordedShown),
+    ...(recordedShown < result.recorded.length ? { recorded_more: result.recorded.length - recordedShown } : {}),
     ...(result.selfReported.length > 0
       ? {
-          self_reported: result.selfReported,
+          self_reported_count: result.selfReported.length,
+          self_reported: result.selfReported.slice(0, selfShown).map((line) => clip(line, 300)),
+          ...(selfShown < result.selfReported.length ? { self_reported_more: result.selfReported.length - selfShown } : {}),
           self_reported_note:
             "These rows are kept and shown as self-reported in the report. To have one recorded as read, fetch the named lines with audit_read and record the row again.",
         }
@@ -339,8 +343,19 @@ function coverTool(helpers: SurfaceToolHelpers, args: Record<string, unknown>): 
       open_areas: result.summary.openAreas,
     },
     rule: NOT_EXAMINED_RULE,
-    ...(result.notices.length > 0 ? { warnings: result.notices } : {}),
-  };
+    ...(result.notices.length > 0 ? { warnings: result.notices.slice(0, 5).map((line) => clip(line, 300)) } : {}),
+  });
+  // Everything was recorded; only what is shown shrinks until the response
+  // fits, so that a full batch never reads as "nothing accepted".
+  let recordedShown = result.recorded.length;
+  let selfShown = result.selfReported.length;
+  let response = build(recordedShown, selfShown);
+  while (byteLength(response) > helpers.maxBytes - 200 && (recordedShown > 0 || selfShown > 0)) {
+    if (recordedShown >= selfShown) recordedShown = Math.floor(recordedShown / 2);
+    else selfShown = Math.floor(selfShown / 2);
+    response = build(recordedShown, selfShown);
+  }
+  return response;
 }
 
 /** Remember what `audit_read` / `audit_search` handed out; returns a notice when that failed. */

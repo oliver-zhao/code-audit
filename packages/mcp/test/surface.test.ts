@@ -310,6 +310,19 @@ describe("audit_surface", () => {
 });
 
 describe("audit_cover", () => {
+  it("answers a full batch inside the response cap and says that it was recorded", async () => {
+    const dir = "src/modules/administration/account-management/controllers";
+    const routes = Array.from({ length: 25 }, (_, index) => `app.get('/accounts/section-${index}/detail', handler${index});`).join("\n");
+    const run = await scanned(makeProject("cover-batch", { [`${dir}/account-management.controller.js`]: `const express = require('express');\nconst app = express();\n${routes}\n` }));
+    const rows = Array.from({ length: 20 }, (_, index) => ({ entry: `E${index + 1}`, areas: ["all"], conclusion: "no_issue", note: "nothing dangerous in the handler", file: `${dir}/account-management.controller.js`, line: index + 3 }));
+    const result = await call("audit_cover", { run_id: run.run_id, rows });
+    expect(result.truncated).toBeUndefined();
+    expect(result.recorded_count).toBe(20);
+    expect(result.self_reported_count).toBe(20);
+    expect((result.self_reported as string[]).length).toBeGreaterThan(0);
+    expect(result.summary).toMatchObject({ complete: 20, self_reported: 20 });
+  });
+
   it("records conclusions, with read receipts from audit_read and audit_search", async () => {
     const run = await scanned(makeProject("cover", { "app.py": APP }));
     const id = { run_id: run.run_id };

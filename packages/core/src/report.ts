@@ -57,6 +57,8 @@ export interface EntryCoverageReport {
   selfReportedSample: Array<{ id: string; text: string; file: string; line: number }>;
   /** Languages with source files and no recognised entry. */
   unrecognised: string[];
+  /** Languages with source files and no entry rules at all. */
+  unsupportedLanguages?: string[];
   /** Why the inventory is incomplete, when a bound was reached. */
   truncated?: string;
   /** Areas of the project-level entry without a conclusion. */
@@ -224,6 +226,7 @@ const EN = {
     "The entry inventory of this run (surface.json) cannot be read, so which entry points were examined is not known. Nothing here says they were.",
   entryNoneListed: "No entry point is listed.",
   entryUnrecognised: "not recognised (source files, no entry) in: {languages}",
+  entryUnsupported: "no entry rules for: {languages} (entries there are not listed)",
   entryTruncated: "the inventory is incomplete: {reason}",
   entryProjectOpen: "project-level checks without a conclusion: {areas}",
   entryRule:
@@ -569,6 +572,7 @@ const ZH: Labels = {
   entryUnusable: "本次运行的入口清单（surface.json）无法读取，因此不知道哪些入口被查过。这里不表示它们已被检查。",
   entryNoneListed: "没有列出任何入口。",
   entryUnrecognised: "未识别（有源文件但没有入口）：{languages}",
+  entryUnsupported: "没有入口规则的语言：{languages}（其中的入口未列出）",
   entryTruncated: "入口清单不完整：{reason}",
   entryProjectOpen: "项目级检查尚无结论：{areas}",
   entryRule: "没有登记结论的入口或检查项是未查，不是没有问题。本节不影响任何计数和退出码。",
@@ -3880,6 +3884,10 @@ export function renderMarkdown(input: ReportContext): string {
     const limits: string[] = [];
     if (entryCoverage.entries > 0 && entryCoverage.unrecognised.length > 0) {
       limits.push(fmt(l.entryUnrecognised, { languages: entryCoverage.unrecognised.map((name) => escapeMarkdown(name, 40)).join(", ") }));
+    }
+    if ((entryCoverage.unsupportedLanguages ?? []).length > 0) {
+      const names = entryCoverage.unsupportedLanguages ?? [];
+      limits.push(fmt(l.entryUnsupported, { languages: names.slice(0, 12).map((name) => escapeMarkdown(name, 40)).join(", ") }));
     }
     if (entryCoverage.truncated) limits.push(fmt(l.entryTruncated, { reason: escapeMarkdown(entryCoverage.truncated, 200) }));
     if (entryCoverage.projectOpen.length > 0) limits.push(fmt(l.entryProjectOpen, { areas: entryCoverage.projectOpen.join(", ") }));

@@ -1024,7 +1024,7 @@ code, no finding, no derived file.
 | Conclusion | Meaning | Checked |
 |---|---|---|
 | `reported` | A finding of the run covers this area of the entry. | The finding exists (`COVER_FINDING_UNKNOWN`). Add it first with `audit_add_finding`. |
-| `no_issue` | You read the handling code and it is safe for this area. | `file` and `line` are required (`COVER_LOCATION_REQUIRED`) and must be a line of code in a file the run scanned, inside the audit root: not an empty line, not a line that holds only a comment, not a path that leaves the root (`COVER_LOCATION_INVALID`). |
+| `no_issue` | You read the handling code and it is safe for this area. | `file` and `line` are required (`COVER_LOCATION_REQUIRED`) and must be a line of code or configuration in a file the run scanned, inside the audit root: not an empty line, not a line that holds only a comment, not a line of a Markdown file or of a file of an unknown kind, not a path that leaves the root (`COVER_LOCATION_INVALID`). |
 | `not_applicable` | The area cannot apply to this entry. | The note says why (`COVER_NOTE_REQUIRED`). |
 | `follow_up` | You could not decide. | The note names the missing fact. The area stays open. |
 

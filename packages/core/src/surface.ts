@@ -1046,7 +1046,12 @@ export function isPlainRelativePath(value: string): boolean {
 const RELATIVE_PATH = z.string().refine(isPlainRelativePath, "must be a relative path inside the audit root");
 const NAME = z.string().regex(/^[a-z0-9][a-z0-9+#./-]{0,39}$/);
 /** The reasons `extractSurface` writes: lowercase words and numbers. */
-const REASON = z.string().regex(/^[a-z0-9 ]{1,400}$/);
+const REASON_PART =
+  /^(?:files with unusual names are not listed|the time budget of [0-9]{1,6} s was used up|matching a file took too long|lines longer than 2000 characters are not matched|a file has more than [0-9]{1,9} entries|more than [0-9]{1,9} entries|some files could not be read|the entry inventory could not be built)$/;
+const REASON = z
+  .string()
+  .max(400)
+  .refine((value) => value.split(" and ").every((part) => REASON_PART.test(part)), "must be a reason the scan writes");
 
 export const SurfaceEntrySchema = z.object({
   id: z.string().regex(/^E[1-9][0-9]{0,5}$/),

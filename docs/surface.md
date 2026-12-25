@@ -64,7 +64,9 @@ look at first.
   no entries. For every language with entry rules the document records how
   many source files were read and how many entries they gave; a language
   with files and no entries is shown as "not recognised", and languages
-  without entry rules are named. Entries the scan missed can be added by the
+  without entry rules are named, in the tools and in the report. A language
+  the scanner does not know at all (PHP, Ruby, Kotlin and others) is not
+  named anywhere: its files are not inventoried. Entries the scan missed can be added by the
   reviewer (`audit_surface` `add`, `code-audit surface --add-file ...`) and
   are marked as added by a reviewer.
 - **Prefixes are resolved inside one file only.** A class-level mapping, a

@@ -552,7 +552,7 @@ export function entryCoverageReport(coverage: SurfaceCoverage): EntryCoverageRep
   };
   if (coverage.unusable) return { ...none, unusable: true };
   if (!coverage.available) return undefined;
-  if (coverage.entries.length === 0 && coverage.unrecognised.length === 0 && !coverage.truncated) return undefined;
+  if (coverage.entries.length === 0 && coverage.unrecognised.length === 0 && coverage.unsupportedLanguages.length === 0 && !coverage.truncated) return undefined;
   const sample = (items: EntryCoverage[]): EntryCoverageReport["unexaminedSample"] =>
     items.slice(0, REPORT_ENTRY_SAMPLE).map((item) => ({
       id: item.entry.id,
@@ -574,6 +574,7 @@ export function entryCoverageReport(coverage: SurfaceCoverage): EntryCoverageRep
     unexaminedSample: sample(unexamined),
     selfReportedSample: sample(coverage.entries.filter((item) => item.areas.some((area) => area.selfReported))),
     unrecognised: coverage.unrecognised,
+    ...(coverage.unsupportedLanguages.length > 0 ? { unsupportedLanguages: coverage.unsupportedLanguages } : {}),
     ...(coverage.truncated ? { truncated: coverage.truncated.reason } : {}),
     // Only once the review has started: at scan time everything is open.
     projectOpen:
@@ -687,6 +688,8 @@ class LocationChecker {
     }
     if (line > target.lineCount) fail(`line ${line} is beyond the end of the file (${target.lineCount} lines)`);
     if (needCode) {
+      // Prose is not the code that handles an entry.
+      if (language === "markdown" || language === "unknown") fail("documentation or a file of an unknown kind is not evidence; cite the code or configuration that handles or protects the entry");
       const kind = target.lineKind(line);
       if (kind === "blank") fail("the line is empty; cite the line of the code that handles or protects the entry");
       if (kind === "comment") fail("the line holds only a comment; a comment is not evidence, cite the code");

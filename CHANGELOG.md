@@ -35,7 +35,8 @@ SARIF and the upload format (`schemaVersion` 1) do not change.
   `crypto`, `config`), paged inside the 8 KB response; it can also add an
   entry the scan missed. `audit_cover` records a conclusion with a short
   note: `reported` (a finding of the run), `no_issue` (the file and line of
-  the handling code, which must be code in a scanned file), `not_applicable`
+  the handling code, which must be code or configuration in a scanned
+  file, not documentation), `not_applicable`
   or `follow_up`. Whatever is not recorded is reported as unexamined.
 - **Read receipts.** The tool records which lines `audit_read` and
   `audit_search` (and `code-audit read` / `search`) returned in a run. A
@@ -62,6 +63,14 @@ SARIF and the upload format (`schemaVersion` 1) do not change.
 - The ledger files are in the run directory and can be edited by anyone who
   can write the project: they are a working record, not proof. A receipt
   shows that code was fetched, not that it was understood.
+- "Fully examined" is not proof of a review. One `audit_search` that
+  returns the declaration lines counts as having fetched them, and
+  `not_applicable` and `reported` need no cited line, so an agent can mark
+  entries without reading a handler. The report says how many conclusions
+  are self-reported, not how careful the others were.
+- Only languages the scanner knows are inventoried. Files in a language it
+  does not know (PHP, Ruby, Kotlin and others) are not mentioned in the
+  entry coverage at all; known languages without entry rules are named.
 - Whether the inventory makes an agent find more vulnerabilities has not
   been measured.
 

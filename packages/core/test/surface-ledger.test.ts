@@ -275,7 +275,7 @@ describe("recording conclusions", () => {
   });
 
   it("refuses a no_issue location that is not code of a scanned file", async () => {
-    const { root, cover } = await project({ "app.py": APP, "notes.txt": "x\n", "sub/other.py": "VALUE = 1\n" });
+    const { root, cover } = await project({ "app.py": APP, "notes.txt": "x\n", "README.md": "# Notes\nSome text here.\n", "sub/other.py": "VALUE = 1\n" });
     writeFile(outside, "secret.py", "TOKEN = 1\n");
     fs.symlinkSync(path.join(outside, "secret.py"), path.join(root, "link.py"));
     fs.symlinkSync(outside, path.join(root, "linkdir"));
@@ -283,6 +283,8 @@ describe("recording conclusions", () => {
     const at = (file: string, line: number): CoverRowInput => ({ entry: "E1", areas: ["access"], conclusion: "no_issue", note: "the cited code handles it", file, line });
     const refused: Array<[string, number, RegExp]> = [
       ["app.py", 4, /empty/],
+      ["README.md", 2, /documentation/],
+      ["notes.txt", 1, /documentation|not a file this run scanned/],
       ["app.py", 7, /only a comment/],
       ["app.py", 999, /beyond the end/],
       ["app.py", 0, /positive integer/],
