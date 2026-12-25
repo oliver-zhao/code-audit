@@ -7,6 +7,8 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
 An entry inventory and a coverage ledger, so that code nobody examined does
 not read as "no problem". Counts, exit codes, fingerprints, `findings.json`,
 SARIF and the upload format (`schemaVersion` 1) do not change.
@@ -1475,7 +1477,8 @@ See "Limits" in the README, `docs/security-model.md`, `docs/M4_REPORT.md` and
 statements or files; Semgrep has never been executed in testing; Windows is
 untested.
 
-[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/oliver-zhao/code-audit/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.10.0
 [0.9.2]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.2
 [0.9.1]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.1
 [0.9.0]: https://github.com/oliver-zhao/code-audit/releases/tag/v0.9.0
