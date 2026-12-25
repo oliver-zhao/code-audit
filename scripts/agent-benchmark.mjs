@@ -13,7 +13,7 @@
 //         A1  agent with its own read and search tools, no code-audit
 //         A2  agent with the 0.9.2 skill and the code-audit MCP server
 //         A3  A2 plus the method guide (audit_guide; not built yet)
-//         A4  A3 plus the entry inventory (audit_surface, audit_cover; not built yet)
+//         A4  A3 plus the entry inventory (audit_surface, audit_cover)
 //
 //   options: --host claude|codex   agent host: the Claude Code CLI (default) or the Codex CLI
 //            --project <name>      one project of benchmarks/ (repeatable); default: all
@@ -253,7 +253,9 @@ function runRules(options, outDir) {
 
 function mcpTools() {
   if (!fs.existsSync(MCP_SERVER)) return undefined;
-  const text = fs.readFileSync(MCP_SERVER, "utf8");
+  // The tools are registered in more than one module of the server.
+  const dir = path.dirname(MCP_SERVER);
+  const text = fs.readdirSync(dir).filter((name) => name.endsWith(".js")).map((name) => fs.readFileSync(path.join(dir, name), "utf8")).join("\n");
   return new Set([...text.matchAll(/"(audit_[a-z_]+)"/g)].map((match) => match[1]));
 }
 
