@@ -7,7 +7,7 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-25
+## [0.10.0] - 2026-12-26
 
 An entry inventory and a coverage ledger, so that code nobody examined does
 not read as "no problem". Counts, exit codes, fingerprints, `findings.json`,
