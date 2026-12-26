@@ -21,6 +21,7 @@ Current for this version of the code.
 | [releasing.md](releasing.md) | For maintainers: the steps of a release (tag, GitHub Release, npm) and the check that they agree. |
 | [agent-benchmark.md](agent-benchmark.md) | For maintainers: `scripts/agent-benchmark.mjs`, how many known vulnerabilities an AI agent finds with and without code-audit; arms, scoring, isolation, cost caps, and what the numbers do not prove. |
 | [upload.md](upload.md) | `code-audit upload`: the summary of a run for a monitoring service; the payload (schemaVersion 1), what is never sent, answers and exit codes. |
+| [dependency-fix.md](dependency-fix.md) | `code-audit fix`: changing the dependency advisories a patch or minor upgrade closes (npm, pnpm); what runs and how it is contained, refusals, the checks, the result files, the example pull request workflow, limits. |
 | [unattended-review.md](unattended-review.md) | **Design proposal, not implemented:** review of findings by a coding agent in CI with nobody present; what such a verdict may and may not do. |
 | [base-images.md](base-images.md) | Dockerfile base images: what the built-in rules check from the text (tag, digest, end of life), the end-of-life table, and what needs an image scanner. |
 | [security-model.md](security-model.md) | Threat model, guarantees and non-guarantees, repository-controlled mechanisms. |

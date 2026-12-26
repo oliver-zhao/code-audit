@@ -2619,6 +2619,20 @@ export interface ScaResult {
   mavenPoms?: MavenPomStore;
   /** Files with entries that were not checked for advisories (counts from the parsers). */
   unchecked?: UncheckedDependencies[];
+  /**
+   * Keys (`osvAnswerKey`) of the packages OSV.dev answered completely: the
+   * package had a result of its own in a batch answer with one result per
+   * query, that result did not say "more on the next page"
+   * (`next_page_token`), and the detail of every advisory it named was
+   * fetched. Only set when OSV.dev was queried. `degraded` says that
+   * something failed; this says for which packages nothing did.
+   */
+  answered?: ReadonlySet<string>;
+}
+
+/** The key of a package in `ScaResult.answered`. */
+export function osvAnswerKey(pkg: { name: string; version: string; ecosystem: string }): string {
+  return packageKey(pkg);
 }
 
 function truncate(value: string, max = 300): string {
@@ -3623,6 +3637,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   const associations: Array<{ pkg: ScaPackage; vulnId: string }> = [];
   const idsByQuery = new Map<string, string[]>();
   let degraded = false;
+  const answeredQueries = new Set<string>();
 
   for (let offset = 0; offset < queryPackages.length; offset += batchSize) {
     const batch = queryPackages.slice(offset, offset + batchSize);
@@ -3661,12 +3676,29 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
       warnings.push("OSV batch response had an unexpected shape; the batch was skipped");
       continue;
     }
+    // One result per query, in the order of the queries. An answer of
+    // another length is not complete: what it holds is still read, and the
+    // scan says that it is partial.
+    const complete = results.length === batch.length;
+    if (!complete) {
+      degraded = true;
+      warnings.push(
+        `OSV batch response (batch ${Math.floor(offset / batchSize) + 1}) had ${results.length} results for ${batch.length} queries; the answer is incomplete`,
+      );
+    }
     for (let index = 0; index < batch.length; index += 1) {
       const pkg = batch[index];
       if (!pkg) continue;
       const result = results[index] as
-        | { vulns?: Array<{ id?: string }> }
+        | { vulns?: Array<{ id?: string }>; next_page_token?: unknown }
         | undefined;
+      // Known limit: a result that continues on another page
+      // (`next_page_token`) is read as far as this page goes; the next page
+      // is not fetched. Such a package is not counted as answered.
+      const paged = typeof result?.next_page_token === "string" && result.next_page_token !== "";
+      if (complete && result !== null && typeof result === "object" && !Array.isArray(result) && !paged) {
+        answeredQueries.add(packageKey(pkg));
+      }
       for (const vuln of result?.vulns ?? []) {
         if (typeof vuln.id !== "string" || !vuln.id) continue;
         const ids = idsByQuery.get(packageKey(pkg)) ?? [];
@@ -3702,6 +3734,11 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
   });
   for (const warning of detailWarnings) {
     if (warning) warnings.push(warning);
+  }
+  // A package is answered when the detail of each of its advisories is there too.
+  const answered = new Set<string>();
+  for (const key of answeredQueries) {
+    if ((idsByQuery.get(key) ?? []).every((id) => details.has(id))) answered.add(key);
   }
 
   // One finding per vulnerability: the same advisory published as PYSEC-x and
@@ -3743,6 +3780,7 @@ export async function runSca(options: ScaOptions): Promise<ScaResult> {
     vulnIds,
     unresolvedManifests,
     degraded,
+    answered,
     ...(options.parseSkippedLockfiles ? { coveredPackages } : {}),
       ...(mavenPoms ? { mavenPoms } : {}),
       unchecked: collected.unchecked,

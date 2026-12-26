@@ -1,0 +1,155 @@
+# Dependency fixes with code-audit, as one pull request.
+#
+# On a schedule (or by hand) this workflow scans the default branch, lets
+# `code-audit fix --apply` change the dependency advisories that a patch or
+# minor upgrade closes (npm package-lock.json, pnpm pnpm-lock.yaml), and
+# opens or updates ONE pull request on the branch code-audit/fix-dependencies
+# with the text code-audit wrote (fix-pr.md). See docs/dependency-fix.md.
+# `code-audit fix` is EXPERIMENTAL: read "Residual risks" there first.
+#
+# What `fix --apply` does and does not do:
+#   - It runs npm or pnpm on a copy outside the checkout, with install
+#     scripts off and lockfile only; the repository's .npmrc, .pnpmfile.cjs
+#     and package scripts are not used. Nothing is installed. npm or pnpm
+#     get no git and no ssh, and reach the registry in use and no other
+#     host (through a proxy of code-audit on 127.0.0.1).
+#   - It re-checks the changed lockfile against OSV.dev before it writes.
+#   - It does NOT run the tests of the project. They have to run on the pull
+#     request (see "The token" below).
+#   - It refuses to run on pull_request and pull_request_target events, and
+#     for a run scanned with --untrusted. Do not add those triggers here.
+#   - It refuses a project that asks for anything but registry packages (a
+#     git, URL or path dependency) or whose workspace patterns leave the
+#     project, before it starts npm, pnpm or git; and it starts none of the
+#     three from inside the checkout.
+#   - The job runs on the default branch only: started by hand from another
+#     branch it stops in its first step.
+#
+# Permissions: only this job can write (contents, pull requests). Your scan
+# workflow keeps `contents: read`. The repository setting "Allow GitHub
+# Actions to create and approve pull requests" must be on when the
+# workflow's own token is used.
+#
+# The token: it is given to the last step only, through the environment
+# (GH_TOKEN). The steps that run the scan and `code-audit fix` have no token
+# and the checkout does not keep one. A pull request opened with the
+# workflow's own GITHUB_TOKEN does NOT start other workflows, so the tests of
+# the project would not run on it. Recommended: a GitHub App installation
+# token or a fine-grained personal access token (Contents and Pull requests:
+# read and write, this repository only) stored as the secret
+# CODE_AUDIT_FIX_TOKEN. Without it this file falls back to GITHUB_TOKEN:
+# close and reopen the pull request to start its checks.
+#
+# A private registry: write its configuration from a secret into a file
+# outside the checkout and pass `--npmrc "$RUNNER_TEMP/npmrc"` (the file must
+# hold the credential itself: no environment variable reaches npm or pnpm).
+#
+# pnpm: install pnpm itself in a step before the fix
+# (`npm install -g pnpm@<version>`). A Corepack shim is refused, because it
+# downloads the version the repository names.
+#
+# Third-party actions are pinned to full commit SHAs (the comment names the
+# release). Check for newer releases before you copy this file.
+
+name: code-audit fix dependencies
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: code-audit-fix-dependencies
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Refuse a ref other than the default branch
+        # Started by hand (workflow_dispatch) from another branch or a tag,
+        # the job would scan that ref and open a pull request of the whole
+        # branch against the default branch. It only runs on the default
+        # branch.
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::code-audit fix runs on the default branch only (this run is on $GITHUB_REF). Start it from the default branch."
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install code-audit
+        # From npm, at the version you reviewed: replace <version>. An exact
+        # version, never a range or "latest".
+        run: npm install -g @s2stech/code-audit@<version>
+
+      - name: Scan
+        # The run goes outside the checkout. Exit code 1 means findings,
+        # which is what this workflow is for; 2 is an error.
+        run: |
+          code-audit scan . --out "$RUNNER_TEMP/code-audit" || [ "$?" -eq 1 ]
+
+      - name: Fix dependency advisories
+        id: fix
+        # No token in this step. Exit code 0: everything targeted was
+        # changed; 1: something targeted was not (the rest was written);
+        # 2: refused or failed, nothing written.
+        run: |
+          run_dir="$(find "$RUNNER_TEMP/code-audit" -mindepth 1 -maxdepth 1 -type d ! -name latest | head -n 1)"
+          echo "run-dir=$run_dir" >> "$GITHUB_OUTPUT"
+          code-audit fix "$run_dir" --root . --apply || [ "$?" -eq 1 ]
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.CODE_AUDIT_FIX_TOKEN || github.token }}
+          RUN_DIR: ${{ steps.fix.outputs.run-dir }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          FIX_BRANCH: code-audit/fix-dependencies
+          # The file names come from the repository: git takes each as a
+          # path, never as a pathspec pattern (`:(glob)`, `*`).
+          GIT_LITERAL_PATHSPECS: "1"
+        run: |
+          set -eu
+          # Exactly the files code-audit says it wrote, as NUL-separated paths.
+          node -e '
+            const result = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const files = result.lockfiles.flatMap((lock) => lock.filesChanged);
+            process.stdout.write(files.join("\0") + (files.length ? "\0" : ""));
+          ' "$RUN_DIR/fix-result.json" > "$RUNNER_TEMP/fix-files"
+          if [ ! -s "$RUNNER_TEMP/fix-files" ]; then
+            echo "code-audit changed nothing; no pull request."
+            exit 0
+          fi
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$FIX_BRANCH"
+          xargs -0 git add -- < "$RUNNER_TEMP/fix-files"
+          git commit -m "Fix dependency advisories (code-audit)"
+          # The branch belongs to this workflow: each run replaces it.
+          git fetch origin "+refs/heads/$FIX_BRANCH:refs/remotes/origin/$FIX_BRANCH" || true
+          git push --force-with-lease origin "HEAD:refs/heads/$FIX_BRANCH"
+          if [ "$(gh pr list --head "$FIX_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq length)" -gt 0 ]; then
+            gh pr edit "$FIX_BRANCH" --body-file "$RUN_DIR/fix-pr.md"
+          else
+            gh pr create --base "$BASE_BRANCH" --head "$FIX_BRANCH" \
+              --title "Fix dependency advisories (code-audit)" \
+              --body-file "$RUN_DIR/fix-pr.md"
+          fi

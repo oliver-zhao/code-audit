@@ -4,6 +4,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { anyGlobMatches } from "./glob.js";
 import { resolveInside } from "./pathJail.js";
+import { SafeFsError, readFileBounded } from "./safeFs.js";
 
 /** Control files that the inventory must never audit. */
 export const IGNORE_FILE_NAME = ".code-audit-ignore";
@@ -66,32 +67,48 @@ export class IgnoreFileError extends Error {
   }
 }
 
+/** The largest ignore file that is read. */
+export const MAX_IGNORE_FILE_BYTES = 1024 * 1024;
+
 /**
  * Load and validate a `.code-audit-ignore` file. A missing file is not an
  * error (returns undefined). An invalid file throws `IgnoreFileError` naming
  * the entry index and the problem.
+ *
+ * The file may be written by whoever wrote the repository. It is read as a
+ * regular file of at most `MAX_IGNORE_FILE_BYTES`, and the repository's own
+ * file never through a symbolic link (a link to a file outside the
+ * repository would be read, and a parse error would show its lines). With
+ * `operatorNamed` (a file named with `--ignore-file`) a link is followed:
+ * the operator chose the path. No message of this function holds text of
+ * the file: a YAML error is reported by its code and its position only.
  */
-export function loadIgnoreFile(file: string): LoadedIgnoreFile | undefined {
+export function loadIgnoreFile(file: string, options: { operatorNamed?: boolean } = {}): LoadedIgnoreFile | undefined {
   let text: string;
   try {
-    text = fs.readFileSync(file, "utf8");
+    // A file the operator named on the command line may be a symbolic link;
+    // the repository's own file may not.
+    const buffer = readFileBounded(file, MAX_IGNORE_FILE_BYTES, { follow: options.operatorNamed === true });
+    if (buffer === undefined) return undefined;
+    text = buffer.toString("utf8");
   } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    if (err.code === "ENOENT") return undefined;
-    throw new IgnoreFileError(
-      `cannot read ignore file ${file}: ${err.code ?? err.message}`,
-    );
+    const code = error instanceof SafeFsError ? error.code : undefined;
+    const why =
+      code === "SYMLINK"
+        ? "it is a symbolic link, which is not followed"
+        : code === "TOO_LARGE"
+          ? `it is larger than ${MAX_IGNORE_FILE_BYTES} bytes`
+          : code === "NOT_A_FILE"
+            ? "it is not a regular file"
+            : "it cannot be read";
+    throw new IgnoreFileError(`cannot read ignore file ${file}: ${why}`);
   }
 
   let document: unknown;
   try {
     document = parseYaml(text);
   } catch (error) {
-    throw new IgnoreFileError(
-      `ignore file ${file} is not valid YAML: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
+    throw new IgnoreFileError(`ignore file ${file} is not valid YAML: ${yamlErrorPosition(error)}`);
   }
 
   const parsed = IgnoreDocumentSchema.safeParse(document);
@@ -109,6 +126,15 @@ export function loadIgnoreFile(file: string): LoadedIgnoreFile | undefined {
   }
 
   return { path: file, entries: parsed.data.ignore };
+}
+
+/** Where a YAML error is and which kind, without the lines of the file the parser quotes in its message. */
+function yamlErrorPosition(error: unknown): string {
+  const record = error as { code?: unknown; linePos?: unknown };
+  const code = typeof record?.code === "string" && /^[A-Z_]{1,40}$/.test(record.code) ? record.code : "syntax error";
+  const first = Array.isArray(record?.linePos) ? (record.linePos[0] as { line?: unknown; col?: unknown } | undefined) : undefined;
+  const where = first && Number.isInteger(first.line) && Number.isInteger(first.col) ? ` at line ${String(first.line)}, column ${String(first.col)}` : "";
+  return `${code}${where}`;
 }
 
 export interface IgnoreMatch {
@@ -223,5 +249,11 @@ export function resolveIgnoreFile(options: {
     return candidate;
   }
   const defaultFile = path.join(options.root, IGNORE_FILE_NAME);
-  return fs.existsSync(defaultFile) ? defaultFile : undefined;
+  // Whatever is there, a symbolic link included: the reader refuses what is not a regular file.
+  try {
+    fs.lstatSync(defaultFile);
+    return defaultFile;
+  } catch {
+    return undefined;
+  }
 }

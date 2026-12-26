@@ -22,6 +22,7 @@ A scan writes a run directory, `<project>/.audit/<run-id>/` by default or
 | `lines.json` | A salted hash of every line of each file a finding or hotspot is reported in (no source text), for `verify-fix` (see [Fix verification](#fix-verification)). |
 | `sbom.cdx.json` / `sbom.spdx.json` | Software bill of materials of the parsed dependencies, with `--sbom cyclonedx` / `--sbom spdx` (see [sbom-licenses.md](sbom-licenses.md)). |
 | `verdicts.json`, `agent-findings.json` | Written by `verdict` and `add-finding`; `verify-fix` appends its results to `verdicts.json` (`fixes`). |
+| `fix-result.json`, `fix-pr.md` | Written by `code-audit fix --apply`: what was targeted, changed and left, the commands that ran and the checks; and the text for a pull request (see [dependency-fix.md](dependency-fix.md)). Feed no count. |
 | `surface.json` | The entry inventory: HTTP routes, router mounts and MCP tools the scan extracted, with file, line, method, path, framework, handler and access hints (see [surface.md](surface.md)). Feeds no count. |
 | `surface-ledger.json`, `read-receipts.json` | Written by `cover` / `audit_cover` and by `read` / `search`: the reviewer's conclusions per entry and check area, and which lines the tool handed out. Absent until something is recorded. |
 
@@ -609,7 +610,9 @@ is their scope.
 `code-audit verify-fix <run> <finding-id>` (or `--all` for every finding whose
 status is `confirmed` or `likely`; MCP [`audit_verify_fix`](mcp.md#audit_verify_fix))
 runs the engine that reported a finding again on the project as it is now,
-after an agent or a person changed it. code-audit changes no file. A pattern
+after an agent or a person changed it. `verify-fix` changes no file (the one
+command that changes the project is `code-audit fix --apply`, see
+[dependency-fix.md](dependency-fix.md)). A pattern
 re-scan can never prove that code is fixed, so there is no "fixed" result:
 
 | Result | Meaning |

@@ -118,7 +118,7 @@ import {
   writeFileAtomicNoFollow,
 } from "./safeFs.js";
 import { compareBaseline, readBaseline } from "./baseline.js";
-import { IGNORE_FILE_NAME, loadIgnoreFile, matchIgnoreEntry } from "./ignore.js";
+import { BASELINE_FILE_NAME, IGNORE_FILE_NAME, loadIgnoreFile, matchIgnoreEntry } from "./ignore.js";
 import { crossEngineDedupe, mergeImportedInto } from "./external/merge.js";
 import { maskTokenRuns } from "./external/trufflehog.js";
 import {
@@ -4426,7 +4426,10 @@ function importIntoLoadedRun(
   };
   // The run's ignore file.
   const ignorePath = appliedIgnoreFile(run, root);
-  const ignoreEntries = ignorePath ? (loadIgnoreFile(ignorePath)?.entries ?? []) : [];
+  // The repository's own file is not read through a link; a file the scan was given by name may be one.
+  const ignoreEntries = ignorePath
+    ? (loadIgnoreFile(ignorePath, { operatorNamed: path.resolve(ignorePath) !== path.join(root, IGNORE_FILE_NAME) })?.entries ?? [])
+    : [];
   const today = new Date().toISOString().slice(0, 10);
   const withIgnore = (finding: Finding): Finding => {
     if (finding.suppression || ignoreEntries.length === 0) return finding;
@@ -4506,7 +4509,7 @@ function importIntoLoadedRun(
   let addedNew = 0;
   let addedExisting = 0;
   if (typeof baselineInfo?.path === "string" && fs.existsSync(baselineInfo.path)) {
-    const comparison = compareBaseline(readBaseline(baselineInfo.path), added);
+    const comparison = compareBaseline(readBaseline(baselineInfo.path, { operatorNamed: path.resolve(baselineInfo.path) !== path.join(root, BASELINE_FILE_NAME) }), added);
     for (let index = 0; index < added.length; index += 1) {
       const finding = added[index] as Finding;
       const state = comparison.states.get(finding.fingerprint);

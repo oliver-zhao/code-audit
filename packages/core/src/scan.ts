@@ -87,6 +87,7 @@ import { collectDependencies, runSca, manifestLockfileIssues, type HttpClient, t
 import { runTyposquat } from "./typosquat.js";
 import { scanSecrets } from "./secrets.js";
 import {
+  BASELINE_FILE_NAME,
   loadIgnoreFile,
   matchIgnoreEntry,
   resolveIgnoreFile,
@@ -829,6 +830,39 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
   }
   if (operatorBaseline && explicitBaseline !== undefined) {
     assertReadable(path.resolve(explicitBaseline), "--baseline");
+  }
+  // A file the operator named by an absolute path outside the audited root
+  // may be a symbolic link and is followed; a file of the repository (its
+  // own default file, or a path inside the root) is never read through one.
+  // Where the name itself is: the directory resolved, the last component as
+  // it is written (a link there is what the question is about).
+  const operatorNamed = (file: string | undefined, resolved: string): boolean => {
+    if (file === undefined || !path.isAbsolute(file)) return false;
+    let dir = path.dirname(resolved);
+    try {
+      dir = fs.realpathSync(dir);
+    } catch {
+      // judged as written
+    }
+    const relative = path.relative(validated.root, path.join(dir, path.basename(resolved)));
+    return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+  };
+  // The ignore file and the baseline are read and checked here, before any
+  // engine runs: a file that cannot be used ends the scan at once, not after
+  // minutes of work.
+  {
+    const early = resolveIgnoreFile({ root: validated.root, ignoreFile: options.ignoreFile, noIgnoreFile });
+    if (early !== undefined) loadIgnoreFile(early, { operatorNamed: operatorNamed(explicitIgnoreFile, early) });
+    if (!noBaseline) {
+      const explicit = options.baseline
+        ? path.isAbsolute(options.baseline)
+          ? path.resolve(options.baseline)
+          : path.resolve(validated.root, options.baseline)
+        : undefined;
+      const defaultPath = path.join(validated.root, BASELINE_FILE_NAME);
+      const resolved = explicit ?? (fs.lstatSync(defaultPath, { throwIfNoEntry: false }) ? defaultPath : undefined);
+      if (resolved !== undefined) readBaseline(resolved, { operatorNamed: operatorNamed(options.baseline, resolved) });
+    }
   }
   // The license policy, read (and checked) before anything is written.
   const licensePolicy = loadLicensePolicy({
@@ -2245,7 +2279,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     const matchedEntries = new Set<number>();
     let applySuppression = (finding: Finding): Finding => finding;
     if (ignorePath) {
-      const loaded = loadIgnoreFile(ignorePath);
+      const loaded = loadIgnoreFile(ignorePath, { operatorNamed: operatorNamed(explicitIgnoreFile, ignorePath) });
       ignoreEntries = loaded?.entries ?? [];
       applySuppression = (finding: Finding): Finding => {
         if (finding.suppression) return finding;
@@ -2424,9 +2458,9 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           : path.resolve(validated.root, options.baseline)
         : undefined;
       const defaultPath = path.join(validated.root, ".code-audit-baseline.json");
-      const resolved = explicit ?? (fs.existsSync(defaultPath) ? defaultPath : undefined);
+      const resolved = explicit ?? (fs.lstatSync(defaultPath, { throwIfNoEntry: false }) ? defaultPath : undefined);
       if (resolved) {
-        baselineDoc = readBaseline(resolved);
+        baselineDoc = readBaseline(resolved, { operatorNamed: operatorNamed(options.baseline, resolved) });
         baselinePath = resolved;
         const comparison = compareBaseline(baselineDoc, findings);
         baselineFixed = comparison.fixed.filter(

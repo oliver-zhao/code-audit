@@ -55,7 +55,7 @@ import {
   type InstallHost,
   type ProjectInstallStatus,
 } from "./install.js";
-import { isQueryCommand, runQueryCommand, runVerifyFixCommand } from "./query.js";
+import { isQueryCommand, runFixCommand, runQueryCommand, runVerifyFixCommand } from "./query.js";
 import { reportLocationLines, scanProgressLine, terminalWarnings } from "./scanOutput.js";
 
 class CliError extends Error {}
@@ -156,7 +156,49 @@ Usage:
                         of a fix: read the change. --all checks every
                         confirmed or likely finding; exit 0 only when every
                         check is not_detected without a residue warning
-  Run commands (status ... report, verify-fix) also accept:
+  code-audit fix <run-id|run-dir> [--apply] [--allow-overrides]
+                        [--npmrc <file> | --use-repo-npmrc] [--json]
+                        EXPERIMENTAL. The dependency advisories of a run that
+                        a patch or minor upgrade closes (npm package-lock.json,
+                        pnpm pnpm-lock.yaml). Without --apply: the plan, read
+                        from the run; nothing is started, queried or written.
+                        --apply needs npm 9.0.0 or pnpm 9.15.5 (10.2.0 in
+                        the 10 line) or later. It asks OSV.dev about the
+                        lockfile as it is (the
+                        targets come from every advisory of that answer the
+                        project does not set aside), runs npm or pnpm (found
+                        on PATH outside the repository and the git work trees
+                        around it) on a copy outside the repository (install
+                        scripts off, lockfile only, repository configuration
+                        not copied; no git or ssh on its PATH, and no host
+                        but the registry in use, through a proxy of this
+                        command on 127.0.0.1),
+                        checks the result with a second OSV.dev query and
+                        writes the lockfile (and package.json where a declared
+                        range must rise) back; fix-result.json and fix-pr.md
+                        go to the run directory. This is the only command
+                        that changes a file of the audited project. Refused
+                        for a run scanned with --untrusted, on pull request
+                        events, for a run that was applied before, and for a
+                        project with a dependency that is not a registry
+                        version, range or tag (git, a URL, a path) or a
+                        workspace pattern that leaves the project.
+                        --allow-overrides: force a transitive package
+                        with an override when its parent's range does not
+                        allow the fixed version. --npmrc: registry
+                        configuration from a file outside the project.
+                        --use-repo-npmrc: the registry and credential
+                        settings of the repository's own .npmrc, written
+                        anew; the registry it names is then trusted.
+                        CODE_AUDIT_FIX_TMPDIR: the directory the copy is
+                        made in, instead of one the command chooses.
+                        Resolution trusts the registry and its metadata;
+                        the project's tests are not run
+                        (docs/dependency-fix.md, "Residual risks").
+                        Exit code 0: plan printed, or everything targeted was
+                        changed; 1: something targeted was not; 2: refused or
+                        failed, nothing written
+  Run commands (status ... report, verify-fix, fix) also accept:
                         [--root <dir>]   audit root; required to read project
                                          files when the run directory is not
                                          <root>/.audit/<run-id>
@@ -1808,6 +1850,10 @@ async function main(): Promise<void> {
     }
     if (command === "verify-fix") {
       process.exitCode = await runVerifyFixCommand(argv.slice(1));
+      return;
+    }
+    if (command === "fix") {
+      process.exitCode = await runFixCommand(argv.slice(1));
       return;
     }
     if (isQueryCommand(command)) {

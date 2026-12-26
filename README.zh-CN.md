@@ -141,6 +141,15 @@ code-audit scan third-party/ --untrusted       # 审计别人的代码：不采�
 code-audit scan . --lang zh                    # 中文报告
 ```
 
+修复依赖公告（**实验性功能**；只处理 npm 的 `package-lock.json` 和 pnpm 的 `pnpm-lock.yaml`，只做补丁和小版本升级，大版本升级只列出）：
+
+```sh
+code-audit fix <run>            # 只打印计划：不启动任何进程，不查询 OSV.dev，不写任何文件
+code-audit fix <run> --apply    # 在仓库之外的副本上运行 npm 或 pnpm，核对后把 lockfile 写回
+```
+
+`fix --apply` 是唯一会修改被审计项目文件、唯一会启动包管理器的命令：关闭安装脚本、只更新 lockfile、不使用仓库里的 `.npmrc`、环境里不带任何令牌；包管理器的 `PATH` 里只有 node（没有 git 和 ssh），联网只能经过本命令在 127.0.0.1 上开的代理，代理只连接正在使用的 registry 主机，其他主机一律拒绝（registry 元数据里用 git 或 URL 指向的依赖因此无法解析，会如实报告，该 lockfile 什么都不写）；副本建在仓库之外、其他用户无法写入其上层目录的位置；包管理器和 git 只在仓库之外的 `PATH` 目录里查找（仓库以及包住它的 git 工作区里的 `node_modules/.bin/npm`、`node_modules/.bin/git` 不会被启动）。运行目录不被信任，只用来确定要看哪些包版本：动手之前先就原始 lockfile 向 OSV.dev 查询一次，目标版本、能关闭和仍未关闭的公告都按这次回答里该版本的全部公告计算（项目自己的 `.code-audit-ignore` 和 VEX 排除的除外），扫描之后才出现的公告会在结果里标明；写回之前再查询一次，确认目标公告已消失且没有引入新公告；OSV.dev 的回答不完整（被截断、为空或分页）或者改动后的 lockfile 没有被检查到时，什么都不写。它不运行项目自己的测试；用 `--untrusted` 扫描的运行、pull request 事件、已经应用过的运行、使用 pnpmfile 的 pnpm 项目都会被拒绝；依赖写法只接受白名单里的形式（semver 范围、dist-tag、`npm:` 别名、`workspace:`、`catalog:`），其余一律拒绝（各种写法的 git、URL、路径、tarball 文件名、`jsr:` 等其他协议），workspace 模式是绝对路径或含 `..` 的项目也会被拒绝。结果写到运行目录的 `fix-result.json` 和 `fix-pr.md`（可直接作为 PR 正文），CI 里开 PR 的完整例子见 [examples/ci/github-fix-dependencies.yml](examples/ci/github-fix-dependencies.yml)，设计和限制见 [docs/dependency-fix.md](docs/dependency-fix.md)。依赖解析信任 registry 主机及其返回的元数据，项目自己的忽略文件和 VEX 会影响目标版本，`--use-repo-npmrc` 把 registry 的选择交给仓库，项目测试不会被运行：这些剩余风险列在该文档的 “Residual risks” 一节。
+
 不用 agent 也能复核（`<run>` 是扫描打印的运行编号）：
 
 ```sh

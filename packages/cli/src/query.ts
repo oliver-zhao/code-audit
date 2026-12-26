@@ -26,6 +26,9 @@ import {
   runStatus,
   searchCode,
   verifyFix,
+  fixDependencies,
+  renderFixPlanText,
+  renderFixResultText,
   writeFileAtomicNoFollow,
   type Confidence,
   type FindingsFilter,
@@ -581,6 +584,39 @@ export async function runVerifyFixCommand(args: string[]): Promise<number> {
     );
   }
   return result.passed ? 0 : 1;
+}
+
+/**
+ * `code-audit fix <run>`: the dependency advisories of a run that a patch or
+ * minor upgrade closes. Without `--apply` the plan is printed and nothing is
+ * started. Exit code 0 when the plan was printed or everything targeted was
+ * changed and checked, 1 when something targeted was not changed; a refusal
+ * or an error is exit code 2 with nothing written to the project.
+ */
+export async function runFixCommand(args: string[]): Promise<number> {
+  const booleans = ["apply", "allow-overrides", "use-repo-npmrc"];
+  const parsed = parseRunCommand(args, ["apply", "allow-overrides", "npmrc", "use-repo-npmrc"], 1, "fix", booleans);
+  const npmrc = single(parsed.flags, "npmrc");
+  const outcome = await fixDependencies(parsed.ref, {
+    ...runOptions(parsed),
+    ...(parsed.flags.has("apply") ? { apply: true } : {}),
+    ...(parsed.flags.has("allow-overrides") ? { allowOverrides: true } : {}),
+    ...(parsed.flags.has("use-repo-npmrc") ? { useRepoNpmrc: true } : {}),
+    ...(npmrc !== undefined ? { npmrc } : {}),
+  });
+  printNotices(outcome.notices);
+  if (parsed.json) {
+    printJson(outcome.result ?? { runId: outcome.runId, plan: outcome.plan });
+    return outcome.exitCode;
+  }
+  const lines = outcome.result ? renderFixResultText(outcome.result) : renderFixPlanText(outcome.plan);
+  if (outcome.result) {
+    for (const file of outcome.resultFiles) lines.push(`Written: ${file}`);
+  } else {
+    lines.push("", "Nothing was started or changed. --apply runs the package manager on a copy outside the repository, checks the result and writes it back.");
+  }
+  process.stdout.write(`${lines.join("\n")}\n`);
+  return outcome.exitCode;
 }
 
 /** `surface`: the entries of a run and what was concluded about them. */

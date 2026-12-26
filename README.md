@@ -632,7 +632,11 @@ findings and a longer scan.
 
 The scanner only reads files. It never executes repository code, installs
 dependencies or follows instructions found in files, and repository text
-cannot change the structure of a report. The threat model, every
+cannot change the structure of a report. One command is the exception to
+"only reads": the experimental `code-audit fix --apply` starts npm or pnpm
+(on a copy outside the repository, with install scripts off, no git and
+the registry as the only host it can reach) and writes the changed lockfile
+back; `scan` and every other command behave as described here. The threat model, every
 repository-controlled mechanism with its warning, and the limits of these
 guarantees are in [docs/security-model.md](docs/security-model.md).
 
@@ -688,6 +692,7 @@ Other commands (`code-audit --help` prints the full synopsis):
 | `baseline <run> [--output <file>]` | Write a baseline from a run. |
 | `import <sarif>... [--into <run>] [--root <dir>]` | Import SARIF from other scanners into a new run or an existing one. |
 | `verify-fix <run> <finding-id>\|--all [--root <dir>] [--json]` | After a change, re-run the engine that reported a finding: `still_vulnerable`, `not_detected` (the scanner no longer finds it, which is not proof of a fix; residue of the dangerous API is reported) or `inconclusive`. Also MCP `audit_verify_fix`. |
+| `fix <run> [--apply] [--allow-overrides] [--npmrc <file> \| --use-repo-npmrc] [--root <dir>] [--json]` | **Experimental.** The dependency advisories of a run that a patch or minor upgrade closes (npm `package-lock.json`, pnpm `pnpm-lock.yaml`). Without `--apply`: the plan, read from the run; nothing is started, queried or written. `--apply` asks OSV.dev about the lockfile as it is (the advisories and fixed versions it works with come from that answer, not from the run directory), runs npm or pnpm found on `PATH` outside the repository on a copy outside the repository (install scripts off, lockfile only, no repository configuration, no token; no git or ssh on its `PATH`, and the registry in use as the only host it can reach, through a proxy of the command on 127.0.0.1), checks the changed lockfile with a second OSV.dev query and writes the lockfile back, with `fix-result.json` and `fix-pr.md` (text for a pull request) in the run directory. The only command that changes a file of the audited project; refused for `--untrusted` runs, on pull request events, for a run that was applied before, and for a project with a dependency spec that is not a registry version, range or tag (git, a URL, a path, another protocol) or a workspace pattern that leaves the project. It does not run the project's tests. No MCP tool. See [docs/dependency-fix.md](docs/dependency-fix.md) and its list of [residual risks](docs/dependency-fix.md#residual-risks). |
 | `sbom <path> [--format cyclonedx\|spdx] [--output <file>]` | Write a CycloneDX 1.6 or SPDX 2.3 bill of materials of the parsed dependencies, with no scan. See [docs/sbom-licenses.md](docs/sbom-licenses.md). |
 | `status`, `findings`, `read`, `search`, `verdict`, `add-finding`, `report` | Review a run (see [Reviewing findings](#reviewing-findings)). All accept `--json`, `--root <dir>`, `--rules <dir>` and `--allow-sensitive-root`; `search` also `--glob`, `--regex`, `--max-results`, `--timeout-ms`. |
 | `surface <run> [--state all\|open\|unexamined\|self_reported] [--kind <k>] [--file <glob>] [--without-hint] [--entry <id>] [--json]`, `cover <run> <entry-id\|project> --area <a>[,<a>] --conclusion reported\|no_issue\|not_applicable\|follow_up [--note <t>] [--finding <id>] [--file <f> --line N]` | List the entry points the scan extracted (routes, mounts, MCP tools) and record what was concluded about each, per check area. An entry without a recorded conclusion is unexamined. Changes no count and no exit code. See [docs/surface.md](docs/surface.md). Also MCP `audit_surface`, `audit_cover`. |

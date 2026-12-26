@@ -75,6 +75,8 @@ export interface AtomicWriteOptions {
   expectedDir?: string;
   /** Mode of a newly created file; defaults to 0o644 (before umask). */
   mode?: number;
+  /** Set `mode` on the file whatever the umask is (a file that replaces one keeps its permission bits). */
+  exactMode?: boolean;
 }
 
 /**
@@ -129,6 +131,7 @@ export function writeFileAtomicNoFollow(
       options.mode ?? 0o644,
     );
     fs.writeFileSync(fd, data);
+    if (options.exactMode && options.mode !== undefined) fs.fchmodSync(fd, options.mode);
     fs.closeSync(fd);
     fd = undefined;
     fs.renameSync(temp, destination);
@@ -183,24 +186,39 @@ export function appendFileNoFollow(file: string, data: string | Uint8Array): voi
   }
 }
 
+/** `O_NONBLOCK` where the platform has it: opening a FIFO nobody writes to must not block. */
+const O_NONBLOCK: number = typeof fs.constants.O_NONBLOCK === "number" ? fs.constants.O_NONBLOCK : 0;
+
 /**
- * Read a regular file without following a symbolic link at its path. Returns
- * undefined when the file does not exist.
+ * Read a regular file of at most `maxBytes`. Returns undefined when the file
+ * does not exist. With `follow: false` a symbolic link at the path is
+ * refused (a file of an audited repository); with `follow: true` it is
+ * followed (a file the operator named on the command line may be a link).
+ *
+ * The file is opened without blocking and checked to be a regular file
+ * before anything is read, so a FIFO, a device or a directory at the path
+ * is refused and never waited for. A file with more than one hard link is
+ * read like any other: git checkouts and the stores of package managers use
+ * hard links legitimately, and a link count says nothing about where the
+ * other name is.
  */
-export function readFileNoFollow(file: string, maxBytes: number): Buffer | undefined {
+export function readFileBounded(file: string, maxBytes: number, options: { follow: boolean }): Buffer | undefined {
   const target = path.resolve(file);
-  if (O_NOFOLLOW === 0 && lstatOrUndefined(target)?.isSymbolicLink()) {
+  const noFollow = options.follow ? 0 : O_NOFOLLOW;
+  if (!options.follow && O_NOFOLLOW === 0 && lstatOrUndefined(target)?.isSymbolicLink()) {
     throw new SafeFsError(`refusing to read through a symbolic link: ${file}`, "SYMLINK");
   }
   let fd: number;
   try {
-    fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
+    fd = fs.openSync(target, fs.constants.O_RDONLY | noFollow | O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return undefined;
-    if (code === "ELOOP" || code === "EMLINK") {
+    if (!options.follow && (code === "ELOOP" || code === "EMLINK")) {
       throw new SafeFsError(`refusing to read through a symbolic link: ${file}`, "SYMLINK");
     }
+    // A socket, or a FIFO without a writer on some platforms.
+    if (code === "ENXIO" || code === "EOPNOTSUPP") throw new SafeFsError(`not a regular file: ${file}`, "NOT_A_FILE");
     throw new SafeFsError(`cannot read ${file}: ${code ?? "error"}`, "READ_FAILED");
   }
   try {
@@ -225,6 +243,14 @@ export function readFileNoFollow(file: string, maxBytes: number): Buffer | undef
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/**
+ * Read a regular file without following a symbolic link at its path. Returns
+ * undefined when the file does not exist.
+ */
+export function readFileNoFollow(file: string, maxBytes: number): Buffer | undefined {
+  return readFileBounded(file, maxBytes, { follow: false });
 }
 
 /**

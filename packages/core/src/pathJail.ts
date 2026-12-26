@@ -176,6 +176,11 @@ export function allowSensitiveRoot(root: string): void {
   allowedSensitiveRoots.add(canonicalOrResolved(path.resolve(root)));
 }
 
+/** Withdraw the exemption of one directory. */
+export function disallowSensitiveRoot(root: string): void {
+  allowedSensitiveRoots.delete(canonicalOrResolved(path.resolve(root)));
+}
+
 /** Forget every exemption (tests). */
 export function resetAllowedSensitiveRoots(): void {
   allowedSensitiveRoots.clear();

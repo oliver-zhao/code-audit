@@ -16,7 +16,9 @@
  *   near the original lines, or the file aliases it) makes it fail too.
  * - `inconclusive`: neither could be shown, with a reason.
  *
- * code-audit never changes a file and never calls an LLM. Files are read
+ * This command never changes a file of the audited project (the one command
+ * that does is `code-audit fix --apply`, see dependencyFix.ts) and never
+ * calls an LLM. Files are read
  * without following symbolic links, paths stay inside the audit root,
  * external tools run with the hardening and time limits of a scan. Results
  * are appended to verdicts.json (`fixes`); the verdicts are not changed.
@@ -310,6 +312,11 @@ function readCurrentFile(root: string, file: string): FileState {
   }
   if (buffer.subarray(0, 8192).includes(0)) return { kind: "binary", detail: `${printable(file, 200)} is a binary file now` };
   return { kind: "ok", abs, text: buffer.toString("utf8"), sha256: sha256Hex(buffer.toString("utf8")) };
+}
+
+/** lines.json of a run, validated; undefined (with a notice) when missing or unusable. */
+export function readLineSnapshot(runDir: string, notices: string[]): LineSnapshot | undefined {
+  return readSnapshot(runDir, notices);
 }
 
 function readSnapshot(runDir: string, notices: string[]): LineSnapshot | undefined {
@@ -1427,6 +1434,22 @@ async function checkDependency(context: Context, finding: Finding): Promise<Deci
 
 /** Why no finding of this run can be checked now, or undefined. */
 function runProblem(context: Context): Decision | undefined {
+  return runFilesProblem(context);
+}
+
+/**
+ * The run-level checks of `verify-fix`, for other commands that act on a run
+ * (`fix --apply`): findings.json and lines.json are what the scan wrote, the
+ * rule set is the one of the scan (unless `allowRulesChange`), and no tool
+ * configuration file was added, removed or changed since.
+ */
+export function runFilesProblem(context: {
+  run: LoadedRun;
+  root: string;
+  ruleSet: RuleSet | null;
+  snapshot: LineSnapshot | undefined;
+  options: { allowRulesChange?: boolean };
+}): { result: FixResult; reason: FixReason; detail: string } | undefined {
   const run = context.run.run;
   const integrity = run.integrity as { records?: unknown; lines?: unknown } | undefined;
   const stored = context.run.verdictsDocument.runFiles;

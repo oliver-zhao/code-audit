@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { Finding } from "./finding.js";
 import { BASELINE_FILE_NAME } from "./ignore.js";
-import { writeFileAtomicNoFollow } from "./safeFs.js";
+import { SafeFsError, readFileBounded, writeFileAtomicNoFollow } from "./safeFs.js";
 
 export const BASELINE_SCHEMA_VERSION = 1;
 
@@ -44,11 +44,9 @@ export function parseBaseline(text: string, source: string): BaselineDocument {
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    throw new BaselineError(
-      `baseline ${source} is not valid JSON: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
+    // The message of the parser quotes the text around the error: only where it is.
+    const position = error instanceof Error ? /position (\d+)/.exec(error.message)?.[1] : undefined;
+    throw new BaselineError(`baseline ${source} is not valid JSON${position !== undefined ? ` (at character ${position})` : ""}`);
   }
   const parsed = BaselineDocumentSchema.safeParse(raw);
   if (!parsed.success) {
@@ -65,21 +63,35 @@ export function parseBaseline(text: string, source: string): BaselineDocument {
   return parsed.data;
 }
 
-/** Read a baseline from disk, validating schema version and JSON. */
-export function readBaseline(file: string): BaselineDocument {
-  let text: string;
+/** The largest baseline file that is read. */
+export const MAX_BASELINE_FILE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Read a baseline from disk, validating schema version and JSON. The file
+ * may be written by whoever wrote the repository: it is read as a regular
+ * file of at most `MAX_BASELINE_FILE_BYTES`, and the repository's own
+ * `.code-audit-baseline.json` never through a symbolic link. With
+ * `operatorNamed` (a file named with `--baseline`) a link is followed. No
+ * message holds text of the file.
+ */
+export function readBaseline(file: string, options: { operatorNamed?: boolean } = {}): BaselineDocument {
+  let buffer: Buffer | undefined;
   try {
-    text = fs.readFileSync(file, "utf8");
+    buffer = readFileBounded(file, MAX_BASELINE_FILE_BYTES, { follow: options.operatorNamed === true });
   } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    if (err.code === "ENOENT") {
-      throw new BaselineError(`baseline file not found: ${file}`);
-    }
-    throw new BaselineError(
-      `cannot read baseline ${file}: ${err.code ?? err.message}`,
-    );
+    const code = error instanceof SafeFsError ? error.code : undefined;
+    const why =
+      code === "SYMLINK"
+        ? "it is a symbolic link, which is not followed"
+        : code === "TOO_LARGE"
+          ? `it is larger than ${MAX_BASELINE_FILE_BYTES} bytes`
+          : code === "NOT_A_FILE"
+            ? "it is not a regular file"
+            : "it cannot be read";
+    throw new BaselineError(`cannot read baseline ${file}: ${why}`);
   }
-  return parseBaseline(text, file);
+  if (buffer === undefined) throw new BaselineError(`baseline file not found: ${file}`);
+  return parseBaseline(buffer.toString("utf8"), file);
 }
 
 /**

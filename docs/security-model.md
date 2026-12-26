@@ -62,6 +62,10 @@ without `--untrusted`. Each is covered by tests in `packages/core/test`
 - **No execution.** Repository code is never executed, imported or
   evaluated; dependencies are never installed; build files and package
   scripts are never run. Files are read as text.
+  The one command that starts a package manager and writes to the project
+  is `code-audit fix --apply`; what it runs and how that is contained is in
+  [its own section](#changing-the-project-code-audit-fix). No other command,
+  and no MCP tool, does either.
 - **git runs nothing from the repository.** `--since` and `--history` are
   the only features that start git (`--history` is described in
   [its own section](#git-history-scan---history)), and `.git/` is part of the
@@ -834,6 +838,311 @@ Known limits of the TruffleHog engine:
   walks, accepts a commit id for `--branch`, and scans all refs of its clone
   without `--branch` is taken from its documentation and checked by the
   real-tool tests (run where TruffleHog is installed).
+
+## Changing the project: `code-audit fix`
+
+`code-audit fix <run>` prints a plan and starts nothing. `code-audit fix
+<run> --apply` is the only command that changes a file of the audited
+project, and the only one that starts a package manager. It is
+**experimental**. It exists for repositories the operator trusts (their own
+default branch); the design is in [dependency-fix.md](dependency-fix.md),
+and what it relies on is listed there under
+[Residual risks](dependency-fix.md#residual-risks). The promise it is built
+to keep: `fix --apply` starts no program, contacts no host and reads no
+file that the repository, or the metadata a registry answers with, names,
+beyond the registry resolution of copied manifests that hold nothing but
+dependency data. What bounds it:
+
+**What it runs.** npm or pnpm as found on the operator's `PATH` (npm at
+least 9.0.0; pnpm at least 9.15.5, and 10.2.0 in the 10 line: older pnpm
+connects to a git host without its proxy; a Corepack shim is refused), and git for the check of
+uncommitted changes, each looked up outside the repository. The repository
+is the audited root and every directory above it with a `.git` entry (the
+top level of each git work tree the root can belong to, found by walking
+up, before git is started for the first time). `PATH` entries that are
+relative or lie inside one of those directories are left out of the
+lookup, and an executable that lies there after symbolic links is refused.
+The package manager is started by the real path of the file that was
+found. Whether a path lies inside is decided on the
+native real path and, in addition, by device and inode of each of its
+parent directories, so that another spelling of a directory (letter case
+on a case-insensitive volume, Unicode normalisation) changes nothing.
+(Under `npm exec`, `npx` and `pnpm exec` the repository's
+`node_modules/.bin` is first on `PATH`.) What git names as the top level
+must be one of the directories found. No executable inside the root or a
+work tree around it is started. One fixed argument array per package
+manager:
+
+```
+npm install --package-lock-only --ignore-scripts --no-audit --no-fund --no-update-notifier --prefix=. --lockfile-version=<2|3>
+pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile --no-frozen-lockfile
+```
+
+No package name or version is an argument; what to change is written into
+copied manifests, after the name was checked to be a valid npm name and the
+version an exact SemVer version. The process is started without a shell,
+in a new directory outside the repository, with a temporary `HOME` and
+`TMPDIR`, `LANG`, and the two confinements below as its whole environment:
+no `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN`, no `PATH` entry and no proxy
+variable of the caller. It has a time limit and an output cap and is
+killed with its children on a timeout or a signal (a timeout ends the
+attempts for that lockfile); the directory is removed afterwards, and what
+a run that was killed with SIGKILL left (`code-audit-fix-XXXXXX`, which can
+hold a copy of the operator's `--npmrc`, mode 0600 in a directory of mode
+0700) is removed at the start of the next `fix --apply` that works in the
+same place, by the rules of the sweep of a scan and two more: the name is
+exactly what `mkdtemp` gives (`code-audit-fix-` and six letters or
+digits), and the directory holds the marker file the command writes when
+it creates one (so: that name, that marker, the current user's, mode 0700,
+no symbolic link, older than an hour). Nothing is installed: both commands
+only resolve and write the lockfile. The package manager talks to the
+registry, and code-audit to OSV.dev for the check.
+
+**How the child process is confined.** Checking the files of the project
+is not enough: a manifest can name an ordinary registry version whose
+*metadata* depends on a git URL or a tarball on another host
+(`eth-sig-util@1.4.2`), and npm and pnpm then start `git ls-remote` and
+connect there. Nothing in the repository shows it, and a check after the
+run is too late. So the process itself is limited, in two layers:
+
+1. *No git, no ssh.* The `PATH` of the child is one directory the tool
+   creates next to the copy, with a single entry: a link to the real
+   `node` executable. npm and pnpm need nothing else for a lockfile-only
+   resolution (`#!/usr/bin/env node`: `env` is an absolute path). For npm
+   the setting `git` is pointed at a path at which nothing exists. A git
+   dependency fails to resolve (`git-dependency`, which ends the attempts
+   for that lockfile); the git on the
+   operator's `PATH` is never started by the package manager.
+2. *One way to the network.* `fix --apply` runs a forward proxy on
+   `127.0.0.1`, on a port the system chooses, for the time the package
+   manager runs, and names it to the child in every form npm and pnpm read
+   (`HTTPS_PROXY`, `HTTP_PROXY`, lower case, `npm_config_*`,
+   `pnpm_config_*`; no host is exempt). It opens a tunnel to the
+   `host:port` of a registry in use (`registry.npmjs.org:443` by default;
+   the hosts of the operator's `--npmrc`, or of the filtered repository
+   `.npmrc`), forwards plain http only to a registry that the operator's
+   own file names with `http:`, and refuses everything else without
+   looking the name up. A refusal stops the package manager at once, ends
+   the attempts for that lockfile and writes nothing of it
+   (`non-registry-host`, with the host). The port takes only requests with
+   a token of this run, which the child alone is given; nothing is
+   logged. An upstream proxy of the operator (environment, or
+   `https-proxy` / `proxy` of `--npmrc`) is used by this proxy, not by the
+   child, and the proxy lines of the operator's file are not copied: a
+   `proxy=`, `https-proxy=` or `noproxy=` line cannot lead around it. When
+   the proxy cannot be started, or an upstream proxy does not open a
+   tunnel to the registry when that is tried before the first run, no
+   package manager is started (`PROXY`); a registry that cannot be
+   reached during a run ends the attempts (`registry-unreachable`). A
+   registry on a host that npm and pnpm know as a git host (`github.com`,
+   `gitlab.com`, `bitbucket.org`, `git.sr.ht`, ...) is refused
+   (`REGISTRY_HOST`): a repository archive there would come through the
+   tunnel that is open for the registry.
+3. *The package manager's own switches*, where it has them: npm
+   `allow-git`, `allow-remote`, `allow-file`, `allow-directory` set to
+   `none` (npm 11), pnpm `block-exotic-subdeps` (10.34 and 11).
+
+This is a limit by configuration, not a sandbox of the operating system:
+it stops what npm and pnpm do with git and URL dependencies, and would not
+stop a program that opened a socket without asking its proxy settings.
+Resolution itself trusts the registry host and the metadata it serves.
+
+**Where the copy is made.** A package manager looks above its working
+directory (npm for a `package.json` whose `workspaces` name it, with the
+`.npmrc` next to it; pnpm for a `pnpm-workspace.yaml`), and in a shared
+temporary directory another user can put such a file there. npm is
+started with `--prefix=.` and the copy always holds a `pnpm-workspace.yaml`
+of the tool, so neither looks above the copy. In addition the copy is made
+in the first of `$XDG_RUNTIME_DIR` (a 0700 directory of the user; on Linux
+also `/run/user/<uid>`), a 0700 directory of the tool under the user's
+cache directory, and the system temporary directory, that lies outside the repository (a `TMPDIR` inside
+the checkout is not used), that nobody but the user and root can write or
+write above (group- and world-writable ancestors are refused, a sticky bit
+does not count: `/tmp` on Linux is never used), and above which no
+`package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
+`pnpm-workspace.yaml`, `.pnpmfile.cjs`, `.pnpmfile.mjs` or `node_modules`
+exists. (`.npmrc` is not on that list: with `--prefix=.` and the
+workspace file neither package manager reads one above the copy, and the
+user configuration of the child is the `.npmrc` of its temporary `HOME`.)
+When none qualifies, `--apply` stops
+(`SCRATCH_DIR`).
+`CODE_AUDIT_FIX_TMPDIR` names the directory instead; then who can write
+above it is the operator's responsibility, and the other two conditions
+still hold.
+
+**What it copies.** The `package.json` of the project and of each workspace
+the lockfile names, the lockfile, and for pnpm a `pnpm-workspace.yaml`
+reduced to a fixed list of data keys. Each is read as a regular file whose
+path contains no symbolic link. A copied manifest holds a fixed list of
+members and nothing else: `name`, `version`, `private`, the dependency
+sections, `overrides`, `resolutions`, `peerDependenciesMeta` and
+`dependenciesMeta` cut down to one flag each, `bundleDependencies` as
+names, a relative `publishConfig.directory`, `workspaces` as written by
+the tool, and the `pnpm` field reduced to data keys. `scripts`,
+`packageManager`, `devEngines` and `engines` are not on the list
+(`engines.runtime` made pnpm fetch a runtime from `nodejs.org`), nor is
+any member the list does not name. What npm records of the left-out
+members in the lockfile (`license`, `bin`, `engines`, ... of the entry of
+the project) is put back from the original lockfile before it is compared
+and written. The workspaces of the copy are written by the tool:
+`packages` of the copied `pnpm-workspace.yaml` and `workspaces` of the
+copied root `package.json` are exactly the project directories of the
+lockfile, each a relative path inside the project; no pattern of the
+repository is given to the package manager, so it loads no `package.json`
+that was not copied and checked.
+
+**What it never copies.** `.npmrc`, `.pnpmfile.cjs`, `.yarnrc` and
+`.yarnrc.yml`, patch files, `node_modules`, sources, and any key of
+`pnpm-workspace.yaml` or of the `pnpm` field that names a program or a
+file (`pnpmfile`, `configDependencies`, `patchedDependencies`, ...). So the
+repository cannot redirect the registry, add a hook or select another
+package-manager version. `--npmrc <file>` gives the operator's registry
+configuration and must point outside the audited root.
+Its proxy lines are acted on by the proxy of the command and are not in
+the copy the package manager reads.
+`--use-repo-npmrc` is the explicit exception: it takes the registry,
+scope-registry and credential settings and a few resolution switches of
+the repository's `.npmrc`, and is named in the result. A registry the
+repository chooses then serves the metadata the versions are picked from,
+and is trusted to: the option hands that choice to the repository.
+`strict-ssl` is not taken (a repository does not switch off TLS
+verification), no proxy key is, and a registry it names with `http:` is
+not reached. The file is not
+passed on: it is cut into lines where npm's ini parser cuts it (at a lone
+carriage return too, and at U+2028 and U+2029), and a new file is written
+with one `key=value` line per pair whose key is on the list and whose
+value is one that key may have. A value with a control character, white
+space, an unmatched quote, `;`, `#`, `\` or `$` is dropped (`${VAR}` would
+be replaced from the child's environment), and so are every other key and
+everything from a `[section]` header on.
+
+**What it refuses** (exit code 2, nothing written): a run scanned with
+`--untrusted`; a `pull_request` or `pull_request_target` event
+(`GITHUB_EVENT_NAME`); run files that fail the checks of `verify-fix`; a
+run that an earlier `--apply` already wrote to the project from; a
+lockfile or manifest that is not what the scan read; uncommitted changes in
+a file it would write, or a file that git ignores; a dependency spec that
+is not a registry version, range or tag in the lockfile, in any section,
+`overrides` or `resolutions` of a copied `package.json`, or in
+`pnpm-workspace.yaml`, read before any process is started. That check is a
+list of what is accepted (a SemVer range, a dist-tag, `npm:<name>@<range or
+tag>`, `workspace:` with `*`, `^`, `~` or a range, `catalog:`), not of what
+is refused: every other form (git in any spelling, a URL, a path, a tarball
+name, `jsr:` and any other protocol) can make the package manager start
+git, contact another host or read a file outside the copy, and resolving a
+git dependency can run its `prepare` script. Also refused: a workspace
+pattern that is absolute or has a `..` part; pnpm `patchedDependencies` or
+a pnpmfile; a `package.json` that
+declares a package to be changed differently from the lockfile; a manifest
+or lockfile behind a symbolic link; a `.code-audit-ignore` that is a
+symbolic link, larger than 1 MiB or not valid; a missing or too old
+package manager, one inside the repository or a git work tree around it,
+or one that rewrites the lockfile in another format; no directory for the
+copy that qualifies (above); a proxy that cannot be started, or an
+upstream proxy that is not http or https; a git that is a file of the
+repository, or that names another top level than a directory found above
+the root; `--npmrc` inside the audited root; Windows. Each refusal ends with
+its code; the list is in
+[dependency-fix.md](dependency-fix.md#refusal-and-error-codes).
+
+**What it checks before writing.** First it asks OSV.dev about the
+original lockfile: which advisories the installed versions have and which
+versions fix them is taken from that answer, never from the run directory.
+The version a package is moved to, and what is listed as closed and as
+left open, are computed from every advisory the answer reports for the
+installed version, except those the project's own `.code-audit-ignore` and
+VEX files set aside; a package for which that leaves nothing a patch or
+minor upgrade fixes is left alone.
+Then, on the copy: the targeted advisories are gone and no changed entry
+has an advisory the original lockfile did not have or is a malicious
+package (a second OSV.dev query; a changed entry that is a malicious
+version is rejected whatever the lockfile had under that name before); changed entries are downloaded over https
+from the registry in use, a scope registry only for packages of its scope,
+plain http only when the operator's own `--npmrc` names the registry so;
+only the lockfile changed in the copy, and for pnpm its `settings` block is
+the one it was; every reference of the lockfile that is written is a
+registry version (pnpm `snapshots` and npm dependency specs included: a
+path, a link, git or a URL that registry metadata asked for rejects it,
+`non-registry-reference`), and no version that stays got another
+integrity hash; the proxy refused no host and the package manager asked
+for no git; and no package the project declares itself moved by a major
+or possibly breaking step without being targeted (every entry that moved
+is listed with the size of its step; such a step of a package only other
+packages use is listed and named in the pull request text, not refused). The advisories the project's own ignore file and VEX statements
+set aside are named in the result and the pull request text, with the
+sentence that they shaped the target. All of this is done on the text that is written back: it is put into the
+copy and read from there, and its hash is compared again at the moment
+of writing (`CHECKED_BYTES`). A check counts only when every package version it is about
+was sent to OSV.dev and answered completely: when OSV.dev cannot be
+reached, when a batch answer is cut short, empty or continues on another
+page, when the record of an advisory is not one (another identifier, a
+member of another type than documented), or when the dependency check does
+not read the changed lockfile (it grew over 1 MiB), nothing is written.
+Then each project file is replaced through a temporary file and a rename
+and keeps its read, write and execute bits (no setuid, setgid or sticky
+bit); a file
+that changed in the meantime stops the write, and a failed write restores
+the files already written.
+
+**What it does not protect against.**
+
+- The package manager itself, the registry host and the metadata it
+  serves are trusted for resolution, as they are when the operator runs
+  `npm install`. A registry that serves a malicious version of a package
+  under the fixed version number is outside what a lockfile-only update
+  can see; no code of it runs here, but the pull request brings it in.
+  With `--use-repo-npmrc` that registry is one the repository chose, and
+  it is trusted for what the package manager does with its metadata too.
+- Metadata that names a dependency as `file:<path>` or `link:<path>`
+  makes npm before 11 and pnpm read a `package.json` or a tarball at
+  that path on the operator's machine while resolving (npm 11 refuses
+  first; pnpm's `block-exotic-subdeps` did not prevent the read). Nothing
+  of the file is kept, printed or written by this command (the output of
+  such a run is not kept); names from it can go to the registry in the
+  requests of the package manager.
+- With `--use-repo-npmrc` a registry on this machine, at a private or
+  link-local address or with a single-label name is refused; a public
+  host name is accepted whatever it resolves to.
+- The confinement of the child is by its `PATH` and its proxy settings,
+  not by the operating system (above).
+- The project's `.code-audit-ignore` and VEX files shape the targets:
+  whoever can write them on the branch that is fixed can keep an advisory
+  out of the choice. What they set aside is named in the result.
+- The plan comes from the run directory, which is not integrity-protected
+  (below), and whose digest does not cover every field of a finding
+  (`aliases`, `fixedVersion`). `--apply` therefore takes from it only which
+  package versions to look at. A forged run (or one that is older than the
+  advisories of today) can make it skip a package version, or look at one
+  for which OSV.dev then reports nothing to fix. It can also change which
+  advisories the result labels "reported since the scan", because that
+  label compares the answer of OSV.dev with the run. It cannot put text on
+  a command line, cannot choose the version a package is moved to, cannot
+  limit the advisories that version is chosen from or that are listed as
+  left open, cannot set an advisory aside (only `.code-audit-ignore` and
+  the VEX files of the project do, read from the project; a verdict of the
+  run does not), and cannot make a new advisory or a malicious package
+  count as known: all of that comes from the OSV.dev queries of the same
+  invocation.
+- OSV.dev is trusted for what it answers. A result that continues on
+  another page is not followed (`fix --apply` then writes nothing; `scan`
+  reads the first page).
+- `fix-pr.md` holds fixed phrases, package names, versions and advisory
+  identifiers; no advisory text. Every value from the repository, an
+  advisory or a registry is a code span that the value cannot close, so it
+  cannot mention a user, link a URL or reference an issue in a pull
+  request; zero-width and bidirectional control characters in a value are
+  written as `<U+200B>`, there and on the terminal. The text is at most
+  60000 bytes, cut between rows only. A package name is still chosen by
+  whoever publishes the package.
+- A project whose `.code-audit-ignore` or VEX files set an advisory aside
+  is believed, as it is by `scan`: `fix --apply` is refused for runs
+  scanned with `--untrusted`, and is meant for repositories the operator
+  trusts.
+- It does not run the project's tests. Whether the upgrade breaks the
+  project is shown by the project's own CI on the pull request.
+
+`scan` is not changed by any of this: it starts no package manager and
+writes only its run directory.
 
 ## Run directories are not trusted
 

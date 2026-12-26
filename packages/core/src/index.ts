@@ -41,6 +41,17 @@ export * from "./sarifImport.js";
 export * from "./fix.js";
 export * from "./lineSnapshot.js";
 export * from "./fixVerify.js";
+export * from "./dependencyFix.js";
+export {
+  editManifestText,
+  isExactNpmVersion,
+  isFixableNpmName,
+  readLock,
+  specAdmitting,
+  type FixManager,
+  type LockInfo,
+  type ManifestEdit,
+} from "./dependencyFixLock.js";
 export * from "./licenses.js";
 export * from "./licenseInstalled.js";
 export * from "./sbom.js";

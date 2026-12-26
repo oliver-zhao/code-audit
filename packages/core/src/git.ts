@@ -128,6 +128,12 @@ const MAX_HASHED_FILE_BYTES = 64 * 1024 * 1024;
 export interface ListChangedFilesOptions {
   /** Override PATH used to locate git (testing). */
   pathEnv?: string;
+  /**
+   * The git executable to start, as an absolute path, in place of the `git`
+   * found on PATH (`fix --apply`: the caller looked it up outside the
+   * repository).
+   */
+  gitPath?: string;
   /** Timeout for each git invocation (testing). */
   timeoutMs?: number;
   /** Output cap for each git invocation (testing). */
@@ -198,7 +204,7 @@ function runGit(
   ) {
     throw new GitScopeError("internal error: git cat-file is only allowed as `cat-file blob <oid>`");
   }
-  return runTool("git", gitArgs(root, args), {
+  return runTool(options.gitPath ?? "git", gitArgs(root, args), {
     timeoutMs: options.timeoutMs,
     maxOutputBytes: options.maxOutputBytes ?? maxOutputBytes,
     env: {
@@ -541,6 +547,24 @@ export async function listChangedFiles(
     directories: [...directories].sort(),
     warnings: [...warnings],
   };
+}
+
+/**
+ * The files below `rootInput` that the index of its repository holds, as
+ * POSIX paths relative to it (`git ls-files --cached`: the index only,
+ * nothing is hashed and no filter runs). A file that is not among them is
+ * untracked or ignored. Throws `GitScopeError` like `listChangedFiles`.
+ */
+export async function listTrackedFiles(
+  rootInput: string,
+  options: ListChangedFilesOptions = {},
+): Promise<Set<string>> {
+  const root = validateAuditRoot(rootInput).root;
+  const listed = checked(
+    await runGit(root, ["ls-files", "-z", "--cached"], options, LISTING_MAX_OUTPUT_BYTES),
+    "ls-files",
+  );
+  return new Set(splitNul(listed).map((entry) => entry.split("\\").join("/")));
 }
 
 /** Real path of a directory, or the resolved path when it does not exist. */

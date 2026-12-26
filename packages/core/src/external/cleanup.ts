@@ -209,6 +209,61 @@ export const STALE_TEMP_AGE_MS = 60 * 60 * 1000;
 export function sweepStaleTempEntries(
   options: { dir?: string; now?: number; maxAgeMs?: number } = {},
 ): number {
+  return sweepEntries(options, SWEPT_DIRECTORY, SWEPT_FILE);
+}
+
+/**
+ * The directory `code-audit fix --apply` works in: `code-audit-fix-` and the
+ * six characters `fs.mkdtemp` adds (letters and digits).
+ */
+const SWEPT_FIX_DIRECTORY = /^code-audit-fix-[A-Za-z0-9]{6}$/;
+
+/** The file `fix --apply` writes into its directory when it creates it. */
+export const FIX_DIRECTORY_MARKER = ".code-audit-fix";
+const FIX_MARKER_TEXT = "code-audit fix --apply: temporary directory\n";
+
+/** Write the marker into a directory `fix --apply` just created. */
+export function markFixDirectory(dir: string): void {
+  fs.writeFileSync(path.join(dir, FIX_DIRECTORY_MARKER), FIX_MARKER_TEXT, { mode: 0o600, flag: "wx" });
+}
+
+function hasFixMarker(dir: string, uid: number): boolean {
+  try {
+    const stat = fs.lstatSync(path.join(dir, FIX_DIRECTORY_MARKER));
+    if (!stat.isFile() || stat.uid !== uid || stat.size !== Buffer.byteLength(FIX_MARKER_TEXT)) return false;
+    return fs.readFileSync(path.join(dir, FIX_DIRECTORY_MARKER), "utf8") === FIX_MARKER_TEXT;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The same for what a killed `code-audit fix --apply` left behind in `dir`
+ * (the directory this invocation works in): `code-audit-fix-XXXXXX`
+ * directories (the copy the package manager ran on, and a copy of the
+ * operator's `--npmrc`), by the rules of `sweepStaleTempEntries` and two
+ * more: the name is exactly `code-audit-fix-` and six letters or digits, and
+ * the directory holds the marker file the command writes when it creates
+ * one (a regular file of the current user with the text the tool writes).
+ * So: that name, that marker, owned by the current user, mode 0700, not a
+ * symbolic link, not modified for more than an hour. A fix that is running
+ * is not older than that: it removes and creates an entry of its directory
+ * for every attempt, and an attempt is at most two package-manager runs of
+ * five minutes each. Called at the start of `fix --apply` only; a scan does
+ * not look at these directories.
+ */
+export function sweepStaleFixDirectories(
+  options: { dir?: string; now?: number; maxAgeMs?: number } = {},
+): number {
+  return sweepEntries(options, SWEPT_FIX_DIRECTORY, undefined, hasFixMarker);
+}
+
+function sweepEntries(
+  options: { dir?: string; now?: number; maxAgeMs?: number },
+  directoryName: RegExp,
+  fileName: RegExp | undefined,
+  alsoRequired?: (dir: string, uid: number) => boolean,
+): number {
   const dir = options.dir ?? os.tmpdir();
   const now = options.now ?? Date.now();
   const maxAgeMs = options.maxAgeMs ?? STALE_TEMP_AGE_MS;
@@ -222,8 +277,8 @@ export function sweepStaleTempEntries(
   }
   let removed = 0;
   for (const name of names) {
-    const isDirName = SWEPT_DIRECTORY.test(name);
-    const isFileName = SWEPT_FILE.test(name);
+    const isDirName = directoryName.test(name);
+    const isFileName = fileName !== undefined && fileName.test(name);
     if (!isDirName && !isFileName) continue;
     const target = path.join(dir, name);
     let stat: fs.Stats;
@@ -240,6 +295,7 @@ export function sweepStaleTempEntries(
       (isDirName && stat.isDirectory() && mode === 0o700) ||
       (isFileName && stat.isFile() && mode === 0o600);
     if (!eligible) continue;
+    if (isDirName && alsoRequired && !alsoRequired(target, uid)) continue;
     try {
       fs.rmSync(target, { recursive: stat.isDirectory(), force: true });
       removed += 1;

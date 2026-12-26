@@ -9,6 +9,141 @@ Before 1.0, minor versions may contain breaking changes.
 
 ### Added
 
+- **`code-audit fix` (experimental): dependency advisories fixed from a
+  scan.** The command is experimental: its options, result files and codes
+  may change, and what it relies on is listed under "Residual risks" in
+  [docs/dependency-fix.md](docs/dependency-fix.md#residual-risks).
+  `code-audit fix <run>` prints which package versions of a run a patch or
+  minor upgrade fixes (npm `package-lock.json` lockfileVersion 2 and 3, pnpm
+  `pnpm-lock.yaml` version 9) and lists everything else with a reason code
+  (`major-upgrade`, `possibly-breaking`, `unknown-size`, `no-known-fix`,
+  `malicious-package`, `suppressed`, `non-registry-source`,
+  `unsupported-ecosystem`, `unsupported-lockfile`, ...); it starts nothing
+  and writes nothing. `--apply` first asks OSV.dev about the lockfile as it
+  is: the run only names the package versions to look at. The version a
+  package is moved to, what that closes and what it leaves open are
+  computed from every advisory that answer reports for the installed
+  version, except those the project's own `.code-audit-ignore` and VEX
+  files set aside; advisories the run does not have are named ("reported
+  since the scan", `reportedSinceScan`), and a package with nothing a patch
+  or minor upgrade fixes is left alone (`not-confirmed`). It then runs
+  npm (9.0.0 or later) or pnpm (9.15.5 or later, and 10.2.0 or later in
+  the 10 line: older pnpm connects to a git host without its proxy) on a
+  copy outside the repository with
+  install scripts off, lockfile only, no repository configuration
+  (`.npmrc`, `packageManager`, package scripts, workspace patterns: the
+  copy names the workspace directories of the lockfile itself) and no token
+  in the environment. A copied `package.json` holds a fixed list of
+  members (name, version, the dependency sections, overrides and a few
+  flags) and nothing else: no `scripts`, no `engines` (`engines.runtime`
+  made pnpm fetch a runtime from another host); what npm records of the
+  left-out members in the entry of the project in `package-lock.json`
+  (`license`, `bin`, `engines`, `funding`, ...) is put back. The package
+  manager is confined in two ways, because a registry version can depend
+  on a git URL or a tarball on another host in its metadata, which no
+  check of the project's files sees: its `PATH` is one directory with a
+  link to node and nothing else (no git, no ssh), and it reaches the
+  network only through a proxy the command runs on 127.0.0.1, which
+  connects to the registry hosts in use (through the operator's upstream
+  proxy when one is configured) and refuses every other host; a refused
+  host ends the attempts for that lockfile and nothing of it is written
+  (`non-registry-host`, `git-dependency`). npm and pnpm are also told to
+  refuse dependencies that are not registry versions where they can (npm
+  11 `allow-git`, `allow-remote`, `allow-file`, `allow-directory`; pnpm
+  `block-exotic-subdeps`), and the lockfile that is written is read whole:
+  one reference that is a path, a link, git or a URL (pnpm `snapshots`
+  included) rejects it (`non-registry-reference`). A registry on a host
+  npm and pnpm know as a git host (github.com, gitlab.com, bitbucket.org,
+  git.sr.ht) is refused (`REGISTRY_HOST`). An upstream proxy that does not
+  open a tunnel to the registry is a refusal before anything runs
+  (`PROXY`), and a registry that cannot be reached ends the attempts
+  (`registry-unreachable`). With `--use-repo-npmrc` a registry on this machine,
+  at a private or link-local address or with a single-label name is
+  refused too. A pre-release version of npm or pnpm is not accepted. No
+  output of the package manager is kept of a run that deals with a
+  `file:` or `link:` reference or reports a parse error, and a kept line
+  never holds an absolute path outside the copy. The checks run on the
+  bytes that are written back, whose hash is compared again when they are written
+  (`CHECKED_BYTES`). The copy is made where no other
+  user can write above it and no `package.json`, `node_modules` or
+  `pnpm-workspace.yaml` exists above it (`$XDG_RUNTIME_DIR`, the user's
+  cache directory, or the temporary directory when it qualifies; never
+  `/tmp` on Linux, never inside the repository; `CODE_AUDIT_FIX_TMPDIR`
+  names another), npm runs with `--prefix=.` and the copy always has a
+  `pnpm-workspace.yaml`, so neither looks above it. npm, pnpm and git are looked up on `PATH` outside the
+  audited root and every directory above it that has a `.git` entry (found
+  without starting git; decided on native real paths and on device and
+  inode, so another spelling of a directory on a case-insensitive volume
+  does not pass). It checks
+  the changed lockfile with a second OSV.dev query (targeted advisories
+  gone, no advisory the original lockfile did not have, no malicious
+  package, entries over https from the registry in use, only the lockfile
+  changed, no host but the registry asked for, no package the project
+  declares itself moved by a major or possibly breaking step without
+  being targeted (`untargeted-step`; every entry that moved is listed with
+  the size of its step, and such a step of a transitive package is named
+  in the pull request text, not refused); and only
+  then writes the lockfile, and `package.json` where a
+  declared range had to rise, back. A check counts only when every package
+  version it is about was sent to OSV.dev and answered completely: an
+  answer that is cut short, empty or paged, and a changed lockfile the
+  dependency check does not read (over 1 MiB), write nothing. A package that
+  fails a check is left out and the rest is written (exit code 1); a
+  refusal or error writes nothing (exit code 2). `fix-result.json` and
+  `fix-pr.md` (text for a pull request: fixed phrases and identifiers, no
+  advisory prose) go to the run directory. `--allow-overrides` permits an
+  override for a transitive package whose parent does not allow the fixed
+  version; `--npmrc <file>` (outside the project) or `--use-repo-npmrc`
+  supply a private registry. Refused for a run scanned with `--untrusted`,
+  on pull request events, for a run that was applied before, when the files
+  differ from what the scan read, have uncommitted changes or are ignored
+  by git, for a dependency spec in the lockfile, a `package.json` or
+  `pnpm-workspace.yaml` that is not on the list of accepted ones (a SemVer
+  range, a dist-tag, `npm:<name>@<range or tag>`, `workspace:` with `*`,
+  `^`, `~` or a range, `catalog:`; so git in any spelling, URLs, paths,
+  tarball names, `jsr:` and other protocols are refused before any process
+  is started), for a workspace pattern that is absolute or has a `..` part
+  (`WORKSPACE_PATTERN`), for pnpm projects with a pnpmfile
+  or `patchedDependencies`, when `package.json` and the lockfile disagree
+  about the declaration of a package to change, when the only npm or pnpm
+  on `PATH` is inside the repository, and on Windows; every refusal ends
+  with a code (`[NON_REGISTRY]`, ...). `--use-repo-npmrc` hands the choice of the
+  registry, which serves the metadata versions are picked from, to the
+  repository. It does not pass the repository's `.npmrc` on: it writes a
+  new file with one line per setting whose key is on a list (registry,
+  scope registry, credentials, a few resolution switches; not
+  `strict-ssl`, not a proxy) and whose value is one that key may have; a
+  registry it names with `http:` is not reached; lines end
+  where npm's ini parser ends them (at a lone carriage return too), and a
+  value with a control character, `;`, `#`, `\`, a quote or `$` (`${VAR}`)
+  is dropped. An advisory record of OSV.dev that is not one (another
+  identifier, members of other types) counts as no answer
+  (`OSV_INCOMPLETE`). The working directory of a run that was killed with
+  SIGKILL (`code-audit-fix-XXXXXX`, recognised by that exact name and a
+  marker file the command writes) is removed at the start of the next
+  `fix --apply` that works in the same place. The advisories the project's
+  own ignore file and VEX statements set aside are named in the result,
+  the pull request text and on the terminal, with the sentence that they
+  shaped the target. A target is raised up to three times while the
+  version reached has an advisory of its own with a patch or minor fix. An
+  override is added to `pnpm-workspace.yaml` as lines of text (every other
+  byte stays), or not at all (`manifest-edit`). A package-manager run that hits the
+  time limit ends the attempts for that lockfile. In `fix-pr.md` every
+  value from the repository, an advisory or a registry is a code span, so
+  it cannot mention a user, link a URL or reference an issue; zero-width
+  and bidirectional control characters are written as `<U+200B>`; the text
+  is at most 60000 bytes, cut between rows ("and N more, see
+  fix-result.json"). A replaced file keeps its read, write and execute
+  bits. **This is the only command that changes a
+  file of the audited project or starts a package manager; `scan` is
+  unchanged.** It does not run the project's tests, does not upgrade the
+  direct dependency that brings a transitive package in, and has no MCP
+  tool. `examples/ci/github-fix-dependencies.yml` is a workflow that opens
+  or updates one pull request from it (the official Action is unchanged and
+  needs no write permission). See
+  [docs/dependency-fix.md](docs/dependency-fix.md) and
+  [docs/security-model.md](docs/security-model.md#changing-the-project-code-audit-fix).
+
 - **Malicious packages are a class of their own.** OSV.dev already returned
   the records of the OpenSSF malicious-packages database (ids `MAL-…`), but
   the scan reported them like any advisory: severity `medium` (the records
@@ -61,6 +196,16 @@ Before 1.0, minor versions may contain breaking changes.
 
 ### Changed
 
+- **A batch answer of OSV.dev with another number of results than queries
+  marks the dependency check as degraded.** The scan read such an answer
+  as complete: the packages without a result counted as checked and
+  clean. It now warns ("had N results for M queries; the answer is
+  incomplete") and the run is degraded, as it is when a request fails.
+  Complete answers are read exactly as before. Known limit: a result that
+  continues on another page (`next_page_token`) is still read as far as
+  the first page goes, without a warning; `fix --apply` counts such a
+  package as not checked and writes nothing.
+
 - A malicious-package finding is now `critical` and, in a dev dependency, counts toward
   the exit code; a scan of a project that pins a known malicious package can
   therefore exit 1 where 0.10.0 exited 0. Category (`sca`), rule id,
@@ -71,6 +216,31 @@ Before 1.0, minor versions may contain breaking changes.
 - `code-audit skill` (and `audit_skill`): a skill whose lockfile pins a
   known malicious package now gets `DO_NOT_INSTALL` (a critical finding at
   high confidence) where 0.10.0 said `REVIEW`.
+
+### Security
+
+- **`.code-audit-ignore` and `.code-audit-baseline.json` are read as
+  regular files of bounded size.** The ignore file and the baseline of a
+  scanned repository were read with a plain file read: a symbolic link was followed out of the
+  repository, the size was unbounded, and a YAML error printed the lines
+  around it, so `scan` on a repository whose `.code-audit-ignore` was a
+  link to another file of the machine printed lines of that file. It is
+  now read without following a symbolic link and up to 1 MiB; a link (also
+  one that points nowhere), a larger file and something that is not a
+  regular file end the scan with a message that holds no text of the file,
+  and a YAML error is reported by its code and position only
+  (`... is not valid YAML: BAD_INDENT at line 3, column 5`). `fix --apply`
+  reads the file the same way (`IGNORE_FILE`). The baseline gets the same
+  treatment (64 MiB, a JSON error by its character position only). A file
+  the operator names with `--ignore-file` or `--baseline` by an absolute
+  path outside the audited root may be a symbolic link and is followed
+  (still bounded, still never quoted); a path inside the root is a file of
+  the repository. Both files are now read and checked before any engine
+  runs, so a file that cannot be used ends the scan at once. Files read
+  this way are opened without blocking, so a FIFO at such a name is
+  refused instead of waited for. A valid ignore file or baseline is
+  applied as before; reports, SARIF, fingerprints and the upload format do
+  not change.
 
 ### Known limits
 

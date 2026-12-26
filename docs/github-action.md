@@ -183,6 +183,71 @@ jobs:
 Do not use `pull_request_target` for the scan: it runs with a write token and
 the repository's secrets. The Action prints a warning when it sees it.
 
+## Dependency fixes as a pull request
+
+The Action does not change the repository and has no input for it: it needs
+no write permission to contents or pull requests, and that stays so.
+`code-audit fix --apply` (experimental; see
+[dependency-fix.md](dependency-fix.md) and its
+[residual risks](dependency-fix.md#residual-risks)) can be
+put into a workflow of its own; a complete one to copy is
+[examples/ci/github-fix-dependencies.yml](../examples/ci/github-fix-dependencies.yml).
+It scans the default branch, lets `fix --apply` change the advisories that a
+patch or minor upgrade closes, and opens or updates one pull request on the
+branch `code-audit/fix-dependencies` with `fix-pr.md` as its text.
+
+| Workflow | Trigger | Permissions | Runs repository code? |
+|---|---|---|---|
+| fix (`github-fix-dependencies.yml`) | `schedule`, `workflow_dispatch` | `contents: write`, `pull-requests: write` on its one job; `contents: read` as the workflow default | No install script and no project code: npm or pnpm resolve a lockfile on a copy outside the checkout. |
+
+- **Never on pull request events.** `fix --apply` refuses to run when
+  `GITHUB_EVENT_NAME` is `pull_request` or `pull_request_target`, and for
+  a run scanned with `--untrusted`.
+- **On the default branch only.** Started by hand (`workflow_dispatch`)
+  from another branch or a tag, the job would open a pull request of that
+  whole branch against the default branch: its first step compares
+  `GITHUB_REF` with the default branch and fails with a message when they
+  differ.
+- **Registry packages only.** `fix --apply` refuses a project whose
+  lockfile or manifests ask for anything but a registry version, range or
+  tag (git in any spelling, a URL, a path, another protocol), or whose
+  workspace patterns leave the project, before it starts a package manager
+  or git; and it starts no npm, pnpm or git that is a file of the checkout
+  or of a git work tree around it.
+- **Registry hosts only.** npm or pnpm get a `PATH` with node and nothing
+  else (no git, no ssh) and reach the network only through a proxy of
+  `code-audit fix` on `127.0.0.1` that connects to the registry in use. A
+  package whose registry metadata asks for git or another host is reported
+  (`git-dependency`, `non-registry-host`) and nothing of that lockfile is
+  written. On a GitHub-hosted runner the copy is made under
+  `~/.cache/code-audit` (not in `/tmp`, which every user can write);
+  `CODE_AUDIT_FIX_TMPDIR` names another directory.
+- **The text fits a pull request.** `fix-pr.md` is at most 60000 bytes
+  (GitHub takes 65536 characters): long tables end with "and N more, see
+  fix-result.json".
+- **File names are paths.** The last step adds exactly the files
+  `fix-result.json` names, with `GIT_LITERAL_PATHSPECS=1` in its
+  environment, so that a file name of the repository is never read as a
+  pathspec pattern.
+- **The token** is given to the last step only, as `GH_TOKEN` in its
+  environment, for `git push` and `gh pr`. The checkout uses
+  `persist-credentials: false`, and the steps that run the scan and
+  `code-audit fix` have no token. `code-audit fix` reads none, and passes
+  no environment variable of its own on to npm or pnpm.
+- **`GITHUB_TOKEN` does not start workflows.** A pull request opened with
+  the workflow's own token does not trigger the project's other workflows,
+  so the tests would not run on it, and `fix` does not run them. Use the
+  token of a GitHub App installation or a fine-grained personal access
+  token (Contents and Pull requests: read and write, this repository only)
+  stored as a secret; the example reads `CODE_AUDIT_FIX_TOKEN` and falls
+  back to `GITHUB_TOKEN`, in which case a maintainer closes and reopens the
+  pull request to start its checks.
+- With `GITHUB_TOKEN`, the repository setting "Allow GitHub Actions to
+  create and approve pull requests" has to be on.
+- The pull request is not merged or approved by the workflow. Review it
+  like any other: it changes the lockfile, and where a declared range had
+  to rise, `package.json`.
+
 ## Pull requests from forks
 
 - Stage 1 runs with a read-only token and no secrets. The SARIF upload fails
