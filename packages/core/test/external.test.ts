@@ -554,7 +554,12 @@ describe("osv-scanner adapter: paths and advisory groups", () => {
     expect(second?.fixedVersion).toBe("21.9.0");
     expect(second?.title).toContain("Command injection");
     expect(third?.aliases).toEqual(["MAL-2026-9"]);
-    expect(third?.severity).toBe("low");
+    // A MAL- alias makes it a malicious package: critical, whatever the
+    // record's own severity (low) says.
+    expect(third?.severity).toBe("critical");
+    expect(third?.advisoryKind).toBe("malicious-package");
+    expect(first?.advisoryKind).toBeUndefined();
+    expect(second?.advisoryKind).toBeUndefined();
     expect(third?.fixedVersion).toBe("21.7.3");
     for (const finding of result.findings) {
       expect(finding.aliases).not.toContain(finding.advisoryId);

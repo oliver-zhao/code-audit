@@ -10,7 +10,7 @@ import {
   restoreConfidence,
   type Finding,
 } from "../finding.js";
-import { scaRemediation } from "../sca.js";
+import { MALICIOUS_PACKAGE_KIND, maliciousRemediation, scaRemediation } from "../sca.js";
 import { scaDedupeKey } from "./osvScanner.js";
 
 function enginesOf(finding: Finding): string[] {
@@ -614,5 +614,20 @@ function mergeScaPair(existing: Finding, finding: Finding): Finding {
     }
   }
   if (cvss !== undefined) merged.cvss = cvss;
+  // One side knows the package is malicious (the engines can see different
+  // records of one advisory): the merged finding says so, whichever side
+  // gave it its rule id.
+  const malicious = base.advisoryKind === MALICIOUS_PACKAGE_KIND ? base : other.advisoryKind === MALICIOUS_PACKAGE_KIND ? other : undefined;
+  if (malicious) {
+    merged.advisoryKind = MALICIOUS_PACKAGE_KIND;
+    merged.severity = "critical";
+    merged.title = malicious.title;
+    if (malicious !== base && (base.cwe === undefined || base.cwe === "CWE-1104") && malicious.cwe) merged.cwe = malicious.cwe;
+    merged.remediation = maliciousRemediation(
+      base.package ?? other.package ?? "",
+      base.installedVersion ?? other.installedVersion,
+      fixedVersion,
+    );
+  }
   return merged;
 }

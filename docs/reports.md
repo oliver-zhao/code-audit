@@ -86,6 +86,8 @@ summary, MCP `audit_status` / `audit_report` and `run.summary` in
   package version per lockfile, runtime first and dev/optional under their own
   heading; per-advisory detail is shown only for critical/high advisories of
   runtime packages. Everything else is in `findings.json` and `results.sarif`.
+- **Malicious packages** are dependency findings of their own kind; see
+  [Malicious packages](#malicious-packages).
 - **Path context**: a finding in a test, docs, example, vendored or generated
   path carries a tag (`` `test` ``, `` `docs` ``, ...) next to its location.
 - **Lowered confidence**: when the scan lowers a confidence because of the path
@@ -203,6 +205,72 @@ passed over fill the list only when nothing else is left. When critical or
 high findings are not on the list, the line below it says how many more are
 in the sections that follow.
 
+## Malicious packages
+
+A malicious package is not "a version with a known vulnerability": installing
+it is already the compromise, and there is no fixed version to upgrade to.
+The dependency engines (the built-in OSV.dev lookup and OSV-Scanner) report
+it as a dependency finding of its own kind:
+
+| | Ordinary advisory | Malicious package |
+|---|---|---|
+| `advisoryKind` in `findings.json` | absent | `"malicious-package"` |
+| `severity` | From the advisory (CVSS, else its severity word, else `medium`) | Always `critical` |
+| `cwe` | The advisory's first CWE, else `CWE-1104` | The advisory's first CWE, else `CWE-506` |
+| `title` | `<package>@<version>: <summary>` | `Malicious package: <package>@<version>: <summary>` |
+| `remediation` | Upgrade to the fixed version | Remove the package, check whether it was already installed or executed (lockfiles, CI runs, developer machines), rotate the credentials it could reach |
+| Dev or optional dependency | Confidence lowered (see below) | Confidence kept: install scripts run for dev and optional dependencies too |
+
+**What counts as malicious.** An advisory group is malicious when an id or an
+alias of one of its records starts with `MAL-` (the OpenSSF malicious-packages
+database, served by OSV.dev), or when one of its records lists **CWE-506**
+(Embedded Malicious Code) in `database_specific.cwe_ids` or in
+`affected[].database_specific.cwes` of an entry about the package. Nothing
+else is read: no package name, no advisory text.
+
+**Fixed versions.** For a compromised release of a legitimate package (for
+example `ua-parser-js` 0.7.29) OSV gives a fixed version. `fixedVersion` keeps
+it as data, and the remediation names it after the removal advice ("OSV lists
+0.7.30 as the first version without the malicious code"). No report suggests
+it as an upgrade.
+
+**In the reports.** `report.md` and `report.html` start the dependency section
+with a block "Malicious packages" (package, version, scope, advisory ids,
+lockfile line, what to do). The note of the block says once what to do with
+each of them; the "What to do" cell of a row says "Remove" and, when OSV
+gives one, the first version without the malicious code. The same packages stay in the tables below it,
+where the "Recommended upgrade" cell says "Remove the package (malicious)".
+The top-risk line, the per-advisory detail and the GitHub annotation of
+`--ci` say to remove the package instead of naming a version.
+
+**What does not change.** `category` stays `sca`, the rule id stays
+`sca-<advisory id>` with a GHSA id preferred over a `MAL-` id, and the
+fingerprint is computed as before, so ignore entries, baselines and VEX
+statements written for such a finding keep matching. Counts and exit codes
+follow from the severity and confidence as for every finding. The upload
+payload does not carry `advisoryKind`: it has no new field and no new value
+of an existing field. The finding's `title` is part of that payload, so a
+receiver sees the title that now starts with "Malicious package: " (and the
+severity `critical`).
+
+**Limits.**
+
+- Only `MAL-` ids or aliases and CWE-506 are recognised. An advisory that
+  describes malware in other terms stays an ordinary advisory: the GitHub
+  advisory for the PyPI package `ctx` ("Malware in ctx") lists only CWE-912
+  and is reported as before.
+- OSV.dev knows a malicious package only once it was reported; a new one is
+  not found.
+- An entry in the ignore file or a VEX `not_affected` statement still
+  suppresses such a finding like any other dependency finding, and a baseline
+  still marks it as existing (`--untrusted` turns the repository's own ignore
+  file, baseline and VEX files off).
+- `--offline` makes no OSV.dev query, so nothing is reported.
+- A version OSV-Scanner resolved from a manifest (not pinned in a project
+  file) keeps the lower confidence of such a result.
+- Trivy results are not classified: a malicious package Trivy alone reports
+  is listed as an ordinary advisory.
+
 ## Path context, dev dependencies and placeholder secrets
 
 Findings that are rarely about the shipped product keep their place in
@@ -260,6 +328,7 @@ lowered finding says so itself:
   states how many advisories and packages were set aside
   (`summary.dependenciesSetAside`). `--include-dev` (MCP: `includeDev`) gives
   both scopes full weight again; `--min-confidence low` counts everything.
+  A [malicious package](#malicious-packages) is never lowered for its scope.
 - **Placeholder secrets:** a detected secret is never dropped because it looks
   like a placeholder; the value comes from the audited repository, and a real
   password can contain the word "example".

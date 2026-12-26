@@ -7,6 +7,45 @@ Before 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Malicious packages are a class of their own.** OSV.dev already returned
+  the records of the OpenSSF malicious-packages database (ids `MAL-…`), but
+  the scan reported them like any advisory: severity `medium` (the records
+  carry no score), "Upgrade … to the latest stable" as remediation, and low
+  confidence in a dev dependency. A dependency finding whose advisory group
+  has a `MAL-` id or alias, or lists CWE-506, now has `advisoryKind:
+  "malicious-package"`, severity `critical`, CWE-506 when the record names
+  none, a title starting with "Malicious package: " and a remediation that
+  says to remove the package, to check whether it was already installed or
+  executed and to rotate credentials. A fixed version that OSV gives for a
+  compromised release stays in `fixedVersion` and is named after that advice,
+  never as an upgrade. Dev and optional dependencies keep full confidence.
+  `report.md` and `report.html` list these packages in a block "Malicious
+  packages" at the top of the dependency section; the package table, the top
+  risks, the per-advisory detail and the `--ci` annotation say to remove the
+  package where they would name a version. The same holds for OSV-Scanner
+  results. See [docs/reports.md](docs/reports.md#malicious-packages).
+
+### Changed
+
+- Such a finding is now `critical` and, in a dev dependency, counts toward
+  the exit code; a scan of a project that pins a known malicious package can
+  therefore exit 1 where 0.10.0 exited 0. Category (`sca`), rule id,
+  fingerprint, ignore-file and VEX matching are unchanged, and the upload
+  format (`schemaVersion` 1) has no new field and no new value range.
+- The `title` of such a finding now starts with "Malicious package: ".
+  Titles are part of the upload payload, so a receiver sees the new title.
+- `code-audit skill` (and `audit_skill`): a skill whose lockfile pins a
+  known malicious package now gets `DO_NOT_INSTALL` (a critical finding at
+  high confidence) where 0.10.0 said `REVIEW`.
+
+### Known limits
+
+- Only `MAL-` ids or aliases and CWE-506 are recognised (CWE-912 alone is
+  not: "Malware in ctx", GHSA-4g82-3jcr-q52w, stays an ordinary advisory).
+  An ignore entry or a VEX statement can still suppress such a finding; `--offline` does not query; Trivy results are not classified.
+
 ## [0.10.0] - 2026-12-26
 
 An entry inventory and a coverage ledger, so that code nobody examined does

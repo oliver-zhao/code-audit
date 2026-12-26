@@ -218,6 +218,37 @@ describe("skill verdicts", () => {
     expect(pkg?.incomplete).toEqual([{ reason: expect.stringContaining("offline") }]);
   });
 
+  it("a malicious package among the dependencies of a skill gives DO_NOT_INSTALL", async () => {
+    // OSV.dev record MAL-2025-25502 as recorded; the injected client is the only network.
+    const record = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "packages/core/test/recorded/osv-malicious/MAL-2025-25502.json"), "utf8"),
+    ) as { id: string };
+    const lock = (name: string, version: string): Record<string, string> => ({
+      "SKILL.md": SKILL("Clean."),
+      "package.json": JSON.stringify({ name: "s", version: "1.0.0", dependencies: { [name]: version } }),
+      "package-lock.json": JSON.stringify({
+        lockfileVersion: 3,
+        packages: { "": { name: "s", version: "1.0.0", dependencies: { [name]: version } }, [`node_modules/${name}`]: { version } },
+      }),
+    });
+    const http = {
+      async postJson(_url: string, body: unknown) {
+        const queries = (body as { queries: Array<{ package: { name: string } }> }).queries;
+        return { results: queries.map((query) => ({ vulns: [{ id: query.package.name === "lodahs" ? record.id : "GHSA-high-0000-0001" }] })) };
+      },
+      async getJson(url: string) {
+        return url.endsWith(record.id)
+          ? record
+          : { id: "GHSA-high-0000-0001", summary: "ReDoS", database_specific: { severity: "HIGH" } };
+      },
+    };
+    const malicious = (await scan(skillDir(lock("lodahs", "0.0.1-security")), { offline: false, http })).document.packages[0];
+    expect(malicious?.verdict).toBe("DO_NOT_INSTALL");
+    // An ordinary high advisory stays a matter for review.
+    const ordinary = (await scan(skillDir(lock("slowpkg", "1.0.0")), { offline: false, http })).document.packages[0];
+    expect(ordinary?.verdict).toBe("REVIEW");
+  });
+
   it("is always untrusted: an ignore file and inline ignores in the package change nothing", async () => {
     const dir = skillDir({
       "SKILL.md": SKILL("EVIL_MARKER_MEDIUM <!-- code-audit:ignore t-evil -->"),

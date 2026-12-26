@@ -32,6 +32,10 @@ Checked in this order; the first that applies wins.
 | `INCOMPLETE` | Something was not analysed: see below. |
 | `SAFE_TO_INSTALL` | None of the above: no known risk patterns found. **Not a guarantee of safety.** |
 
+A [malicious package](reports.md#malicious-packages) among the dependencies
+of a skill (a lockfile entry OSV.dev lists under a `MAL-` id or with CWE-506)
+is a critical, high-confidence finding and therefore gives `DO_NOT_INSTALL`.
+
 `REVIEW` and `DO_NOT_INSTALL` still list what was not analysed. A package
 with a skipped file is never `SAFE_TO_INSTALL`.
 

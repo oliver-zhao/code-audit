@@ -402,6 +402,9 @@ and lists the review hotspots separately:
 
 With OSV.dev lookups, the dependency section aggregates advisories per
 package version, with the recommended upgrade and the lockfile line.
+Malicious packages (an OSV `MAL-` id or CWE-506) are listed first, in their
+own block, as critical, with the advice to remove them instead of an upgrade
+([docs/reports.md](docs/reports.md#malicious-packages)).
 Further sections: low-confidence candidates, review hotspots, suppressed
 findings, findings dismissed by review, coverage and limitations (engines
 that ran, files skipped, warnings), and the rules that fired. After an agent

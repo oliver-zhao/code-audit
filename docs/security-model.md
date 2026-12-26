@@ -316,7 +316,7 @@ the audited repository, is reported, and can be switched off:
 |---|---|---|---|
 | File and directory names (`tests/`, `docs/`, `examples/`, `vendor/`, `test_*.py`, `*.min.js`, ...) | Confidence lowered; see [reports.md](reports.md#path-context-dev-dependencies-and-placeholder-secrets) for what is never lowered | `WARNING: N finding(s) at severity ≥ <fail-on> do not count toward the exit code ...: path context N`; `high → low` on each finding | `--include-tests` |
 | A generated-file header comment | Label only, no effect on confidence | `pathContext: "generated"` | — |
-| Dev-only / optional dependency scope in a manifest | Advisory confidence lowered | Same `WARNING`, `dev-only dependency N` / `optional dependency N`; "set aside" line | `--include-dev` |
+| Dev-only / optional dependency scope in a manifest | Advisory confidence lowered (never for a [malicious package](reports.md#malicious-packages)) | Same `WARNING`, `dev-only dependency N` / `optional dependency N`; "set aside" line | `--include-dev` |
 | Secret values that look like placeholders; for the two heuristic detectors also prose, made-up data and a mock or test name | Confidence low | Same `WARNING`, `secret value that looks like a placeholder, prose or made-up data, or has a mock or test name N` | `--include-placeholders` |
 | A comment around a heuristic secret hit | One step down | `adjustments: ["comment-context"]`; in the `WARNING` under `other N` when it alone took the finding out | — |
 | `.code-audit-baseline.json` in the repository (or a `--baseline` path inside it) | Findings marked existing do not count | `WARNING: baseline loaded from the audited repository: N finding(s) treated as existing (M at severity ≥ <fail-on> ...)` | `--no-baseline`, `--fail-on-existing` |

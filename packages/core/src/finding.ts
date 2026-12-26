@@ -255,6 +255,14 @@ export const FindingSchema = z
     installedVersion: z.string().optional(),
     fixedVersion: z.string().optional(),
     advisoryId: z.string().optional(),
+    /**
+     * SCA: present only when the advisory says the package itself is
+     * malicious (an OSV `MAL-` id or alias, or CWE-506). Such a finding is
+     * critical and its remediation is to remove the package, not to upgrade.
+     * Only the value "malicious-package" has a meaning here; any other
+     * string (a kind a later release may add) is kept and ignored.
+     */
+    advisoryKind: z.string().max(100).optional(),
     aliases: z.array(z.string()).optional(),
     /** SCA: the advisory records grouped into this finding, each with its own OSV aliases. */
     advisoryMembers: z.array(z.object({ id: z.string(), aliases: z.array(z.string()) })).optional(),
@@ -411,6 +419,7 @@ export interface FindingInit {
   installedVersion?: string;
   fixedVersion?: string;
   advisoryId?: string;
+  advisoryKind?: string;
   aliases?: string[];
   dependencyPath?: string;
   reachable?: "yes" | "no" | "unknown";

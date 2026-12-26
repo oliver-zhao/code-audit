@@ -27,7 +27,10 @@ or affects the other engines. Results of several engines that report the same pr
 merged: two findings in the same file, with overlapping lines and the same
 CWE, from different engines, become one finding that lists every engine in
 `provenance.engines` (dependency findings: same package, version and
-advisory).
+advisory). A dependency finding is a
+[malicious package](reports.md#malicious-packages) when the built-in OSV.dev
+lookup or OSV-Scanner says so, also after a merge in which only one of them
+saw the malicious record; Trivy results are not classified.
 
 ## OSV-Scanner
 

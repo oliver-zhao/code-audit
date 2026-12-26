@@ -2032,9 +2032,12 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
     // affects what is shipped. It becomes a low-confidence candidate (out of
     // the headline and the exit code at the default threshold) and stays
     // listed with full data; an optional dependency is lowered one step.
-    // `--include-dev` restores full weight for both.
+    // `--include-dev` restores full weight for both. A malicious package is
+    // never lowered: install scripts run for dev and optional dependencies
+    // too, on developer machines and in CI.
     const withDevScope = (finding: Finding): Finding => {
       if (includeDev || finding.category !== "sca") return finding;
+      if (finding.advisoryKind === "malicious-package") return finding;
       if (finding.dependencyScope === "dev") {
         return lowerConfidence(finding, ADJUSTMENT_DEV_DEPENDENCY, "low");
       }

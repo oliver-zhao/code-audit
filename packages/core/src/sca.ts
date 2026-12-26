@@ -2347,6 +2347,8 @@ export interface OsvDetail {
       type?: string;
       events?: Array<{ introduced?: string; fixed?: string; last_affected?: string }>;
     }>;
+    /** Malicious-package records (MAL-) list their CWEs here, per affected entry. */
+    database_specific?: { cwes?: Array<{ cweId?: string }> };
   }>;
   database_specific?: {
     severity?: string;
@@ -2464,6 +2466,31 @@ export function versionComparator(
   return compareVersions;
 }
 
+/** True when an `affected` entry of an advisory is about `pkg` (or names no package). */
+function affectsPackage(
+  affected: NonNullable<OsvDetail["affected"]>[number],
+  pkg: { name: string; ecosystem?: string },
+): boolean {
+  // Advisory records are data from the network: a field of another type is
+  // treated like a missing one.
+  if (!affected || typeof affected !== "object") return false;
+  const name = affected.package?.name;
+  const ecosystem = affected.package?.ecosystem;
+  if (
+    typeof name === "string" &&
+    name &&
+    normalizePackageName(name, pkg.ecosystem) !== normalizePackageName(pkg.name, pkg.ecosystem)
+  ) {
+    return false;
+  }
+  return !(
+    typeof ecosystem === "string" &&
+    ecosystem &&
+    pkg.ecosystem &&
+    ecosystem.toLowerCase() !== pkg.ecosystem.toLowerCase()
+  );
+}
+
 /**
  * Pick the smallest fixed version that is greater than the installed version.
  * OSV may return multiple ranges and affected entries; entries for another
@@ -2475,26 +2502,14 @@ export function extractFixedVersion(
 ): string | undefined {
   if (!detail) return undefined;
   const candidates: string[] = [];
-  const packageKey = normalizePackageName(pkg.name, pkg.ecosystem);
-  for (const affected of detail.affected ?? []) {
-    if (
-      affected.package?.name &&
-      normalizePackageName(affected.package.name, pkg.ecosystem) !== packageKey
-    ) {
-      continue;
-    }
-    if (
-      affected.package?.ecosystem &&
-      pkg.ecosystem &&
-      affected.package.ecosystem.toLowerCase() !== pkg.ecosystem.toLowerCase()
-    ) {
-      continue;
-    }
-    for (const range of affected.ranges ?? []) {
+  for (const affected of Array.isArray(detail.affected) ? detail.affected : []) {
+    if (!affectsPackage(affected, pkg)) continue;
+    for (const range of Array.isArray(affected.ranges) ? affected.ranges : []) {
+      if (!range || typeof range !== "object") continue;
       // GIT ranges carry commit hashes, not release versions.
-      if (range.type?.toUpperCase() === "GIT") continue;
-      for (const event of range.events ?? []) {
-        if (event.fixed) candidates.push(event.fixed);
+      if (typeof range.type === "string" && range.type.toUpperCase() === "GIT") continue;
+      for (const event of Array.isArray(range.events) ? range.events : []) {
+        if (event && typeof event.fixed === "string" && event.fixed) candidates.push(event.fixed);
       }
     }
   }
@@ -2759,8 +2774,58 @@ export function groupAdvisories(
   return [...groups.values()];
 }
 
+/** `advisoryKind` of a finding about a malicious package. */
+export const MALICIOUS_PACKAGE_KIND = "malicious-package";
+/** Start of the title of such a finding. */
+export const MALICIOUS_TITLE_PREFIX = "Malicious package: ";
+/** OSV ids of the OpenSSF malicious-packages database. */
+const MALICIOUS_ID = /^MAL-/i;
+/** CWE-506, Embedded Malicious Code. */
+const MALICIOUS_CWE = "CWE-506";
+
+function isMaliciousCwe(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toUpperCase() === MALICIOUS_CWE;
+}
+
+/**
+ * True when an advisory group says the package itself is malicious: an id or
+ * alias of a member starts with `MAL-`, or a member lists CWE-506 (in
+ * `database_specific.cwe_ids`, or in `affected[].database_specific.cwes` of
+ * an entry about this package). Nothing else is read: no other CWE (CWE-912
+ * alone is not enough), no package name and no advisory text.
+ */
+export function isMaliciousAdvisoryGroup(
+  entries: AdvisoryEntry[],
+  pkg: { name: string; ecosystem?: string },
+  extraAliases: readonly unknown[] = [],
+): boolean {
+  const isMaliciousId = (value: unknown): boolean =>
+    typeof value === "string" && MALICIOUS_ID.test(value.trim());
+  if (extraAliases.some(isMaliciousId)) return true;
+  for (const entry of entries) {
+    if (isMaliciousId(entry.id)) return true;
+    const detail = entry.detail;
+    if (!detail || typeof detail !== "object") continue;
+    if (Array.isArray(detail.aliases) && detail.aliases.some(isMaliciousId)) return true;
+    const cweIds = detail.database_specific?.cwe_ids;
+    if (Array.isArray(cweIds) && cweIds.some(isMaliciousCwe)) return true;
+    if (!Array.isArray(detail.affected)) continue;
+    for (const affected of detail.affected) {
+      if (!affectsPackage(affected, pkg)) continue;
+      const cwes = affected.database_specific?.cwes;
+      if (Array.isArray(cwes) && cwes.some((cwe) => isMaliciousCwe(cwe?.cweId))) return true;
+    }
+  }
+  return false;
+}
+
 export interface AdvisorySummary {
   advisoryId: string;
+  /**
+   * The package itself is malicious (see `isMaliciousAdvisoryGroup`): the
+   * severity is critical and no upgrade is suggested.
+   */
+  malicious?: true;
   /** Every other id and alias of the same vulnerability. */
   aliases: string[];
   severity: Severity;
@@ -2788,7 +2853,8 @@ export interface AdvisoryMember {
 /**
  * Collapse one advisory group into a single description: the preferred id,
  * the highest severity, and the fixed version that satisfies every entry of
- * the group (the highest of the per-entry minimum fixes).
+ * the group (the highest of the per-entry minimum fixes). A group about a
+ * malicious package is always critical, whatever score its records carry.
  */
 export function summarizeAdvisoryGroup(
   entries: AdvisoryEntry[],
@@ -2850,10 +2916,12 @@ export function summarizeAdvisoryGroup(
     `OSV advisory ${advisoryId}`;
   const details =
     ordered.map((entry) => entry.detail?.details).find((text) => Boolean(text)) ?? summary;
+  const malicious = isMaliciousAdvisoryGroup(ordered, pkg, extra.aliases ?? []);
+  if (malicious) severity = "critical";
   const cwe =
     ordered
       .map((entry) => entry.detail?.database_specific?.cwe_ids?.[0])
-      .find((value) => Boolean(value)) ?? "CWE-1104";
+      .find((value) => Boolean(value)) ?? (malicious ? MALICIOUS_CWE : "CWE-1104");
   const references = [
     ...new Set([
       `https://osv.dev/vulnerability/${advisoryId}`,
@@ -2877,6 +2945,7 @@ export function summarizeAdvisoryGroup(
 
   return {
     advisoryId,
+    ...(malicious ? { malicious: true as const } : {}),
     aliases,
     members,
     ...(membersTruncated ? { membersTruncated: true } : {}),
@@ -2912,6 +2981,28 @@ export function scaRemediation(name: string, fixedVersion: string | undefined): 
     : `Upgrade ${name} to the latest stable or vendor-recommended version; confirm the impact before choosing mitigations.`;
 }
 
+/**
+ * Remediation text for a malicious package. There is nothing to upgrade to:
+ * the package is removed and its installs are looked for. A fixed version
+ * (a compromised release of a legitimate package) is named after that, as
+ * what OSV says, never as the action.
+ */
+export function maliciousRemediation(
+  name: string,
+  version: string | undefined,
+  fixedVersion: string | undefined,
+): string {
+  const target = version ? `${name}@${version}` : name;
+  return (
+    `Remove ${target}: the package is malicious, so installing it is already the compromise. ` +
+    "Check whether it was already installed or executed (lockfiles, CI runs, developer machines) " +
+    "and rotate every credential it could reach." +
+    (fixedVersion
+      ? ` OSV lists ${fixedVersion} as the first version without the malicious code.`
+      : "")
+  );
+}
+
 /** Build the SCA finding for one advisory group of one package. */
 export function buildScaFinding(input: {
   advisory: AdvisorySummary;
@@ -2933,7 +3024,10 @@ export function buildScaFinding(input: {
     advisoryMembersTruncated?: boolean;
   } = {
     ruleId: `sca-${advisory.advisoryId.toLowerCase()}`,
-    title: truncate(`${name}@${version}: ${advisory.summary}`, 160),
+    title: truncate(
+      `${advisory.malicious ? MALICIOUS_TITLE_PREFIX : ""}${name}@${version}: ${advisory.summary}`,
+      160,
+    ),
     category: "sca",
     severity: advisory.severity,
     confidence: "high",
@@ -2944,13 +3038,16 @@ export function buildScaFinding(input: {
     startLine: input.line,
     evidence: `${name}@${version}`,
     message: truncate(advisory.details, 500),
-    remediation: scaRemediation(name, advisory.fixedVersion),
+    remediation: advisory.malicious
+      ? maliciousRemediation(name, version, advisory.fixedVersion)
+      : scaRemediation(name, advisory.fixedVersion),
     references: advisory.references,
     package: name,
     ecosystem: input.ecosystem,
     installedVersion: version,
     fixedVersion: advisory.fixedVersion,
     advisoryId: advisory.advisoryId,
+    ...(advisory.malicious ? { advisoryKind: MALICIOUS_PACKAGE_KIND } : {}),
     aliases: advisory.aliases,
     dependencyPath: input.dependencyPath,
     dependencyScope: input.scope ?? "unknown",

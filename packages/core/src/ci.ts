@@ -116,9 +116,11 @@ export function renderAnnotations(
         `${pkg.package} ${pkg.installed} (${pkg.scope} dependency): ` +
         `${pkg.advisories.length} ${pkg.advisories.length === 1 ? "advisory" : "advisories"}, ` +
         `highest severity ${pkg.maxSeverity}: ${shown}${more > 0 ? ` +${more} more` : ""}. ` +
-        (pkg.recommendedUpgrade === "—"
-          ? "No fixed version known."
-          : `Recommended upgrade: ${pkg.recommendedUpgrade}.`),
+        (pkg.malicious
+          ? "Malicious package: remove it, and check whether it was already installed or executed."
+          : pkg.recommendedUpgrade === "—"
+            ? "No fixed version known."
+            : `Recommended upgrade: ${pkg.recommendedUpgrade}.`),
     });
   }
   // Stable sort: input order is kept within one severity.

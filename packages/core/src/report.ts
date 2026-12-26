@@ -22,6 +22,7 @@ import {
   uncheckedDependenciesWarning,
   type UncheckedDependencies,
   compareVersions,
+  MALICIOUS_TITLE_PREFIX,
   normalizePackageName,
   versionComparator,
 } from "./sca.js";
@@ -412,6 +413,16 @@ const EN = {
   depDetailSummary: "{package} {version} — critical/high advisories: {n}",
   fixedIn: "fixed in {version}",
   noFix: "no fixed version known",
+  maliciousHeading: "Malicious packages",
+  maliciousNote:
+    "These packages are reported as malicious (an OSV.dev `MAL-` id or alias, or CWE-506), not as vulnerable: installing one is already the compromise, and upgrading is not the fix. For each of them: remove the package, check whether it was already installed or executed (lockfiles, CI runs, developer machines) and rotate every credential it could reach. They are critical whatever their scope, and are also listed in the tables below.",
+  maliciousAction: "What to do",
+  maliciousRemove: "Remove",
+  maliciousSep: "; ",
+  maliciousCleanVersion: "OSV lists {version} as the first version without the malicious code",
+  maliciousCell: "Remove the package (malicious)",
+  maliciousRisk: "malicious package, remove it",
+  maliciousDetail: "malicious package: remove it",
   aliases: "aliases",
   scaNote:
     "One row per vulnerable package version per lockfile. Dependency vulnerabilities come from lockfiles and OSV.dev; offline mode skips queries. The full per-advisory detail is in findings.json and results.sarif.",
@@ -745,6 +756,16 @@ const ZH: Labels = {
   depDetailSummary: "{package} {version} — Critical/High 公告：{n}",
   fixedIn: "修复版本 {version}",
   noFix: "暂无已知修复版本",
+  maliciousHeading: "恶意包",
+  maliciousNote:
+    "以下包被报告为恶意包（OSV.dev 的 `MAL-` ID 或别名，或 CWE-506），而不是“存在漏洞”：装上即中招，升级不是修复办法。对其中每一个：移除该包，检查它是否已被安装或执行过（锁文件、CI 运行记录、开发者机器），并轮换它可能接触到的所有凭据。无论属于哪种依赖范围，严重性均为 critical；它们同时列在下面的表格中。",
+  maliciousAction: "处理方式",
+  maliciousRemove: "移除",
+  maliciousSep: "；",
+  maliciousCleanVersion: "OSV 把 {version} 列为第一个不含恶意代码的版本",
+  maliciousCell: "移除该包（恶意包）",
+  maliciousRisk: "恶意包，请移除",
+  maliciousDetail: "恶意包：请移除",
   aliases: "别名",
   scaNote:
     "每个锁文件中每个存在漏洞的包版本占一行。依赖漏洞来自锁文件与 OSV.dev 查询；offline 模式不查询。每条公告的完整细节见 findings.json 与 results.sarif。",
@@ -2447,7 +2468,22 @@ export interface VulnerablePackage {
   maxConfidence: Confidence;
   /** Advisory ids, highest severity first, without duplicates. */
   advisoryIds: string[];
+  /** "—" when no fixed version is known, and always for a malicious package. */
   recommendedUpgrade: string;
+  /**
+   * An advisory says the package itself is malicious (`advisoryKind`): no
+   * upgrade is recommended, whatever fixed versions its advisories carry.
+   */
+  malicious: boolean;
+  /** Ids of the advisories that say so, in the order of `advisoryIds`. */
+  maliciousIds: string[];
+  /** Highest fixed version of those advisories: per OSV, the first release without the malicious code. */
+  maliciousCleanVersion?: string;
+}
+
+/** True for a dependency finding about a malicious package. */
+export function isMaliciousPackageFinding(finding: Finding): boolean {
+  return finding.category === "sca" && finding.advisoryKind === "malicious-package";
 }
 
 const SCOPE_RANK: Record<VulnerablePackage["scope"], number> = {
@@ -2486,6 +2522,8 @@ export function groupVulnerablePackages(
         maxConfidence: finding.confidence,
         advisoryIds: [],
         recommendedUpgrade: "—",
+        malicious: false,
+        maliciousIds: [],
       };
       groups.set(key, group);
     }
@@ -2524,6 +2562,21 @@ export function groupVulnerablePackages(
       }
     }
     group.advisoryIds = [...ids];
+    const malicious = group.advisories.filter(isMaliciousPackageFinding);
+    if (malicious.length > 0) {
+      // Nothing to upgrade to: the package is removed. The fixed versions of
+      // its other advisories do not matter then.
+      group.malicious = true;
+      group.maliciousIds = [...new Set(malicious.map((finding) => finding.advisoryId ?? finding.ruleId))];
+      const clean = maxVersion(
+        malicious
+          .map((finding) => finding.fixedVersion)
+          .filter((fixed): fixed is string => Boolean(fixed) && group.installed !== "—" && compare(fixed as string, group.installed) > 0),
+        compare,
+      );
+      if (clean) group.maliciousCleanVersion = clean;
+      continue;
+    }
     group.recommendedUpgrade = recommendUpgrade(
       group.installed,
       [...fixes.values()],
@@ -3647,9 +3700,11 @@ export function renderMarkdown(input: ReportContext): string {
         `${categoryLabel.dependencies} — ${escapeMarkdown(pkg.package)} ${escapeMarkdown(pkg.installed)} (${scopeLabel[pkg.scope]}` +
         (pkg.relation === "unknown" ? "" : `, ${relationLabel[pkg.relation]}`) +
         `): ${advisoryCount} ${advisoryCount === 1 ? l.advisoryWord : l.advisoriesWord}` +
-        (pkg.recommendedUpgrade === "—"
-          ? ""
-          : `, ${l.upgradeTo} ${escapeMarkdown(pkg.recommendedUpgrade)}`) +
+        (pkg.malicious
+          ? `, ${l.maliciousRisk}`
+          : pkg.recommendedUpgrade === "—"
+            ? ""
+            : `, ${l.upgradeTo} ${escapeMarkdown(pkg.recommendedUpgrade)}`) +
         ` — ${escapeMarkdown(pkg.file)}` +
         (pkg.files > 1 ? ` (${fmt(l.moreLocations, { n: pkg.files - 1 })})` : ""),
     });
@@ -4090,7 +4145,7 @@ export function renderMarkdown(input: ReportContext): string {
             relationLabel[pkg.relation],
             `${pkg.advisories.length}${lowNote}${statusNote}${vexNote}`,
             pkg.maxSeverity,
-            escapeMarkdown(pkg.recommendedUpgrade),
+            pkg.malicious ? l.maliciousCell : escapeMarkdown(pkg.recommendedUpgrade),
             ids + (moreIds > 0 ? ` ${fmt(l.moreLocations, { n: moreIds })}` : ""),
             (pkg.advisories[0] as Finding).resolvedBy
               ? locationText(pkg.advisories[0] as Finding)
@@ -4100,6 +4155,41 @@ export function renderMarkdown(input: ReportContext): string {
       }
       lines.push("");
     };
+    // Malicious packages first and apart: they are not "a version with a
+    // known vulnerability", and their scope does not make them less urgent.
+    const maliciousPackages = packages.filter((pkg) => pkg.malicious);
+    if (maliciousPackages.length > 0) {
+      heading(3, l.maliciousHeading);
+      lines.push(`> ${l.maliciousNote}`, "");
+      lines.push(
+        tableRow([l.package, l.version, l.scope, l.advisoryIds, l.lockfile, l.maliciousAction]),
+        tableRow(["---", "---", "---", "---", "---", "---"]),
+      );
+      for (const pkg of maliciousPackages) {
+        const first = pkg.advisories.find(isMaliciousPackageFinding) as Finding;
+        const moreIds = pkg.maliciousIds.length - ADVISORY_IDS_SHOWN;
+        lines.push(
+          tableRow([
+            escapeMarkdown(pkg.package),
+            escapeMarkdown(pkg.installed),
+            scopeLabel[pkg.scope],
+            pkg.maliciousIds
+              .slice(0, ADVISORY_IDS_SHOWN)
+              .map((id) => escapeMarkdown(id))
+              .join(", ") + (moreIds > 0 ? ` ${fmt(l.moreLocations, { n: moreIds })}` : ""),
+            first.resolvedBy
+              ? locationText(first)
+              : `${escapeMarkdown(pkg.file, PATH_TEXT_MAX)}:${pkg.line}${contextTag(first)}`,
+            // The advice is in the note above; a row adds only what differs.
+            l.maliciousRemove +
+              (pkg.maliciousCleanVersion
+                ? `${l.maliciousSep}${fmt(l.maliciousCleanVersion, { version: escapeMarkdown(pkg.maliciousCleanVersion, 80) })}`
+                : ""),
+          ]),
+        );
+      }
+      lines.push("");
+    }
     const isDev = (pkg: VulnerablePackage): boolean =>
       pkg.scope === "dev" || pkg.scope === "optional";
     const main = packages.filter((pkg) => !isDev(pkg));
@@ -4137,9 +4227,10 @@ export function renderMarkdown(input: ReportContext): string {
         );
         for (const finding of advisories.slice(0, ADVISORY_DETAILS_PER_PACKAGE)) {
           const prefix = `${pkg.package}@${pkg.installed}: `;
-          const title = finding.title.startsWith(prefix)
-            ? finding.title.slice(prefix.length)
+          const ownTitle = finding.title.startsWith(MALICIOUS_TITLE_PREFIX)
+            ? finding.title.slice(MALICIOUS_TITLE_PREFIX.length)
             : finding.title;
+          const title = ownTitle.startsWith(prefix) ? ownTitle.slice(prefix.length) : ownTitle;
           const aliases = (finding.aliases ?? []).slice(0, 4);
           lines.push(
             `- **${finding.severity.toUpperCase()}** ${escapeMarkdown(finding.advisoryId ?? finding.ruleId)}` +
@@ -4147,9 +4238,11 @@ export function renderMarkdown(input: ReportContext): string {
                 ? ` (${l.aliases}: ${aliases.map((alias) => escapeMarkdown(alias)).join(", ")})`
                 : "") +
               ` — ${escapeMarkdown(oneLine(title, 160))} — ` +
-              (finding.fixedVersion
-                ? fmt(l.fixedIn, { version: escapeMarkdown(finding.fixedVersion) })
-                : l.noFix) +
+              (isMaliciousPackageFinding(finding)
+                ? l.maliciousDetail
+                : finding.fixedVersion
+                  ? fmt(l.fixedIn, { version: escapeMarkdown(finding.fixedVersion) })
+                  : l.noFix) +
               ` · ${escapeMarkdown(finding.id)}` +
               (verdictStatus(finding) ? ` · ${l.status}: ${verdictStatus(finding)}` : ""),
           );
