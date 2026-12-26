@@ -271,6 +271,121 @@ severity `critical`).
 - Trivy results are not classified: a malicious package Trivy alone reports
   is listed as an ordinary advisory.
 
+## Recommended upgrade and its size
+
+The dependency tables name a **recommended upgrade** per vulnerable package
+version, and say how big the step from the installed version is:
+
+| Cell | Meaning |
+|---|---|
+| `1.2.6 (patch)` | Only the third number (or a later one) changes. |
+| `1.4.0 (minor)` | The second number changes. |
+| `0.28.0 (minor, 0.x: may be incompatible)` | A minor change of an installed 0.x version, or a patch change of an installed 0.0.x version: by the caret convention of SemVer these can break. |
+| `2.0.1 (patch, from a pre-release: may be incompatible)` | The installed version is a pre-release (`2.0.0-beta.1`): a pre-release promises nothing about the releases after it. The word is still what the numbers say. |
+| `4.1.12 (major, at or above every known fix; no fix in the same major)` | The first number changes, and no fixed version stays in the installed major version. |
+| `3.2.25 (patch, same major, 1 with a fix above it) / 5.2.17 (major, at or above every known fix)` | The recommended version is in another major version; the highest fixed version inside the installed one is shown first, with the number of advisories whose fix lies above it. |
+| `0.5.0 (size unknown)` | The two versions could not be compared. This is not a statement that the upgrade is safe. |
+| `Remove the package (malicious)` | A [malicious package](#malicious-packages): no upgrade is suggested. |
+
+The same text follows "upgrade to" in the top risks, and the per-advisory
+detail says `fixed in 1.2.6 (patch)`. The Chinese report uses 补丁, 小版本,
+大版本 and 升级幅度未知.
+
+**Which version is recommended.** A package can have several advisories with
+different fixed versions. Each advisory contributes its nearest fixed version
+above the installed one; the highest of these is recommended: it is at or
+above the nearest fixed version of every advisory of the package with a known
+fix. That is all that is known. A finding carries one fixed version per
+advisory, not the affected ranges, so an advisory with several affected
+ranges can still affect the recommended version: with one advisory fixed in
+4.2.11 and another affecting `[3.2.0, 3.2.25)` and `[4.2.0, 4.2.16)`, an
+installed 3.2.10 gets the recommendation 4.2.11, which the second advisory
+still affects. Scan again after the upgrade to confirm. The note that closes
+the dependency section says so.
+
+**How the size is read** (`packages/core/src/upgradeSize.ts`). The first
+number that differs decides; a pre-release tag next to a change in the
+numbers does not change the word, but an installed pre-release marks the
+step as possibly incompatible. Each ecosystem is read with its own rules, and anything
+else is "unknown" rather than a guess:
+
+| Ecosystem | Read as | Unknown when |
+|---|---|---|
+| npm, crates.io, Packagist, Pub, Hex | SemVer `MAJOR.MINOR.PATCH`, optional leading `v`, build metadata ignored | Not valid SemVer: not three numbers, a number with a leading zero (`1.2.04`), an empty identifier (`1.2.4-a..b`) |
+| Go | The same, with or without `v`; `+incompatible` stripped | A pseudo-version on either side: a pre-release that ends in a 14-digit time and 7 or more hex digits, in any letter case (`v0.0.0-20210101000000-abcdefabcdef` and the `-0.<time>-<commit>` forms) |
+| PyPI | PEP 440: epoch, release segments (one or two are padded with zeros), pre, post, dev, local | Different epochs |
+| Maven | One to four leading numbers and an optional qualifier; `Final`, `RELEASE`, `GA` and no qualifier are the same | The two sides carry different other qualifiers (`-jre` and `-android`, `-SNAPSHOT`, `-rc1`) |
+| NuGet | One to four numbers; a change only in the fourth is a patch | More than four parts |
+| RubyGems | Dotted numbers | A segment that is not a number |
+| Everything else (OS packages, ...) | — | Always |
+
+Also unknown: a version longer than 100 characters, equal numbers that differ
+only in a pre-release, post-release or qualifier, and a target that is not
+higher than the installed version.
+
+**In `findings.json`** (fields added; nothing existing changes):
+
+- A dependency finding with a `fixedVersion` has
+  `upgrade: { "to": "<fixedVersion>", "kind": "patch" | "minor" | "major" | "unknown", "possiblyBreaking": true | false }`.
+  `possiblyBreaking` is true for a major upgrade, for the 0.x cases above and
+  when the installed version is a pre-release (then `"fromPrerelease": true`
+  is present too), and false for `unknown`. A malicious-package finding has
+  no `upgrade`, and neither has any other advisory of the same package
+  version in the same file: the package is removed, and the per-advisory
+  detail of the report says so instead of naming a size.
+- The top-level array `dependencyUpgrades` is the "Recommended upgrade"
+  column as data: one entry per vulnerable package version per file, for
+  active findings, in the order of the report.
+
+```json
+{
+  "package": "express",
+  "ecosystem": "npm",
+  "installed": "3.2.0",
+  "file": "package-lock.json",
+  "scope": "runtime",
+  "advisories": ["GHSA-aaaa-0000-0005", "GHSA-aaaa-0000-0006"],
+  "recommended": {
+    "version": "5.2.17",
+    "kind": "major",
+    "possiblyBreaking": true,
+    "reason": "chosen 5.2.17: highest of the per-advisory nearest fixed versions, at or above the nearest fixed version of all 2 advisories with a known fix; an advisory with several affected ranges can still affect it, a scan after the upgrade confirms"
+  },
+  "sameMajor": {
+    "version": "3.2.25",
+    "kind": "patch",
+    "possiblyBreaking": false,
+    "reason": "chosen 3.2.25: highest of the per-advisory nearest fixed versions inside the installed major version, at or above the nearest fixed version of 1 of 2 advisories with a known fix; an advisory with several affected ranges can still affect it, a scan after the upgrade confirms",
+    "leavesOpen": ["GHSA-aaaa-0000-0006"]
+  },
+  "noKnownFix": []
+}
+```
+
+  `scope` is `runtime`, `optional`, `dev` or `unknown`. `recommended` is
+  absent when no advisory has a usable fixed version; `sameMajor` is present
+  only when `recommended` leaves the installed major version and a fix inside
+  it exists, and `leavesOpen` lists the advisories whose nearest fix is above
+  it; `"noSameMajorFix": true` is present when `recommended` leaves the
+  installed major version and no fix stays in it; `noKnownFix` lists the
+  advisories without a usable fixed version above the installed one. A
+  malicious package has `"malicious": true` and no `recommended`. With one
+  advisory the reason starts `chosen <version>: nearest fixed version of the
+  only advisory with a known fix`.
+
+Both are computed when `findings.json` is written and are never read back.
+Counts, exit codes, fingerprints, `results.sarif`, the `--ci` annotations and
+the upload payload do not carry them and do not change.
+
+**Limits.** The size says how far the version numbers move, not whether the
+upgrade is compatible: a project may break on a patch release, and "major"
+may be harmless. The recommended version is not checked against the affected
+ranges of the advisories (see above): only a scan after the upgrade shows
+that an advisory is gone. The `--ci` annotation keeps the text of 0.10.0
+(`Recommended upgrade: 3.2.25 (same major, 1 open) / 5.2.17 (fixes all).`),
+without the size. The recommendation is for the package named in the row; for
+a transitive dependency it does not say which direct dependency to upgrade.
+
 ## Path context, dev dependencies and placeholder secrets
 
 Findings that are rarely about the shipped product keep their place in

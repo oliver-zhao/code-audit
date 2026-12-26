@@ -209,7 +209,7 @@ describe("Markdown report", () => {
     const rows = scaReport.split("\n").filter((line) => line.startsWith("| lodash "));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatch(
-      /^\| lodash \| 4\.17\.15 \| \S+ \| \S+ \| 2 \| critical \| 4\.17\.21 \| GHSA-agg-1, GHSA-agg-2 \| package-lock\.json:\d+ \|$/,
+      /^\| lodash \| 4\.17\.15 \| \S+ \| \S+ \| 2 \| critical \| 4\.17\.21 \(patch\) \| GHSA-agg-1, GHSA-agg-2 \| package-lock\.json:\d+ \|$/,
     );
   });
 });

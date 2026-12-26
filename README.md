@@ -401,7 +401,11 @@ and lists the review hotspots separately:
 ```
 
 With OSV.dev lookups, the dependency section aggregates advisories per
-package version, with the recommended upgrade and the lockfile line.
+package version, with the recommended upgrade, the size of that upgrade
+(`1.2.6 (patch)`, `4.1.12 (major)`, `0.8.1 (minor, 0.x: may be
+incompatible)`; see
+[docs/reports.md](docs/reports.md#recommended-upgrade-and-its-size)) and the
+lockfile line.
 Malicious packages (an OSV `MAL-` id or CWE-506) are listed first, in their
 own block, as critical, with the advice to remove them instead of an upgrade
 ([docs/reports.md](docs/reports.md#malicious-packages)).

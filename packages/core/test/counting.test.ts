@@ -428,7 +428,7 @@ describe("dependency aggregation", () => {
     const rows = section.split("\n").filter((line) => /^\| (jinja2|virtualenv|requests|pytest) /.test(line));
     expect(rows).toHaveLength(4);
     expect(rows[0]).toBe(
-      "| jinja2 | 3.1.2 | runtime | direct | 3 | critical | 3.99.0 | GHSA-aaaa-0001, GHSA-aaaa-0002, GHSA-aaaa-0003 | uv.lock:10 |",
+      "| jinja2 | 3.1.2 | runtime | direct | 3 | critical | 3.99.0 (minor) | GHSA-aaaa-0001, GHSA-aaaa-0002, GHSA-aaaa-0003 | uv.lock:10 |",
     );
     expect(rows[1]).toMatch(/^\| requests \| 2\.0\.0 \| unknown \| direct \| 1 \| high \|/);
     const devHeading = section.indexOf("### Development and optional dependencies");
@@ -450,7 +450,7 @@ describe("dependency aggregation", () => {
       advisory("virtualenv", "20.0.0", `GHSA-many-${String(index).padStart(4, "0")}`),
     );
     const md = renderMarkdown(context(findings));
-    expect(md).toContain("| 20 | high | 20.99.0 | GHSA-many-0000, GHSA-many-0001, GHSA-many-0002 +17 more |");
+    expect(md).toContain("| 20 | high | 20.99.0 (minor) | GHSA-many-0000, GHSA-many-0001, GHSA-many-0002 +17 more |");
     // One table row, not twenty, and the detail block is capped.
     expect(md.split("\n").filter((line) => line.startsWith("| virtualenv ")).length).toBe(1);
     expect(md).toContain("10 more are listed in findings.json.");
@@ -670,9 +670,9 @@ describe("report size and order", () => {
     expect(top.map((line) => line.replace(/^\d+\. /, "").split(" — ").slice(0, 2).join(" — "))).toEqual([
       "**CRITICAL** · high · Secrets — A secret",
       "**CRITICAL** · high · Code — In production",
-      "**CRITICAL** · high · Dependency — runtime-lib 1.0.0 (runtime, direct): 1 advisory, upgrade to 1.99.0",
+      "**CRITICAL** · high · Dependency — runtime-lib 1.0.0 (runtime, direct): 1 advisory, upgrade to 1.99.0 (minor)",
       "**CRITICAL** · high · Code — In a test",
-      "**CRITICAL** · high · Dependency — devtool 1.0.0 (dev, direct): 1 advisory, upgrade to 1.99.0",
+      "**CRITICAL** · high · Dependency — devtool 1.0.0 (dev, direct): 1 advisory, upgrade to 1.99.0 (minor)",
       "**CRITICAL** · medium · Code — Medium confidence",
       "**MEDIUM** · high · Code — Medium thing",
     ]);

@@ -27,9 +27,41 @@ Before 1.0, minor versions may contain breaking changes.
   package where they would name a version. The same holds for OSV-Scanner
   results. See [docs/reports.md](docs/reports.md#malicious-packages).
 
+- **Size of the recommended upgrade.** Next to every suggested version the
+  reports say whether the step from the installed version is a patch, minor
+  or major upgrade: `1.2.6 (patch)`, `0.28.0 (minor, 0.x: may be
+  incompatible)`, `4.1.12 (major, at or above every known fix; no fix in the
+  same major)`, `3.2.25 (patch, same major, 1 with a fix above it) / 5.2.17
+  (major, at or above every known fix)`, `0.5.0 (size unknown)`. A minor
+  change of a 0.x version, a patch change of a 0.0.x version and any step
+  from an installed pre-release are marked as possibly incompatible. Versions are read with the
+  rules of their ecosystem (SemVer for npm, crates.io, Packagist, Pub and
+  Hex; Go with `+incompatible`; PEP 440; Maven qualifiers; NuGet; RubyGems);
+  Go pseudo-versions, different PEP 440 epochs, different Maven qualifiers,
+  other ecosystems and anything that does not parse are "size unknown", never
+  a guess. The top risks and the per-advisory detail carry the same text, and
+  the note that closes the dependency section says which version is chosen
+  when a package has several advisories with different fixed versions: the
+  highest of the per-advisory nearest fixed versions, which is at or above
+  the nearest fix of each of them. The reports no longer say that this
+  version "fixes all": an advisory with several affected ranges can still
+  affect it, and a scan after the upgrade confirms.
+- **`findings.json`: `upgrade` and `dependencyUpgrades`.** A dependency
+  finding with a `fixedVersion` has `upgrade: { to, kind, possiblyBreaking }`
+  (not a finding of a malicious package, nor another advisory of the same
+  package version). The new top-level array `dependencyUpgrades` holds the
+  recommendation per vulnerable package version per file: `scope`,
+  `recommended` (version, kind, possiblyBreaking and the reason it was
+  chosen), `sameMajor` with the advisories whose fix is above it when the
+  recommended version leaves the installed major version, `noSameMajorFix`
+  and `noKnownFix`. Existing fields are unchanged; counts, exit codes,
+  fingerprints, SARIF, the `--ci` annotations and the upload format
+  (`schemaVersion` 1) do not change. See
+  [docs/reports.md](docs/reports.md#recommended-upgrade-and-its-size).
+
 ### Changed
 
-- Such a finding is now `critical` and, in a dev dependency, counts toward
+- A malicious-package finding is now `critical` and, in a dev dependency, counts toward
   the exit code; a scan of a project that pins a known malicious package can
   therefore exit 1 where 0.10.0 exited 0. Category (`sca`), rule id,
   fingerprint, ignore-file and VEX matching are unchanged, and the upload
@@ -42,6 +74,11 @@ Before 1.0, minor versions may contain breaking changes.
 
 ### Known limits
 
+- The size of an upgrade says how far the version numbers move, not whether
+  the upgrade is compatible, and for a transitive dependency the
+  recommendation does not say which direct dependency to upgrade. The
+  recommended version is not checked against the affected ranges of the
+  advisories.
 - Only `MAL-` ids or aliases and CWE-506 are recognised (CWE-912 alone is
   not: "Malware in ctx", GHSA-4g82-3jcr-q52w, stays an ordinary advisory).
   An ignore entry or a VEX statement can still suppress such a finding; `--offline` does not query; Trivy results are not classified.

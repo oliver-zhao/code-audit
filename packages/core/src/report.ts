@@ -26,6 +26,7 @@ import {
   normalizePackageName,
   versionComparator,
 } from "./sca.js";
+import { classifyUpgrade, type UpgradeSize } from "./upgradeSize.js";
 import { countPathContexts } from "./pathContext.js";
 import { redactText } from "./redact.js";
 import {
@@ -413,6 +414,21 @@ const EN = {
   depDetailSummary: "{package} {version} — critical/high advisories: {n}",
   fixedIn: "fixed in {version}",
   noFix: "no fixed version known",
+  sizePatch: "patch",
+  sizeMinor: "minor",
+  sizeMajor: "major",
+  sizeUnknown: "size unknown",
+  sizeZeroX: "0.x: may be incompatible",
+  sizeFromPre: "from a pre-release: may be incompatible",
+  upgradeWrap: "{version} ({notes})",
+  upgradeSep: ", ",
+  upgradeClause: "; ",
+  upgradeSameMajor: "same major",
+  upgradeOpen: "{n} with a fix above it",
+  upgradeFixesAll: "at or above every known fix",
+  upgradeNoSameMajor: "no fix in the same major",
+  upgradeNote:
+    "Recommended upgrade: each advisory contributes its nearest fixed version above the installed one, and the highest of these is recommended: it is at or above the nearest fixed version of every advisory of the package with a known fix. An advisory with several affected ranges can still affect that version, so scan again after the upgrade to confirm. When that version is in another major version, the highest such version inside the installed major version is shown first, with the number of advisories whose fix lies above it. The word after a version is the size of the upgrade from the installed version: patch, minor or major. “0.x: may be incompatible” marks a minor change of a 0.x version or a patch change of a 0.0.x version; “size unknown” means the two versions could not be compared, not that the upgrade is safe.",
   maliciousHeading: "Malicious packages",
   maliciousNote:
     "These packages are reported as malicious (an OSV.dev `MAL-` id or alias, or CWE-506), not as vulnerable: installing one is already the compromise, and upgrading is not the fix. For each of them: remove the package, check whether it was already installed or executed (lockfiles, CI runs, developer machines) and rotate every credential it could reach. They are critical whatever their scope, and are also listed in the tables below.",
@@ -756,6 +772,21 @@ const ZH: Labels = {
   depDetailSummary: "{package} {version} — Critical/High 公告：{n}",
   fixedIn: "修复版本 {version}",
   noFix: "暂无已知修复版本",
+  sizePatch: "补丁",
+  sizeMinor: "小版本",
+  sizeMajor: "大版本",
+  sizeUnknown: "升级幅度未知",
+  sizeZeroX: "0.x，可能不兼容",
+  sizeFromPre: "当前是预发布版本，可能不兼容",
+  upgradeWrap: "{version}（{notes}）",
+  upgradeSep: "，",
+  upgradeClause: "；",
+  upgradeSameMajor: "同一大版本",
+  upgradeOpen: "有 {n} 条公告的修复版本高于它",
+  upgradeFixesAll: "不低于每条公告的已知修复版本",
+  upgradeNoSameMajor: "同一大版本内没有修复版本",
+  upgradeNote:
+    "建议升级版本：每条公告取高于当前版本的最近修复版本，再取其中最高的一个作为建议：它不低于该包每条有已知修复版本的公告的最近修复版本。一条公告如果有多个受影响区间，仍可能影响这个版本，升级后请重新扫描确认。如果这个版本跨了大版本，会先列出当前大版本内最高的此类版本，并注明有几条公告的修复版本高于它。版本号后面的词是从当前版本升级的幅度：补丁、小版本或大版本。“0.x，可能不兼容”表示 0.x 版本的小版本变化或 0.0.x 版本的补丁变化；“升级幅度未知”表示两个版本号无法比较，不代表升级是安全的。",
   maliciousHeading: "恶意包",
   maliciousNote:
     "以下包被报告为恶意包（OSV.dev 的 `MAL-` ID 或别名，或 CWE-506），而不是“存在漏洞”：装上即中招，升级不是修复办法。对其中每一个：移除该包，检查它是否已被安装或执行过（锁文件、CI 运行记录、开发者机器），并轮换它可能接触到的所有凭据。无论属于哪种依赖范围，严重性均为 critical；它们同时列在下面的表格中。",
@@ -1200,6 +1231,28 @@ function maxVersion(
 }
 
 /**
+ * The versions an upgrade can go to, from the per-advisory minimum fixed
+ * versions: `overall` fixes every advisory, and when it leaves the major
+ * version of the installed release, `sameBest` is the highest fix that stays
+ * in it (if there is one).
+ */
+function chooseUpgrade(
+  installed: string,
+  fixes: readonly string[],
+  ecosystem?: string,
+): { overall: string; leavesMajor: boolean; sameBest?: string } | undefined {
+  const compare = versionComparator(ecosystem);
+  const valid = fixes.filter((version) => !Number.isNaN(majorOf(version)));
+  if (valid.length === 0) return undefined;
+  const overall = maxVersion(valid, compare) as string;
+  const installedMajor = majorOf(installed);
+  if (majorOf(overall) === installedMajor) return { overall, leavesMajor: false };
+  const sameMajor = valid.filter((version) => majorOf(version) === installedMajor);
+  const sameBest = maxVersion(sameMajor, compare);
+  return { overall, leavesMajor: true, ...(sameBest ? { sameBest } : {}) };
+}
+
+/**
  * Recommend an upgrade for a package from the per-advisory minimum fixed
  * versions. The overall minimum that fixes every advisory is used only when it
  * stays in the same major version as the installed release; otherwise both the
@@ -1210,19 +1263,100 @@ export function recommendUpgrade(
   fixes: string[],
   ecosystem?: string,
 ): string {
-  const compare = versionComparator(ecosystem);
-  const valid = fixes.filter((version) => !Number.isNaN(majorOf(version)));
-  if (valid.length === 0) return "—";
-  const overall = maxVersion(valid, compare) as string;
-  const installedMajor = majorOf(installed);
-  if (majorOf(overall) === installedMajor) return overall;
-  const sameMajor = valid.filter((version) => majorOf(version) === installedMajor);
-  const sameBest = maxVersion(sameMajor, compare);
+  const choice = chooseUpgrade(installed, fixes, ecosystem);
+  if (!choice) return "—";
+  const { overall, sameBest } = choice;
+  if (!choice.leavesMajor) return overall;
   if (!sameBest) return `${overall} (fixes all; no same-major fix)`;
-  const open = valid.filter((version) => compare(version, sameBest) > 0).length;
+  const compare = versionComparator(ecosystem);
+  const open = fixes.filter(
+    (version) => !Number.isNaN(majorOf(version)) && compare(version, sameBest) > 0,
+  ).length;
   const sameLabel =
     open > 0 ? `${sameBest} (same major, ${open} open)` : `${sameBest} (same major)`;
   return `${sameLabel} / ${overall} (fixes all)`;
+}
+
+/**
+ * What a recommendation does not know: a finding carries one fixed version
+ * per advisory (the nearest above the installed version), not the affected
+ * ranges, so a version above it can lie in a later range of the same advisory.
+ */
+const RESCAN_REASON =
+  "an advisory with several affected ranges can still affect it, a scan after the upgrade confirms";
+
+/** One version an upgrade can go to, with the size of the step and why it was chosen. */
+export interface UpgradeOption extends UpgradeSize {
+  version: string;
+  /** Which version was chosen and why, in fixed phrases. */
+  reason: string;
+}
+
+/**
+ * The structured form of `recommendUpgrade`: what the "Recommended upgrade"
+ * cell of the report says, and `dependencyUpgrades` in findings.json.
+ */
+export interface UpgradePlan {
+  /**
+   * The version at or above the nearest fixed version of every advisory
+   * with a known fix. Not checked against the affected ranges.
+   */
+  recommended?: UpgradeOption;
+  /**
+   * Offered when `recommended` leaves the installed major version: the
+   * highest fix inside it, and the advisories whose nearest fix is above it.
+   */
+  sameMajor?: UpgradeOption & { leavesOpen: string[] };
+  /** `recommended` leaves the installed major version and no fix stays in it. */
+  noSameMajorFix?: true;
+  /** Advisories without a usable fixed version above the installed one. */
+  noKnownFix: string[];
+}
+
+/**
+ * Plan the upgrade of one package version. `fixes` maps an advisory id to
+ * its minimum fixed version above `installed`; `advisoryIds` lists every
+ * advisory of the package.
+ */
+export function planUpgrade(
+  installed: string,
+  fixes: ReadonlyMap<string, string>,
+  advisoryIds: readonly string[],
+  ecosystem?: string,
+): UpgradePlan {
+  const usable = [...fixes].filter(([, version]) => !Number.isNaN(majorOf(version)));
+  const fixable = new Set(usable.map(([id]) => id));
+  const plan: UpgradePlan = { noKnownFix: advisoryIds.filter((id) => !fixable.has(id)) };
+  const choice = chooseUpgrade(
+    installed,
+    usable.map(([, version]) => version),
+    ecosystem,
+  );
+  if (!choice) return plan;
+  const total = usable.length;
+  plan.recommended = {
+    version: choice.overall,
+    ...classifyUpgrade(installed, choice.overall, ecosystem),
+    reason:
+      total === 1
+        ? `chosen ${choice.overall}: nearest fixed version of the only advisory with a known fix; ${RESCAN_REASON}`
+        : `chosen ${choice.overall}: highest of the per-advisory nearest fixed versions, at or above the nearest fixed version of all ${total} advisories with a known fix; ${RESCAN_REASON}`,
+  };
+  if (!choice.leavesMajor) return plan;
+  const sameBest = choice.sameBest;
+  if (!sameBest) {
+    plan.noSameMajorFix = true;
+    return plan;
+  }
+  const compare = versionComparator(ecosystem);
+  const leavesOpen = usable.filter(([, version]) => compare(version, sameBest) > 0).map(([id]) => id);
+  plan.sameMajor = {
+    version: sameBest,
+    ...classifyUpgrade(installed, sameBest, ecosystem),
+    reason: `chosen ${sameBest}: highest of the per-advisory nearest fixed versions inside the installed major version, at or above the nearest fixed version of ${total - leavesOpen.length} of ${total} advisories with a known fix; ${RESCAN_REASON}`,
+    leavesOpen,
+  };
+  return plan;
 }
 
 // ---------------------------------------------------------------------------
@@ -2470,6 +2604,8 @@ export interface VulnerablePackage {
   advisoryIds: string[];
   /** "—" when no fixed version is known, and always for a malicious package. */
   recommendedUpgrade: string;
+  /** The same recommendation with the size of each step; absent for a malicious package. */
+  upgrade?: UpgradePlan;
   /**
    * An advisory says the package itself is malicious (`advisoryKind`): no
    * upgrade is recommended, whatever fixed versions its advisories carry.
@@ -2500,13 +2636,18 @@ function relationOf(finding: Finding): VulnerablePackage["relation"] {
   return "unknown";
 }
 
+/** The row a dependency finding belongs to: file, package and version. */
+function packageGroupKey(finding: Finding): string {
+  return `${finding.file}\u0000${packageKey(finding)}`;
+}
+
 export function groupVulnerablePackages(
   findings: readonly Finding[],
 ): VulnerablePackage[] {
   const groups = new Map<string, VulnerablePackage>();
   for (const finding of findings) {
     if (finding.category !== "sca") continue;
-    const key = `${finding.file}\u0000${packageKey(finding)}`;
+    const key = packageGroupKey(finding);
     let group = groups.get(key);
     if (!group) {
       group = {
@@ -2582,6 +2723,7 @@ export function groupVulnerablePackages(
       [...fixes.values()],
       group.ecosystem,
     );
+    group.upgrade = planUpgrade(group.installed, fixes, group.advisoryIds, group.ecosystem);
   }
   return [...groups.values()].sort(
     (a, b) =>
@@ -3573,6 +3715,46 @@ export function renderMarkdown(input: ReportContext): string {
     config: l.catConfig,
     dependencies: l.catDependency,
   };
+  // The size of an upgrade step, as the word shown after a version.
+  const sizeNote = (size: UpgradeSize): string =>
+    size.kind === "unknown"
+      ? l.sizeUnknown
+      : size.kind === "major"
+        ? l.sizeMajor
+        : (size.kind === "minor" ? l.sizeMinor : l.sizePatch) +
+          (size.fromPrerelease
+            ? `${l.upgradeSep}${l.sizeFromPre}`
+            : size.possiblyBreaking
+              ? `${l.upgradeSep}${l.sizeZeroX}`
+              : "");
+  // A version (repository or advisory text: escaped) with notes written here.
+  const versionWithNotes = (version: string, notes: string): string =>
+    fmt(l.upgradeWrap, { version: escapeMarkdown(version, 80), notes });
+  /** The "Recommended upgrade" of a package: each version with the size of the step. */
+  const upgradeText = (pkg: VulnerablePackage): string => {
+    const plan = pkg.upgrade;
+    const recommended = plan?.recommended;
+    if (!plan || !recommended) return "—";
+    if (plan.sameMajor) {
+      const open = plan.sameMajor.leavesOpen.length;
+      const same = [
+        sizeNote(plan.sameMajor),
+        l.upgradeSameMajor,
+        ...(open > 0 ? [fmt(l.upgradeOpen, { n: open })] : []),
+      ].join(l.upgradeSep);
+      return (
+        `${versionWithNotes(plan.sameMajor.version, same)} / ` +
+        versionWithNotes(recommended.version, `${sizeNote(recommended)}${l.upgradeSep}${l.upgradeFixesAll}`)
+      );
+    }
+    if (plan.noSameMajorFix) {
+      return versionWithNotes(
+        recommended.version,
+        `${sizeNote(recommended)}${l.upgradeSep}${l.upgradeFixesAll}${l.upgradeClause}${l.upgradeNoSameMajor}`,
+      );
+    }
+    return versionWithNotes(recommended.version, sizeNote(recommended));
+  };
 
   const lines: string[] = [];
   const heading = (level: number, text: string): void => {
@@ -3702,9 +3884,9 @@ export function renderMarkdown(input: ReportContext): string {
         `): ${advisoryCount} ${advisoryCount === 1 ? l.advisoryWord : l.advisoriesWord}` +
         (pkg.malicious
           ? `, ${l.maliciousRisk}`
-          : pkg.recommendedUpgrade === "—"
+          : upgradeText(pkg) === "—"
             ? ""
-            : `, ${l.upgradeTo} ${escapeMarkdown(pkg.recommendedUpgrade)}`) +
+            : `, ${l.upgradeTo} ${upgradeText(pkg)}`) +
         ` — ${escapeMarkdown(pkg.file)}` +
         (pkg.files > 1 ? ` (${fmt(l.moreLocations, { n: pkg.files - 1 })})` : ""),
     });
@@ -4145,7 +4327,7 @@ export function renderMarkdown(input: ReportContext): string {
             relationLabel[pkg.relation],
             `${pkg.advisories.length}${lowNote}${statusNote}${vexNote}`,
             pkg.maxSeverity,
-            pkg.malicious ? l.maliciousCell : escapeMarkdown(pkg.recommendedUpgrade),
+            pkg.malicious ? l.maliciousCell : upgradeText(pkg),
             ids + (moreIds > 0 ? ` ${fmt(l.moreLocations, { n: moreIds })}` : ""),
             (pkg.advisories[0] as Finding).resolvedBy
               ? locationText(pkg.advisories[0] as Finding)
@@ -4238,10 +4420,17 @@ export function renderMarkdown(input: ReportContext): string {
                 ? ` (${l.aliases}: ${aliases.map((alias) => escapeMarkdown(alias)).join(", ")})`
                 : "") +
               ` — ${escapeMarkdown(oneLine(title, 160))} — ` +
-              (isMaliciousPackageFinding(finding)
+              // Every advisory of a malicious package: it is removed, so no
+              // fixed version is offered as a way out.
+              (pkg.malicious
                 ? l.maliciousDetail
                 : finding.fixedVersion
-                  ? fmt(l.fixedIn, { version: escapeMarkdown(finding.fixedVersion) })
+                  ? fmt(l.fixedIn, {
+                      version: versionWithNotes(
+                        finding.fixedVersion,
+                        sizeNote(classifyUpgrade(pkg.installed, finding.fixedVersion, pkg.ecosystem)),
+                      ),
+                    })
                   : l.noFix) +
               ` · ${escapeMarkdown(finding.id)}` +
               (verdictStatus(finding) ? ` · ${l.status}: ${verdictStatus(finding)}` : ""),
@@ -4265,7 +4454,10 @@ export function renderMarkdown(input: ReportContext): string {
         packages: new Set(activeSca.map(packageKey)).size,
         rows: packages.length,
         lockfiles: new Set(packages.map((pkg) => pkg.file)).size,
-      })} ${l.reachabilityNote}`,
+      })} ${l.reachabilityNote}` +
+        // How the versions in the "Recommended upgrade" column are chosen:
+        // in the note that closes the section, so it costs no line.
+        (packages.some((pkg) => pkg.upgrade?.recommended) ? ` ${l.upgradeNote}` : ""),
       "",
     );
   }
@@ -5011,6 +5203,80 @@ export function renderSarif(input: ReportContext): string {
 }
 
 /**
+ * `upgrade` of a dependency finding in findings.json: its fixed version and
+ * the size of the step from the installed one. Computed here on every
+ * rendering and never read back (a stored value is replaced), so the stored
+ * findings, SARIF and the upload payload do not carry it. A malicious
+ * package has none, and neither has any other advisory of the same package
+ * version in the same file: the package is removed, not upgraded.
+ */
+function withUpgradeSize(finding: Finding, maliciousGroups: ReadonlySet<string>): Finding {
+  const { upgrade: _stored, ...rest } = finding as Finding & { upgrade?: unknown };
+  const record = "upgrade" in finding ? (rest as Finding) : finding;
+  if (
+    finding.category !== "sca" ||
+    isMaliciousPackageFinding(finding) ||
+    maliciousGroups.has(packageGroupKey(finding)) ||
+    !finding.fixedVersion ||
+    !finding.installedVersion
+  ) {
+    return record;
+  }
+  const upgrade: DependencyUpgradeStep = {
+    to: finding.fixedVersion,
+    ...classifyUpgrade(finding.installedVersion, finding.fixedVersion, finding.ecosystem),
+  };
+  return { ...record, upgrade } as Finding;
+}
+
+/** `upgrade` of a dependency finding in findings.json. */
+export interface DependencyUpgradeStep extends UpgradeSize {
+  /** The finding's `fixedVersion`. */
+  to: string;
+}
+
+/** One entry of `dependencyUpgrades` in findings.json. */
+export interface DependencyUpgrade {
+  package: string;
+  ecosystem: string;
+  installed: string;
+  file: string;
+  /** Dependency scope of the package in this file. */
+  scope: VulnerablePackage["scope"];
+  /** Advisory ids of the package version in this file, highest severity first. */
+  advisories: string[];
+  /** The package is malicious: it is removed, not upgraded. */
+  malicious?: true;
+  recommended?: UpgradeOption;
+  sameMajor?: UpgradeOption & { leavesOpen: string[] };
+  /** `recommended` leaves the installed major version and no fix stays in it. */
+  noSameMajorFix?: true;
+  /** Advisories without a usable fixed version above the installed one. */
+  noKnownFix: string[];
+}
+
+/**
+ * `dependencyUpgrades` of findings.json: the "Recommended upgrade" column of
+ * the report as data, one entry per vulnerable package version per file, in
+ * the order of the report (active findings only).
+ */
+export function dependencyUpgrades(findings: readonly Finding[]): DependencyUpgrade[] {
+  return groupVulnerablePackages(findings.filter(isActionable)).map((pkg) => ({
+    package: pkg.package,
+    ecosystem: pkg.ecosystem,
+    installed: pkg.installed,
+    file: pkg.file,
+    scope: pkg.scope,
+    advisories: pkg.advisoryIds,
+    ...(pkg.malicious ? { malicious: true as const } : {}),
+    ...(pkg.upgrade?.recommended ? { recommended: pkg.upgrade.recommended } : {}),
+    ...(pkg.upgrade?.sameMajor ? { sameMajor: pkg.upgrade.sameMajor } : {}),
+    ...(pkg.upgrade?.noSameMajorFix ? { noSameMajorFix: true as const } : {}),
+    noKnownFix: pkg.malicious ? [] : (pkg.upgrade?.noKnownFix ?? []),
+  }));
+}
+
+/**
  * findings.json. Every count in `run` (`summary` and the older count fields)
  * is computed here from the findings themselves with the policy recorded in
  * `run`: the thresholds at the top level, as written by `findingsJsonRun`.
@@ -5025,6 +5291,10 @@ export function renderFindingsJson(
   const { findings: _total, ...counts } = summaryCountFields(
     summarizeRun(run, findings, hotspots),
   );
+  const maliciousGroups = new Set(
+    findings.filter((finding) => isActionable(finding) && isMaliciousPackageFinding(finding)).map(packageGroupKey),
+  );
+  const sized = findings.map((finding) => withUpgradeSize(finding, maliciousGroups));
   return `${JSON.stringify(
     {
       schemaVersion: 1,
@@ -5034,8 +5304,9 @@ export function renderFindingsJson(
         pathContext: countPathContexts(findings),
         adjustments: countAdjustments(findings),
       },
-      findings,
+      findings: sized,
       hotspots,
+      dependencyUpgrades: dependencyUpgrades(findings),
     },
     null,
     2,

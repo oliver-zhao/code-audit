@@ -17,6 +17,7 @@ export * from "./secrets.js";
 export * from "./sca.js";
 export * from "./typosquat.js";
 export * from "./pypi.js";
+export * from "./upgradeSize.js";
 export * from "./toml.js";
 export * from "./coverage.js";
 export * from "./surface.js";
