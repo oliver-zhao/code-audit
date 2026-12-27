@@ -422,6 +422,22 @@ describe("a whole scan", () => {
     expect(devtool.adjustments).toEqual(["dev-dependency"]);
   });
 
+  it("says in the look-alike hotspot that the package is also reported as malicious", () => {
+    const hotspot = result.hotspots.find(
+      (entry) => entry.ruleId === "dep-typosquat" && entry.package === "lodahs",
+    ) as Finding;
+    expect(hotspot).toBeDefined();
+    expect(sca("lodahs").advisoryKind).toBe("malicious-package");
+    expect(hotspot.message).toMatch(/reports lodahs as a malicious package \(.*MAL-2025-25502/);
+    expect(hotspot.remediation).toMatch(/^Remove lodahs/);
+    expect(hotspot.confidence).toBe("high");
+    expect(hotspot.tags).toContain("known-malicious");
+    // Only the look-alike that is malicious is marked.
+    for (const other of result.hotspots.filter((entry) => entry !== hotspot)) {
+      expect(other.tags ?? []).not.toContain("known-malicious");
+    }
+  });
+
   it("writes advisoryKind to findings.json for malicious packages only", () => {
     const byPackage = new Map(json.findings.filter((f) => f.category === "sca").map((f) => [f.package, f]));
     expect(byPackage.get("chalk")?.advisoryKind).toBe("malicious-package");

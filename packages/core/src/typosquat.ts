@@ -834,6 +834,40 @@ function hotspotOf(dep: TyposquatDependency, match: TyposquatMatch): Finding {
   return { ...finding, fingerprint: computeFingerprint(TYPOSQUAT_RULE_ID, dep.file, `${dep.ecosystem}:${dep.name}`) };
 }
 
+/**
+ * Says in a look-alike hotspot that the same package is also reported as
+ * malicious by an advisory of this scan. A reader who lists only the hotspots
+ * (to answer "is anything a typosquat?") otherwise never learns that the name
+ * is not merely suspicious. The fingerprint does not change.
+ */
+export function markKnownMalicious(hotspots: Finding[], findings: Finding[]): Finding[] {
+  const key = (ecosystem: unknown, name: unknown): string =>
+    `${String(ecosystem ?? "").toLowerCase()}:${String(name ?? "").toLowerCase()}`;
+  const ids = new Map<string, Set<string>>();
+  for (const finding of findings) {
+    if (finding.advisoryKind !== "malicious-package" || !finding.package) continue;
+    const k = key(finding.ecosystem, finding.package);
+    const set = ids.get(k) ?? new Set<string>();
+    if (typeof finding.advisoryId === "string" && finding.advisoryId) set.add(finding.advisoryId);
+    ids.set(k, set);
+  }
+  if (ids.size === 0) return hotspots;
+  return hotspots.map((hotspot) => {
+    if (hotspot.ruleId !== TYPOSQUAT_RULE_ID || !hotspot.package) return hotspot;
+    const found = ids.get(key(hotspot.ecosystem, hotspot.package));
+    if (!found) return hotspot;
+    const list = [...found].sort().slice(0, 5).join(", ");
+    const named = list ? ` (${list})` : "";
+    return {
+      ...hotspot,
+      confidence: "high" as const,
+      message: `${hotspot.message} This is more than a look-alike name: an advisory of this scan reports ${hotspot.package} as a malicious package${named}; see the "Malicious package:" finding.`,
+      remediation: `Remove ${hotspot.package} and check whether it was ever installed or run: it is reported as malicious${named}. Follow the remediation of the "Malicious package:" finding.`,
+      tags: [...new Set([...(hotspot.tags ?? []), "known-malicious"])],
+    };
+  });
+}
+
 /** Compare the project's dependency names with the popular-packages list. */
 export function runTyposquat(options: TyposquatOptions): TyposquatResult {
   let data = options.data;

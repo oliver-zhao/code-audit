@@ -235,6 +235,12 @@ it as data, and the remediation names it after the removal advice ("OSV lists
 0.7.30 as the first version without the malicious code"). No report suggests
 it as an upgrade.
 
+**Look-alike names.** When the typosquatting check (`dep-typosquat`) also
+flags the name of a malicious package, its hotspot says that an advisory of
+the scan reports the package as malicious, names the advisory ids, tells to
+remove it, and carries the tag `known-malicious` with confidence `high`. Its
+fingerprint does not change.
+
 **In the reports.** `report.md` and `report.html` start the dependency section
 with a block "Malicious packages" (package, version, scope, advisory ids,
 lockfile line, what to do). The note of the block says once what to do with

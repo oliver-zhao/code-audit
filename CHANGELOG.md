@@ -160,7 +160,11 @@ Before 1.0, minor versions may contain breaking changes.
   packages" at the top of the dependency section; the package table, the top
   risks, the per-advisory detail and the `--ci` annotation say to remove the
   package where they would name a version. The same holds for OSV-Scanner
-  results. See [docs/reports.md](docs/reports.md#malicious-packages).
+  results. The look-alike-name hotspot (`dep-typosquat`) of such a package
+  says so, names the advisory ids and tells to remove it (tag
+  `known-malicious`, confidence high), so a reader who lists only the hotspots
+  does not take it for a mere suspicion. See
+  [docs/reports.md](docs/reports.md#malicious-packages).
 
 - **Size of the recommended upgrade.** Next to every suggested version the
   reports say whether the step from the installed version is a patch, minor

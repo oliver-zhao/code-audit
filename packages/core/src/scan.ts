@@ -84,7 +84,7 @@ import {
 } from "./runstore.js";
 import { MAVEN_DIRECT_ONLY } from "./pom.js";
 import { collectDependencies, runSca, manifestLockfileIssues, type HttpClient, type ScaResult } from "./sca.js";
-import { runTyposquat } from "./typosquat.js";
+import { markKnownMalicious, runTyposquat } from "./typosquat.js";
 import { scanSecrets } from "./secrets.js";
 import {
   BASELINE_FILE_NAME,
@@ -2213,7 +2213,7 @@ export async function scanProject(options: ScanOptions): Promise<ScanResult> {
           disambiguateFingerprints([
             ...contextHotspots,
             ...lockfileHotspots,
-            ...(typosquat?.hotspots ?? []),
+            ...markKnownMalicious(typosquat?.hotspots ?? [], mergedSca),
             ...inlineSuppressedHotspots,
           ]),
         ).map((finding) => withPathContext(finding)),
