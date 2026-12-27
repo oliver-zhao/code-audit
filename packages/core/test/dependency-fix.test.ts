@@ -1735,7 +1735,13 @@ describe("--apply starts no program of the repository", () => {
     git("commit", "-q", "-m", "init");
     const http = osv(ADVISORIES);
     const run = await scanned(root, http);
-    const error = await refusal(run.runId, { root, pathEnv: [path.join(top, "tools"), "/usr/bin", "/bin", path.dirname(spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim())].join(path.delimiter), http });
+    // git alone from its directory: on some machines (Homebrew, the macOS CI
+    // runners) that directory holds an npm too, which would then be found
+    // outside the repository and the command would rightly go on.
+    const gitOnly = path.join(temp, `git-only-${projectCounter}`);
+    fs.mkdirSync(gitOnly);
+    fs.symlinkSync(spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim(), path.join(gitOnly, "git"));
+    const error = await refusal(run.runId, { root, pathEnv: [path.join(top, "tools"), "/usr/bin", "/bin", gitOnly].join(path.delimiter), http });
     expect(error.code).toBe("MANAGER_INSIDE_ROOT");
     expect(fs.existsSync(marker)).toBe(false);
   });
