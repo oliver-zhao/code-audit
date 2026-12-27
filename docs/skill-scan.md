@@ -320,7 +320,7 @@ the scan, `read` / `search` on such a run cannot show source lines.
 ```json
 {
   "schemaVersion": 1,
-  "tool": { "name": "code-audit", "version": "0.10.0" },
+  "tool": { "name": "code-audit", "version": "0.11.0" },
   "target": { "input": "./downloads/pdf-helper.zip", "kind": "archive" },
   "recursive": false,
   "runId": "...",
